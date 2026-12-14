@@ -23,10 +23,10 @@
 هیچ حرکتی بدون کارت هزینه انجام نشود. ایجنت یا خودت:
 
 ```bash
-python3 scripts/gak_agent.py plan install --fa     # کارت فارسی هر حرکت
-python3 scripts/gak_agent.py capabilities          # همهٔ حرکت‌ها
+grandgetta agent plan install --fa     # کارت فارسی هر حرکت
+grandgetta agent capabilities          # همهٔ حرکت‌ها
 export GAK_BUDGET_MONTHLY_USD=5                    # سقف بودجهٔ ماهانهٔ تو
-python3 scripts/gak_agent.py budget                # چه چیزی داخل بودجه است
+grandgetta agent budget                # چه چیزی داخل بودجه است
 ```
 
 کارت هر حرکت می‌گوید: چه می‌کند، چقدر پول/RAM/دیسک/زمان می‌خواهد،
@@ -56,15 +56,15 @@ python3 scripts/gak_agent.py budget                # چه چیزی داخل بو
 | فقط تلگرامم وصل شود | لینک MTProto را در تلگرام باز کن |
 | کشور خروجی عوض شود | کانفیگ Tor/WARP را در اپ انتخاب کن |
 | از همه‌چیز بک‌آپ بگیرم | `bash scripts/gakctl.sh backup` |
-| ببینم همه‌چیز سالم است | `python3 scripts/gak_agent.py health` |
+| ببینم همه‌چیز سالم است | `grandgetta agent health` |
 
 ## ۵) دکتر — خراب شد، چه کار کنم؟
 
 اول این را اجرا کن (یا به ایجنت بگو اجرا کند):
 
 ```bash
-python3 scripts/gak_agent.py doctor "کانفیگ وصل نمیشه"
-python3 scripts/gak_agent.py health --online
+grandgetta agent doctor "کانفیگ وصل نمیشه"
+grandgetta agent health --online
 ```
 
 قانون طلایی: **از ارزان‌ترین و بی‌خطرترین قدم شروع کن، هر قدم را تست کن،

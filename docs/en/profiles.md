@@ -1,6 +1,6 @@
 # Profiles
 
-Smart intake picks one profile. Run `python3 scripts/intake.py`.
+Smart intake picks one profile. Run `grandgetta intake-full`.
 Inputs: budget, country/carrier, user count, volume, root access,
 RAM/CPU, clean IP, domain, personal vs selling, risk level.
 

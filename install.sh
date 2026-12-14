@@ -25,7 +25,7 @@
 #   GAK_FORK_REPO    owner/repo of 3x-ui fork           (default: MHSanaei/3x-ui)
 #   GAK_REPO         owner/repo of THIS repo (fetch scripts+ui when curl-piped)
 #   GAK_BOOTSTRAP    1 = run bootstrap after install (Rust core default,
-#                    Python scripts/bootstrap_inbounds.py fallback)
+#                    Rust core only)
 #   GAK_SKIP_PANEL   1 = tuning+exits only              (default: 0)
 #   GAK_DRY_RUN      1 = plan only, no root, no changes (default: 0)
 #
@@ -88,8 +88,7 @@ DISK_GB="$(df -BG / 2>/dev/null | awk 'NR==2 {gsub("G","",$4); print $4}' || ech
 HAS_SYSTEMD=0; command -v systemctl >/dev/null 2>&1 && HAS_SYSTEMD=1
 UDP_OK="unknown"
 # Heuristic only (agent verifies from outside): local UDP socket creation.
-python3 -c 'import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("0.0.0.0",0))' \
-  >/dev/null 2>&1 && UDP_OK="local-ok" || UDP_OK="blocked-locally"
+{ exec 3<>/dev/udp/127.0.0.1/9; } 2>/dev/null && UDP_OK="local-ok" || UDP_OK="blocked-locally"
 
 log "Preflight — OS: ${OS_ID} ${OS_VER} | arch: ${ARCH} | pkg: ${PKG} | RAM: ${RAM_MB}MB | free disk: ${DISK_GB}GB | systemd: ${HAS_SYSTEMD} | UDP: ${UDP_OK}"
 log "Plan — privacy=${PRIVACY} profile=${PROFILE} brand=${BRAND} tor=${TOR_COUNTRY} warp=${WARP} mtproto=${MTPROTO} dns=${DNS_SVC} proxy=${PROXY} domain=${DOMAIN:-none} panel=$([ "$SKIP_PANEL" = 1 ] && echo skip || echo "$FORK_REPO")"
@@ -112,7 +111,7 @@ if [ "$DRY_RUN" = 1 ]; then
   7. Firewall: SSH + 443 + 8443-8446 + 2053 + 8388 + SOCKS/HTTP proxy + panel
   8. Fetch/copy ui/ + scripts/ to ${SHARE_DIR}; log rotation; backup +
      checker (15m) + autoheal (5m) crons
-  9. grandgetta bootstrap (Rust core; Python fallback): inbound matrix (privacy=${PRIVACY}: encrypted
+  9. grandgetta bootstrap (Rust core): inbound matrix (privacy=${PRIVACY}: encrypted
      only, block 80/53, No-Log; else incl. SOCKS5/HTTP proxy ${PROXY})
  10. Write ${SUMMARY} (chmod 600) and print next steps
 [dry-run] Nothing was changed.
@@ -142,11 +141,11 @@ svc() { # svc enable|restart|is-active <name>
 # ---------- 1. Base packages, NTP, swap ----------
 log "1/9 Base packages + time sync…"
 case "$PKG" in
-  apt) pkg_install curl wget unzip socat cron ufw fail2ban qrencode jq ca-certificates gnupg python3 ;;
-  dnf) pkg_install curl wget unzip socat cronie firewalld fail2ban qrencode jq ca-certificates gnupg2 python3 || \
-       pkg_install curl wget unzip socat cronie jq ca-certificates python3 ;;
-  apk) pkg_install curl wget unzip socat dcron fail2ban qrencode jq ca-certificates gnupg python3 || \
-       pkg_install curl wget unzip socat jq ca-certificates python3 ;;
+  apt) pkg_install curl wget unzip socat cron ufw fail2ban qrencode jq ca-certificates gnupg ;;
+  dnf) pkg_install curl wget unzip socat cronie firewalld fail2ban qrencode jq ca-certificates gnupg2 || \
+       pkg_install curl wget unzip socat cronie jq ca-certificates ;;
+  apk) pkg_install curl wget unzip socat dcron fail2ban qrencode jq ca-certificates gnupg || \
+       pkg_install curl wget unzip socat jq ca-certificates ;;
 esac
 timedatectl set-ntp true 2>/dev/null || warn "NTP not enabled (container?) — Reality/TLS need a correct clock; check: date -u"
 if [ "$RAM_MB" -le 1200 ] && ! swapon --show 2>/dev/null | grep -q .; then
@@ -418,7 +417,6 @@ if [ -f "$SRC_DIR/ui/gak-theme.css" ]; then
   log "Copied ui/ + scripts/ from local checkout to ${SHARE_DIR}."
   # Rust core = default path for helpers (bootstrap/checker/agent/backup/...).
   # Use a prebuilt binary from the checkout, else build if cargo exists;
-  # Python helpers stay installed as the optional fallback either way.
   if [ -x "$SRC_DIR/rust/target/release/grandgetta" ]; then
     cp "$SRC_DIR/rust/target/release/grandgetta" "$SHARE_DIR/grandgetta"
   elif [ -f "$SRC_DIR/rust/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
@@ -426,19 +424,19 @@ if [ -f "$SRC_DIR/ui/gak-theme.css" ]; then
     cp -a "$SRC_DIR/rust/Cargo.toml" "$SRC_DIR/rust/src" "$SHARE_DIR/rust/" 2>/dev/null || true
     (cd "$SHARE_DIR/rust" && cargo build --release >/dev/null 2>&1 \
       && cp target/release/grandgetta "$SHARE_DIR/grandgetta") \
-      || warn "Rust build failed — Python helpers remain the fallback."
+      || warn "Rust build failed — install cargo or provide a prebuilt grandgetta binary."
   fi
   if [ -x "$SHARE_DIR/grandgetta" ]; then
     chmod +x "$SHARE_DIR/grandgetta"
     ln -sf "$SHARE_DIR/grandgetta" /usr/local/bin/grandgetta 2>/dev/null || true
     log "Rust core installed: $("$SHARE_DIR/grandgetta" version 2>/dev/null || echo grandgetta)"
   else
-    warn "No Rust binary (no prebuilt, no cargo) — Python helpers are the fallback."
+    warn "No Rust binary (no prebuilt, no cargo) — helpers unavailable until cargo/prebuilt binary is provided."
   fi
 elif [ -n "$REPO" ]; then
   for f in ui/gak-theme.css ui/gak-i18n.js ui/preview.html ui/subscription.html \
-           scripts/bootstrap_inbounds.py scripts/gakctl.sh scripts/healthcheck.sh scripts/apply-theme.sh \
-           scripts/checker.py scripts/gen_client_configs.py scripts/autoheal.sh; do
+           scripts/gakctl.sh scripts/healthcheck.sh scripts/apply-theme.sh \
+           scripts/autoheal.sh scripts/gak_user_mode.sh; do
     curl -fsSL "https://raw.githubusercontent.com/${REPO}/main/${f}" -o "${SHARE_DIR}/${f}" \
       || warn "Could not fetch ${f} from ${REPO}."
   done
@@ -462,12 +460,10 @@ fi
 # Weekly backup cron (panel DB + torrc + summary), keeps 4 weeks.
 if [ -x "$SHARE_DIR/scripts/gakctl.sh" ]; then
   mkdir -p /var/log/gak-panel
-  ( crontab -l 2>/dev/null | grep -vE 'gakctl.sh backup|checker.py --self|grandgetta checker --self|autoheal.sh' || true
+  ( crontab -l 2>/dev/null | grep -vE 'gakctl.sh backup|grandgetta checker --self|autoheal.sh' || true
     echo "17 4 * * 1 bash $SHARE_DIR/scripts/gakctl.sh backup >/dev/null 2>&1 # gakctl.sh backup"
     if [ -x "$SHARE_DIR/grandgetta" ]; then
       echo "*/15 * * * * $SHARE_DIR/grandgetta checker --self --quiet >>/var/log/gak-panel/checker.log 2>&1 # gak checker"
-    else
-      echo "*/15 * * * * python3 $SHARE_DIR/scripts/checker.py --self --quiet >>/var/log/gak-panel/checker.log 2>&1 # gak checker"
     fi
     echo "*/5 * * * * bash $SHARE_DIR/scripts/autoheal.sh >>/var/log/gak-panel/autoheal.log 2>&1 # gak autoheal"
   ) | crontab - 2>/dev/null || warn "Could not install crons (no crontab?) — set them up manually."
@@ -476,9 +472,8 @@ fi
 # ---------- 9. Bootstrap inbounds + summary ----------
 log "9/9 Inbounds + summary…"
 BOOT_RESULT="not run"
-if [ "$BOOTSTRAP" = 1 ] && { [ -x "$SHARE_DIR/grandgetta" ] || [ -f "$SHARE_DIR/scripts/bootstrap_inbounds.py" ]; }; then
-  if [ -x "$SHARE_DIR/grandgetta" ]; then BOOT_CMD=("$SHARE_DIR/grandgetta" bootstrap);
-  else BOOT_CMD=(python3 "$SHARE_DIR/scripts/bootstrap_inbounds.py"); fi
+if [ "$BOOTSTRAP" = 1 ] && [ -x "$SHARE_DIR/grandgetta" ]; then
+  BOOT_CMD=("$SHARE_DIR/grandgetta" bootstrap)
   if GAK_BRAND="$BRAND" GAK_TOR_COUNTRY="$TOR_COUNTRY" GAK_DOMAIN="$DOMAIN" GAK_WARP="$WARP" \
        GAK_PRIVACY="$PRIVACY" GAK_PROXY="$PROXY" GAK_SOCKS_PORT="$SOCKS_PORT" GAK_HTTP_PROXY_PORT="$HTTP_PROXY_PORT" \
        "${BOOT_CMD[@]}"; then
@@ -488,7 +483,7 @@ if [ "$BOOTSTRAP" = 1 ] && { [ -x "$SHARE_DIR/grandgetta" ] || [ -f "$SHARE_DIR/
     warn "Bootstrap failed; panel/exits are installed. Fix per output and re-run (idempotent)."
   fi
 elif [ "$BOOTSTRAP" = 1 ]; then
-  BOOT_RESULT="skipped — bootstrap script not present (set GAK_REPO or use a checkout)"
+  BOOT_RESULT="skipped — Rust grandgetta binary not present (install cargo or provide a prebuilt binary)"
 fi
 SERVER_IP="$(curl -s --max-time 5 https://api.ipify.org || hostname -I 2>/dev/null | awk '{print $1}')"
 {

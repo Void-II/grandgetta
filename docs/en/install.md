@@ -29,6 +29,6 @@ Full options: [configuration](../CONFIGURATION.md).
 ## Verify
 ```bash
 bash scripts/healthcheck.sh
-python3 scripts/checker.py
+grandgetta checker
 curl -s -o /dev/null -w '%{http_code}\n' <SUBSCRIPTION_LINK>   # expect 200
 ```

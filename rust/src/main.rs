@@ -1,5 +1,5 @@
 //! Grandgetta v1.0.1 — Rust core. Fast, low-RAM replacement for the
-//! Python/shell agent logic; Python stays as fallback.
+//! shell agent logic.
 //!
 //! Optimized: static toggle registry (zero allocation to build it),
 //! `&'static str` choices, env read only for the 38 known keys,
@@ -41,7 +41,7 @@ fn system_json() -> String {
         rss_kb as f64 / 1024.0, kb("MemTotal:"), kb("MemAvailable:"))
 }
 
-// ---------- toggles (mirror of scripts/toggles.py) ----------
+// ---------- toggles ----------
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Val { Bool(bool), Choice(&'static str) }
 struct Spec { name: &'static str, env: &'static str, def: Option<Val>, choices: Option<&'static [&'static str]> }
@@ -170,7 +170,7 @@ fn toggles_json(t: &[(&'static str, Val)]) -> String {
     s
 }
 
-// ---------- intake (mirror of scripts/intake.py recommend) ----------
+// ---------- intake ----------
 fn intake(budget: f64, users: u32, root: bool, domain: bool, goal: &str) -> String {
     let (profile, cost, ram) = if goal == "selling" || users > 30 { ("selling", "10-60", 2048) }
         else if budget >= 10.0 { ("antifilter", "5-25", 2048) }

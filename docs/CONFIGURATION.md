@@ -39,8 +39,8 @@ All settings use environment variables (env) or command-line flags. Never put se
 - Install: `install.sh --dry-run` shows the plan first.
 - Privacy: `--privacy`; an HTTP exception only with `--allow-http-exception` after an explicit warning.
 - Ultra: `--ultra tor` or `--ultra two-server` (optional, slower).
-- Smart intake: `scripts/intake.py` with `--budget --country --carriers --clean-ip --risk --ram-mb --cpu --root --goal`.
-- Safe apply: `scripts/gak_apply.py` — probe, plan, apply, verify, rollback; dry-run by default, irreversible steps never run without explicit confirmation.
+- Smart intake: `grandgetta intake-full` with `--budget --country --carriers --clean-ip --risk --ram-mb --cpu --root --goal`.
+- Safe apply: `grandgetta apply` — probe, plan, apply, verify, rollback; dry-run by default, irreversible steps never run without explicit confirmation.
 
 ## Profiles
 
@@ -58,7 +58,7 @@ All settings use environment variables (env) or command-line flags. Never put se
 
 ## Toggles (everything on/off)
 
-Every feature has its own switch: env, flag, UI switch, and for ultra even per user. Precedence: explicit override, user override, env, default. Privacy turns on its children (plain-HTTP block, encrypted DNS, no-log) but each can be turned off separately. Unknown switches error out, never silently pass. Full registry: `scripts/toggles.py`.
+Every feature has its own switch: env, flag, UI switch, and for ultra even per user. Precedence: explicit override, user override, env, default. Privacy turns on its children (plain-HTTP block, encrypted DNS, no-log) but each can be turned off separately. Unknown switches error out, never silently pass. Full registry: `grandgetta toggles --json`.
 
 | Toggle | Env | Default | Description |
 |---|---|---|---|
@@ -99,4 +99,4 @@ Every feature has its own switch: env, flag, UI switch, and for ultra even per u
 Protocols have separate switches too: `GAK_PROTO_REALITY`, `GAK_PROTO_XHTTP`, `GAK_PROTO_GRPC`, `GAK_PROTO_TROJAN`, `GAK_PROTO_SS2022`, `GAK_PROTO_HYSTERIA2`, `GAK_PROTO_WIREGUARD`, `GAK_PROTO_TUIC`, `GAK_PROTO_MTPROTO`, `GAK_PROTO_SOCKS`, `GAK_PROTO_HTTP_PROXY`, `GAK_PROTO_CDN`, `GAK_PROTO_WARP`, `GAK_PROTO_TOR_EXIT` (default on; plain SOCKS/HTTP default off inside Privacy).
 
 ### Ultra multilayer (`GAK_ULTRA=off|tor|two-server|auto`)
-User, then the Grandgetta server (layer 1: its owner sees only the incoming IP and encrypted data, not destination or content), then Tor or a second server with a different owner (layer 2), then the destination. `auto` picks the healthiest/fastest second layer with health checks and fails over. `GAK_ULTRA_FAIL_CLOSED=1` (default): if layer 2 dies, traffic is blocked, never leaked direct. Honest cost: slower. Per-user configurable. Implementation: `scripts/multilayer.py`; extra guards (leak test, panic kill-switch, per-user cap, rate limit, padding, SNI rotation, random fingerprint): `scripts/guard.py`.
+User, then the Grandgetta server (layer 1: its owner sees only the incoming IP and encrypted data, not destination or content), then Tor or a second server with a different owner (layer 2), then the destination. `auto` picks the healthiest/fastest second layer with health checks and fails over. `GAK_ULTRA_FAIL_CLOSED=1` (default): if layer 2 dies, traffic is blocked, never leaked direct. Honest cost: slower. Per-user configurable. Implementation: `grandgetta multilayer`; extra guards (leak test, panic kill-switch, per-user cap, rate limit, padding, SNI rotation, random fingerprint): `grandgetta guard`.

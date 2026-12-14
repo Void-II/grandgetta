@@ -1,9 +1,10 @@
 # Grandgetta — Changelog
+- Python removed entirely: all `scripts/*.py` helpers and Python tests deleted; Rust subcommands are the only helper path (Go panel option remains).
 
 Persian version: [CHANGELOG.fa.md](CHANGELOG.fa.md)
 
 ## v1.0.1 — 2026-12-14
-- Python helpers ported to Rust: bootstrap/checker/gen/agent/apply/backup/probe/smart/intake-full/privacy/multilayer/ip-shield/guard/fingerprint are now subcommands of the Rust binary (zero dependencies); installer, checker cron and gakctl.sh prefer Rust, Python is an optional fallback. Helpers measured ~30-55x faster than Python; binary 805 KB, panel RSS ~2.4 MB.
+- Python helpers ported to Rust: bootstrap/checker/gen/agent/apply/backup/probe/smart/intake-full/privacy/multilayer/ip-shield/guard/fingerprint are now subcommands of the Rust binary (zero dependencies); installer, checker cron and gakctl.sh use Rust; Python was then removed entirely. Helpers measured ~30-55x faster than Python; binary 805 KB, panel RSS ~2.4 MB.
 - Rust core optimization: static registry without allocation, panel server with a 4-thread pool and UI file cache, allocation-light JSON output.
 - Full language separation: English main page, README.fa_IR.md Persian only, README.ru_RU.md Russian only, docs split into docs/en and docs/fa.
 - Dark glass panel UI with light mode, fixed Persian RTL layout, Persian digits, mobile dock and scrollable tables.
@@ -14,12 +15,12 @@ Persian version: [CHANGELOG.fa.md](CHANGELOG.fa.md)
 - Encrypted DNS (DoH/DoT/Private DNS), SOCKS5+HTTP, Telegram proxy, real checker + autoheal.
 - Complete panel UI and subscription page; Persian/English/Russian (+Arabic/Turkish/Chinese).
 - Agent control plane: plan with cost/budget/risk/rollback, health/doctor, modifier for different agents.
-- Smart intake (`scripts/intake.py`): budget/type/carrier questions, economic/balanced/antifilter/selling profile recommendation.
+- Smart intake (`grandgetta intake-full`): budget/type/carrier questions, economic/balanced/antifilter/selling profile recommendation.
 - Risks and solutions everywhere: `docs/en/troubleshooting.md`
 - Free servers: nano to medium profiles, root/no-root detection, encrypted backup and migration.
 - License: fully free for everyone, personal and commercial (GPL-3.0 core) — `LICENSE.md`
 - Brand: Grandgetta, created by Gak (`assets/gak.png`)
-- Full intake (country/volume/RAM/CPU/clean IP/risk + approximate cost and budget warnings), modular apply engine `gak_apply.py` (probe, plan, apply, verify, rollback; dry-run by default, idempotent), complete risk checklist, glass UI.
+- Full intake (country/volume/RAM/CPU/clean IP/risk + approximate cost and budget warnings), modular apply engine `grandgetta apply` (probe, plan, apply, verify, rollback; dry-run by default, idempotent), complete risk checklist, glass UI.
 - Privacy profile (`GAK_PRIVACY=1`): encrypted inbounds only, plain HTTP/80 and DNS/53 blocked, DoH/DoT inside the tunnel, real no-log + config hash/signature, optional ultra multilayer, honest doc `docs/en/privacy.md`
-- Smart mode (`scripts/smart.py`): automatic profile/core, carrier protocol ordering, smart defaults, prioritized self-healing.
+- Smart mode (`grandgetta smart`): automatic profile/core, carrier protocol ordering, smart defaults, prioritized self-healing.
 - Extra protocols: WireGuard (`GAK_WG=1`) and TUIC v5 in sing-box/Clash client output.

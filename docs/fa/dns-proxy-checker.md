@@ -19,13 +19,13 @@ rate-limit و مانیتورینگ با خودته.
 
 - آپ‌استریم‌ها: DoH کلادفلر + گوگل + Quad9 (هر سه، با fallback و کش).
 - ضدتبلیغ/ضدردگیری اختیاری: `GAK_DNS_ADBLOCK=1` (لیست AdGuard).
-- پروفایل آیفون: `gen_client_configs.py --dns-domain dns.example.com`
+- پروفایل آیفون: `grandgetta gen --dns-domain dns.example.com`
   فایل `.mobileconfig` می‌سازه (DoH و DoT)؛ کاربر فقط نصبش می‌کنه.
 - اندروید: Settings ← Network ← Private DNS ← نام دامنهٔ DNS.
 - ویندوز ۱۱/مرورگر: DoH با آدرس `https://<domain>/dns-query`.
 - داخل کانفیگ‌ها: DNS ریموت از داخل تونل حل می‌شه (fake-ip در Clash/sing-box
-  خروجی `gen_client_configs.py`) تا DNS leak نداشته باشی. تست نشتی:
-  `checker.py --doh https://<domain>/dns-query --dot <domain>`.
+  خروجی `grandgetta gen`) تا DNS leak نداشته باشی. تست نشتی:
+  `grandgetta checker --doh https://<domain>/dns-query --dot <domain>`.
 
 **DNS tunneling (پشتیبان روزهای قطع):** dnstt/slipstream در ماتریس روش‌ها
 (`docs/fa/methods-matrix.md`) هست؛ خیلی کنده (کیلوبیت) و فقط برای متن/تلگرام
@@ -55,20 +55,20 @@ rate-limit و مانیتورینگ با خودته.
   (پیش‌فرض یک دامنهٔ واقعیِ پرترافیک؛ بهتره دامنهٔ خودت باشه).
 - لینک‌ها: `tg://proxy?…` و `https://t.me/proxy?…` — `gakctl.sh links`.
 - تگ تبلیغاتی کانال (اختیاری): `GAK_MTG_ADTAG` از @MTProxybot.
-- چکرش: `checker.py --mtproto host:8446:ee…` (هندشیک FakeTLS واقعی).
+- چکرش: `grandgetta checker --mtproto host:8446:ee…` (هندشیک FakeTLS واقعی).
 
-## ۴) چکر (checker.py)
+## ۴) چکر (grandgetta checker)
 
 همه‌چیز رو واقعاً تست می‌کنه، نه فقط «پورت بازه»:
 
 ```bash
-python3 scripts/checker.py --sub <subscription-url>        # تک‌تک کانفیگ‌ها
-python3 scripts/checker.py --sub-file links.txt --json
-python3 scripts/checker.py --mtproto host:8446:eeSECRET
-python3 scripts/checker.py --socks host:1080:user:pass     # CONNECT واقعی
-python3 scripts/checker.py --http-proxy host:2081:user:pass
-python3 scripts/checker.py --dns 1.1.1.1 --doh https://dns.example.com/dns-query --dot dns.example.com
-python3 scripts/checker.py --self                          # روی خود سرور
+grandgetta checker --sub <subscription-url>        # تک‌تک کانفیگ‌ها
+grandgetta checker --sub-file links.txt --json
+grandgetta checker --mtproto host:8446:eeSECRET
+grandgetta checker --socks host:1080:user:pass     # CONNECT واقعی
+grandgetta checker --http-proxy host:2081:user:pass
+grandgetta checker --dns 1.1.1.1 --doh https://dns.example.com/dns-query --dot dns.example.com
+grandgetta checker --self                          # روی خود سرور
 ```
 
 خروجی: ✅/❌ + تأخیر میلی‌ثانیه + دلیل دقیق؛ کد خروجی = تعداد خطا
@@ -78,7 +78,7 @@ python3 scripts/checker.py --self                          # روی خود سر�
 
 ## ۵) خروجی برای همهٔ کلاینت‌ها
 
-`scripts/gen_client_configs.py` از لینک اشتراک این‌ها رو می‌سازه:
+`grandgetta gen` از لینک اشتراک این‌ها رو می‌سازه:
 sing-box JSON (Hiddify/NekoBox) با urltest خودکار، Clash Meta YAML با
 گروه AUTO، پروفایل DNS آیفون، و لینک‌های تلگرام. یعنی کاربر هر اپی
 داشته باشه، یک فایل/لینک آماده داره.

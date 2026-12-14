@@ -10,11 +10,11 @@
 ![Gak](https://github.com/tastk90.png)
 
 **Grandgetta v1** — ساختهٔ Gak. نسخه فقط v1 است؛ هر آپدیتی هم v1 می‌مونه.
-شروع هوشمند: `python3 scripts/intake.py` (بودجه/تیپ رو می‌پرسه و پروفایل پیشنهاد می‌ده) · خطرها و راه‌حل‌ها: `docs/fa/risks.md` · لایسنس: **کاملاً رایگان برای همه** — شخصی و تجاری، بدون نسخهٔ پولی (`LICENSE.md`).
+شروع هوشمند: `grandgetta intake-full` (بودجه/تیپ رو می‌پرسه و پروفایل پیشنهاد می‌ده) · خطرها و راه‌حل‌ها: `docs/fa/risks.md` · لایسنس: **کاملاً رایگان برای همه** — شخصی و تجاری، بدون نسخهٔ پولی (`LICENSE.md`).
 تنظیمات کامل: `docs/CONFIGURATION.md` · پرسش‌های پرتکرار: `docs/fa/faq.md` · حریم خصوصی صادقانه: `docs/fa/privacy-full.md` · English: `README.en.md`
 
 
-> **کاملاً رایگان برای همه** (شخصی و تجاری، بدون نسخهٔ پولی) · intake کامل: بودجه/کشور/اپراتور/حجم/RAM/CPU/IP تمیز/ریسک → پروفایل + هزینهٔ تقریبی (`scripts/intake.py`) · اعمال امن ماژولار probe→plan→apply→verify→rollback با dry-run پیش‌فرض (`scripts/gak_apply.py`).
+> **کاملاً رایگان برای همه** (شخصی و تجاری، بدون نسخهٔ پولی) · intake کامل: بودجه/کشور/اپراتور/حجم/RAM/CPU/IP تمیز/ریسک → پروفایل + هزینهٔ تقریبی (`grandgetta intake-full`) · اعمال امن ماژولار probe→plan→apply→verify→rollback با dry-run پیش‌فرض (`grandgetta apply`).
 
 > **این فایل چیه؟** یک فایل MD کامل و خودکفاست. لینکش رو به هر ایجنت هوش مصنوعی بده
 > (Muse، ChatGPT، Gemini، Cursor یا هر ایجنت دیگه) و بگو: **«این رو نصب کن»** —
@@ -22,11 +22,11 @@
 > کانفیگ‌های ضدفیلتر، خروجی آمریکا با Tor، پروکسی تلگرام و لینک اشتراک.
 > آدم هم می‌تونه خودش اجراش کنه: فقط **یک دستور** روی سرور (بخش ۳).
 >
-> **نسخه ۱:** بهینه برای هر سرور رایگان (پروفایل nano تا medium + تشخیص خودکار روت/بدون روت با `scripts/server_probe.py`)، بک‌آپ/بازیابی کامل رمزنگاری‌شده (`scripts/gak_backup.py`) و حالت بدون روت (`scripts/gak_user_mode.sh`) — `docs/fa/free-servers-full.md`.
+> **نسخه ۱:** بهینه برای هر سرور رایگان (پروفایل nano تا medium + تشخیص خودکار روت/بدون روت با `grandgetta probe`)، بک‌آپ/بازیابی کامل رمزنگاری‌شده (`grandgetta backup`) و حالت بدون روت (`scripts/gak_user_mode.sh`) — `docs/fa/free-servers-full.md`.
 >
 > **در v1 همچنین:** DNS رمزنگاری‌شده (DoH/DoT/Private DNS + پروفایل آیفون)،
 > پروکسی SOCKS5 و HTTP برای همهٔ اپ‌ها، پروکسی تلگرام، **چکر** واقعی
-> (`scripts/checker.py`) + autoheal، رتبه‌بندی سخت‌ترین پروتکل‌ها و
+> (`grandgetta checker`) + autoheal، رتبه‌بندی سخت‌ترین پروتکل‌ها و
 > ژنراتور کانفیگ sing-box/Clash — جزئیات: `docs/fa/dns-proxy-checker.md`
 > و `docs/fa/protocols-hardest.md` و بخش ۹ همین فایل.
 >
@@ -55,13 +55,13 @@
 - **DNS:** سرویس `gak-dns` (اینستالر، `GAK_DNS=1` پیش‌فرض full):
   محلی `127.0.0.1:5353` برای سرور/Xray (بدون DNS leak)؛ با دامنه+گواهی
   **DoH** (`/dns-query`) و **DoT** (پورت ۸۵۳، Private DNS اندروید) عمومی؛
-  پروفایل آیفون با `scripts/gen_client_configs.py --dns-domain …`.
+  پروفایل آیفون با `grandgetta gen --dns-domain …`.
    DNS عمومی UDP/53 فقط با `GAK_DNS_PUBLIC=1` و هشدار open resolver.
 - **پروکسی همهٔ اپ‌ها:** SOCKS5 احراز هویت‌شده (۱۰۸۰، TCP+UDP) + HTTP/HTTPS
   proxy (۲۰۸۱) از بوت‌استرپ (`GAK_PROXY=1`)؛ لینک `tg://socks` برای تلگرام؛
   `gakctl.sh links` همهٔ لینک‌ها + QR. پروکسی بدون رمز هرگز.
 - **پروکسی تلگرام:** MTProto FakeTLS (mtg، ۸۴۴۶) + لینک `tg://proxy`.
-- **چکر:** `python3 scripts/checker.py --sub <url>` تک‌تک کانفیگ‌ها رو با
+- **چکر:** `grandgetta checker --sub <url>` تک‌تک کانفیگ‌ها رو با
   TCP+TLS/SNI و تأخیر تست می‌کنه؛ `--mtproto/--socks/--http-proxy/--dns/
   --doh/--dot/--self` هم داره؛ خروجی JSON و کد خروجی = تعداد خطا.
   کرون ۱۵ دقیقه‌ای + `scripts/autoheal.sh` (ری‌استارت یک‌بارهٔ سرویس
@@ -70,7 +70,7 @@
   (Reality+Vision و XHTTP+Reality و Trojan+Reality اصلی؛ CDN-WS/gRPC فرار؛
   Hysteria2 سرعت؛ SS2022/SOCKS/HTTP پشتیبان). فقط پروتکل ساخته+تست‌شده
   وارد اشتراک می‌شه.
-- **همهٔ کلاینت‌ها:** `gen_client_configs.py` خروجی sing-box (urltest)،
+- **همهٔ کلاینت‌ها:** `grandgetta gen` خروجی sing-box (urltest)،
   Clash Meta (گروه AUTO)، پروفایل DNS آیفون و لینک‌های تلگرام می‌سازه.
 - **گیت‌هاب:** CI در `.github/workflows/tests.yml` با هر push تست کامل +
   dry-run اینستالر رو اجرا می‌کنه.
@@ -84,15 +84,15 @@
 نشان دهد؛ هیچ حرکتی بدون هزینه/ریسک/قطعی/راه‌برگشتِ مشخص انجام نمی‌شود:
 
 ```bash
-python3 scripts/gak_agent.py capabilities        # همهٔ حرکت‌ها + قرارداد ایجنت
-python3 scripts/gak_agent.py plan install --fa   # کارت فارسی: پول/RAM/دیسک/زمان/ریسک/verify/rollback
+grandgetta agent capabilities        # همهٔ حرکت‌ها + قرارداد ایجنت
+grandgetta agent plan install --fa   # کارت فارسی: پول/RAM/دیسک/زمان/ریسک/verify/rollback
 export GAK_BUDGET_MONTHLY_USD=5 GAK_BUDGET_RAM_MB=1024
-python3 scripts/gak_agent.py budget              # چه چیزی داخل بودجه است (خروج ۲ = رد شدن از بودجه)
-python3 scripts/gak_agent.py health --online     # سلامت + مشکل‌ها + راه‌حل‌ها (JSON)
-python3 scripts/gak_agent.py doctor "وصل نمیشه"   # علامت ← علت محتمل ← نردبان راه‌حل از ارزان‌ترین
-python3 scripts/gak_agent.py explain reality     # واژه‌نامهٔ ساده برای مبتدی
-python3 scripts/gak_agent.py carriers            # پروفایل مخابرات/ایرانسل/همراه‌اول/رایتل/نت‌ملی
-python3 scripts/gak_agent.py prompt refused      # متن آماده وقتی مدل گیر داد
+grandgetta agent budget              # چه چیزی داخل بودجه است (خروج ۲ = رد شدن از بودجه)
+grandgetta agent health --online     # سلامت + مشکل‌ها + راه‌حل‌ها (JSON)
+grandgetta agent doctor "وصل نمیشه"   # علامت ← علت محتمل ← نردبان راه‌حل از ارزان‌ترین
+grandgetta agent explain reality     # واژه‌نامهٔ ساده برای مبتدی
+grandgetta agent carriers            # پروفایل مخابرات/ایرانسل/همراه‌اول/رایتل/نت‌ملی
+grandgetta agent prompt refused      # متن آماده وقتی مدل گیر داد
 bash scripts/gakctl.sh plan add-cdn              # همین‌ها از gakctl هم در دسترس است
 ```
 
@@ -115,7 +115,7 @@ DNS فقط DoH/DoT داخل تونل، No-Log واقعی (دسترسی خامو�
 هوشمند (sing-box سبک برای nano/بدون‌روت، Xray فقط سخت‌ترین ضدفیلتر).
 صادقانه: صاحب روت تک‌سروره IP کاربر/مقصد/زمان/حجم رو می‌بینه، محتوای
 HTTPS رو نه؛ HTTP ساده خوانا و دستکاری‌پذیره. جزئیات: `docs/fa/privacy-full.md`.
-هوشمند: `scripts/smart.py` (پروفایل/هسته/ترتیب پروتکل بر اساس اپراتور و
+هوشمند: `grandgetta smart` (پروفایل/هسته/ترتیب پروتکل بر اساس اپراتور و
 خودترمیمی اولویت‌بندی‌شده از روی چکر). TUIC v5 در خروجی کلاینت.
 
 ## 12. در v1 — فوق‌امن چندلایه + همه‌چیز سوییچ دارد
@@ -129,8 +129,8 @@ IP ورودی و دادهٔ رمز شده می‌بیند، نه مقصد نه �
 پدینگ، چرخش SNI، اثر انگشت تصادفی، تست نشت با گزارش، هش سلامت کانفیگ،
 کلید قطع اضطراری، سقف حجم هر کاربر، محدودیت نرخ، بکاپ رمزنگاری‌شده،
 بازگشت خودکار آپدیت. جدول کامل سه‌زبانه: `docs/CONFIGURATION.md`؛
-رجیستری: `scripts/toggles.py`؛ چندلایه: `scripts/multilayer.py`؛
-گاردها: `scripts/guard.py`.
+رجیستری: `grandgetta toggles`؛ چندلایه: `grandgetta multilayer`؛
+گاردها: `grandgetta guard`.
 
 ## IP shield — hide the origin IP (fa/en/ru)
 
@@ -149,9 +149,9 @@ IP ورودی و دادهٔ رمز شده می‌بیند، نه مقصد نه �
 ## هسته راست (سریع، رم کم)
 
 هسته پنل/ایجنت با **Rust** بازنویسی شده (`rust/`، بدون هیچ وابستگی) برای
-سرعت و رم کم. پایتون به‌عنوان پشتیبان می‌ماند.
+سرعت و رم کم. پایتون کاملاً حذف شده است.
 اندازه واقعی: **باینری ۴۰۲ کیلوبایت، حدود ۲.۴ مگابایت رم** هنگام سرو پنل
-(فقط intake پایتون حدود ۱۶.۶ مگابایت رم می‌گیرد).
+(بدون مفسر و استارت اضافه).
 
 ```bash
 cd rust && cargo build --release

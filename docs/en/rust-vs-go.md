@@ -20,15 +20,15 @@ RAM under load, faster at concurrency. Go is kept as an option for
 operators who prefer Go tooling or easy cross-compiles:
 `cd go && go build -o grandgetta-go . && ./grandgetta-go serve --port 8787 --root ../ui`
 
-## Python helpers — ported to Rust (default path)
+## Helpers — Rust only
 
-All `scripts/*.py` helpers now have Rust subcommands in the same binary:
+All helpers are Rust subcommands in the same binary (no Python files in the repo):
 `bootstrap` (inbound plan + panel API apply), `checker`, `gen`
 (sing-box/Clash/iOS DNS/Telegram links), `agent`, `apply`, `backup`
 (create/verify/restore/list, SHA-256 manifest, optional AES via openssl),
 `probe`, `smart`, `intake-full`, `privacy`, `multilayer`, `ip-shield`,
 `guard`, `fingerprint`. The installer, the 15-minute checker cron and
-`gakctl.sh` prefer the Rust binary; Python remains an optional fallback.
+`gakctl.sh` use the Rust binary. Python was removed from the repo.
 
 Measured on the same machine (10 runs each, 2026-12-14):
 

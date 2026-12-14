@@ -39,8 +39,8 @@
 - نصب: `install.sh` با `--dry-run` اول برنامه را نشان می‌دهد.
 - Privacy: `--privacy` و استثنای HTTP فقط با `--allow-http-exception` بعد از هشدار صریح.
 - فوق‌امن: `--ultra tor` یا `--ultra two-server` (اختیاری، کندتر).
-- intake هوشمند: `scripts/intake.py` با `--budget --country --carriers --clean-ip --risk --ram-mb --cpu --root --goal`.
-- اعمال امن: `scripts/gak_apply.py` — probe → plan → apply → verify → rollback؛ پیش‌فرض dry-run، قدم برگشت‌ناپذیر بدون تأیید صریح اجرا نمی‌شود.
+- intake هوشمند: `grandgetta intake-full` با `--budget --country --carriers --clean-ip --risk --ram-mb --cpu --root --goal`.
+- اعمال امن: `grandgetta apply` — probe → plan → apply → verify → rollback؛ پیش‌فرض dry-run، قدم برگشت‌ناپذیر بدون تأیید صریح اجرا نمی‌شود.
 
 ## پروفایل‌ها
 
@@ -62,7 +62,7 @@
 کاربر. ترتیب اعمال: override صریح ← override کاربر ← env ← پیش‌فرض.
 Privacy بچه‌هایش (بلاک HTTP، DNS رمزنگاری‌شده، No-Log) را روشن می‌کند ولی
 هرکدام جدا خاموش می‌شوند. سوییچ ناشناخته خطا می‌دهد، بی‌صدا رد نمی‌شود.
-رجیستری کامل: `scripts/toggles.py`.
+رجیستری کامل: `grandgetta toggles --json`.
 
 | سوییچ | env | پیش‌فرض | توضیح |
 |---|---|---|---|
@@ -113,9 +113,9 @@ SOCKS/HTTP ساده داخل Privacy پیش‌فرض خاموش).
 `auto` سالم‌ترین/سریع‌ترین لایهٔ دوم را با چک سلامت انتخاب می‌کند و هنگام
 خرابی جابه‌جا می‌شود. `GAK_ULTRA_FAIL_CLOSED=1` (پیش‌فرض): اگر لایهٔ دوم
 خوابید، ترافیک بلاک می‌شود، مستقیم نشت نمی‌کند. هزینه صادقانه: کندتر است.
-به‌ازای هر کاربر هم قابل تنظیم است. پیاده‌سازی: `scripts/multilayer.py`؛
+به‌ازای هر کاربر هم قابل تنظیم است. پیاده‌سازی: `grandgetta multilayer`؛
 گاردهای اضافه (تست نشت، قطع اضطراری، سقف حجم، محدودیت نرخ، پدینگ، چرخش
-SNI، اثر انگشت تصادفی): `scripts/guard.py`.
+SNI، اثر انگشت تصادفی): `grandgetta guard`.
 
 ## سپر IP — مخفی‌کردن IP اصلی
 
@@ -132,9 +132,8 @@ SNI، اثر انگشت تصادفی): `scripts/guard.py`.
 
 ## هسته Rust
 
-`GAK_CORE_IMPL=rust|python` پیاده‌سازی را انتخاب می‌کند (پیش‌فرض: Rust اگر
-باینری باشد، وگرنه پشتیبان Python). ساخت: `cd rust && cargo build --release`.
+`GAK_CORE_IMPL=rust|go` پیاده‌سازی را انتخاب می‌کند (پیش‌فرض Rust؛ بدون پایتون). ساخت: `cd rust && cargo build --release`.
 باینری: `rust/target/release/grandgetta`. دستورها: `serve --port 8787 --root ui`،
 `toggles [--json]`، `intake`، `plan --privacy --ultra auto`،
 `cdn --uuid U --host H`، `check host:port`، `guard cap USED CAP`، `version`.
-همان سوییچ‌های env نسخه Python.
+همان سوییچ‌های env بالا را می‌خواند.

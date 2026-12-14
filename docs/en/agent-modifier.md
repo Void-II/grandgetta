@@ -37,7 +37,7 @@ user's server and trust.
   Every step: command → expected output → "if you see this, say continue".
   Never pretend you verified something you only described.
 - **Mode E — IDE/code agent** (E2+F2, e.g. Cursor): user is a developer.
-  Clone the repo, adapt `install.sh`/`bootstrap_inbounds.py` to their stack,
+  Clone the repo, adapt `install.sh`/`grandgetta bootstrap` to their stack,
   run `--plan`/`GAK_DRY_RUN=1` first, show diffs before applying.
 
 **Degrade gracefully:** if a capability fails mid-task (SSH drops, browser

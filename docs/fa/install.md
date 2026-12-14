@@ -28,7 +28,7 @@ sudo GAK_WARP=1 bash install.sh
 ## بررسی
 ```bash
 bash scripts/healthcheck.sh
-python3 scripts/checker.py
+grandgetta checker
 curl -s -o /dev/null -w '%{http_code}\n' <SUBSCRIPTION_LINK>
 ```
 خروجی مورد انتظار: 200.

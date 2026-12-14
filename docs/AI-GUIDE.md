@@ -57,7 +57,7 @@ Do not change firewall/SSH settings in the same session you may lose.
 Clone the project on the server:
 
 ```bash
-apt-get update && apt-get install -y git python3 curl
+apt-get update && apt-get install -y git curl
 git clone https://github.com/tastk90/grandgetta.git
 cd grandgetta
 ```
@@ -67,7 +67,7 @@ No git? Download the zip from the GitHub repo page, unzip, `cd` into it.
 ## 3. Smart intake (choose the profile)
 
 ```bash
-python3 scripts/intake.py
+grandgetta intake-full
 ```
 
 Answer its questions (budget, country/carrier, users, volume, RAM/CPU,
@@ -78,7 +78,7 @@ plus estimated monthly cost. Use that profile. Do not guess another one.
 Probe the server:
 
 ```bash
-python3 scripts/server_probe.py
+grandgetta probe
 ```
 
 Note exactly: root or no-root, RAM, NAT or public IP, UDP yes/no.
@@ -160,7 +160,7 @@ Never send panel credentials in plain chat if a secure form exists.
 ```bash
 systemctl is-active x-ui || systemctl status x-ui --no-pager
 bash scripts/healthcheck.sh
-python3 scripts/checker.py
+grandgetta checker
 curl -s -o /dev/null -w '%{http_code}\n' <SUBSCRIPTION_LINK>
 ```
 
@@ -179,7 +179,7 @@ configs may be filtered even when the server is healthy.
 ## 9. Backup and update (safe order)
 
 ```bash
-python3 scripts/gak_backup.py create --encrypt   # encrypted backup
+grandgetta backup create --encrypt   # encrypted backup
 bash scripts/autoheal.sh               # self-healing checks
 ```
 
@@ -214,7 +214,7 @@ Honest limits: <one line, e.g. direct IP may be filtered, use CDN configs>
 
 ## 12. Where everything is
 
-- Install: `install.sh` · Intake: `scripts/intake.py`
+- Install: `install.sh` · Intake: `grandgetta intake-full`
 - All settings/toggles: `docs/CONFIGURATION.md`
 - Privacy truth: `docs/fa/privacy-full.md` · Risks: `docs/fa/risks.md`
 - Free servers: `docs/fa/free-servers-full.md` · FAQ: `docs/fa/faq.md`
@@ -230,4 +230,4 @@ Honest limits: <one line, e.g. direct IP may be filtered, use CDN configs>
 3. Panel: `./target/release/grandgetta serve --port 8787 --root ../ui`
 4. Check: `curl http://127.0.0.1:8787/api/health` must return `{"ok":true,...}`
 5. Toggles: `./target/release/grandgetta toggles --json`
-If cargo is unavailable, use the Python fallback scripts in `scripts/`.
+If cargo is unavailable, install Rust from https://rustup.rs or use a prebuilt `grandgetta` binary. Python is not included.

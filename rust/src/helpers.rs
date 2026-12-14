@@ -1,7 +1,7 @@
-//! Ported Python helpers (scripts/*.py) as Rust subcommands.
-//! Zero dependencies, std only. Python remains an optional fallback;
+//! Helper subcommands in Rust.
+//! Zero dependencies, std only;
 //! the default path is this binary. TLS handshakes / tar.gz / AES use
-//! system openssl/tar when present (same as the Python versions did
+//! system openssl/tar when present (as before
 //! for openssl), everything else is native.
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -1896,7 +1896,7 @@ fn service_active(name: &str) -> bool {
 }
 fn panel_call(base: &str, token: &str, method: &str, path: &str, payload: Option<&J>)
     -> Result<J, String> {
-    // base is http://127.0.0.1:PORT[/path] (local panel, like Python version)
+    // base is http://127.0.0.1:PORT[/path] (local panel)
     let rest = base.strip_prefix("http://").ok_or("panel base must be local http")?;
     let (hostport, base_path) = match rest.split_once('/') {
         Some((h, p)) => (h.to_string(), format!("/{p}")), None => (rest.to_string(), String::new()),

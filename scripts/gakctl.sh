@@ -8,23 +8,24 @@
 #   restore <dir>  restore a backup (asks nothing; agent confirms with user first)
 #   restart     restart panel + tor + mtproto (warn users: brief disconnect)
 #   logs [svc]  last 50 log lines (x-ui|tor|gak-mtproto|gak-dns)
-#   check       checker.py --self (ports + exit IP, real probes)
+#   check       grandgetta checker --self (ports + exit IP, real probes)
 #   links       Telegram MTProto/SOCKS links + DNS info (+QR if qrencode)
 #   dns         test local DNS service + show DoH/DoT endpoints
 #   speed       quick download speed test (Cloudflare)
 #   probe       detect free-server profile/access (root/sudo/no-root) [--fa]
-#   backup-full encrypted full backup (gak_backup.py) · verify/restore-full <file>
+#   backup-full encrypted full backup (grandgetta backup) · verify/restore-full <file>
 #   user ...    no-root mode (gak_user_mode.sh init/start/stop/status)
-#   agent ...   agent control plane (scripts/gak_agent.py): plan/budget/health/
+#   agent ...   agent control plane (grandgetta agent): plan/budget/health/
 #               doctor/explain/carriers/prompt — JSON, cost+budget before acting
 set -uo pipefail
 cmd="${1:-status}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-# Rust core is the default path; Python scripts are the optional fallback.
+# Rust core is required for helper commands.
 GAK_BIN=""
 for c in "$HERE/../grandgetta" "$HERE/grandgetta" "$(command -v grandgetta 2>/dev/null)"; do
   [ -n "$c" ] && [ -x "$c" ] && GAK_BIN="$c" && break
 done
+need_bin() { [ -n "$GAK_BIN" ] || { echo "grandgetta Rust binary not found — build rust/ or install the binary first." >&2; exit 1; }; }
 
 case "$cmd" in
   status)
@@ -46,15 +47,15 @@ case "$cmd" in
       [ -f "$c" ] && COOKIE="$c" && break
     done
     [ -n "$COOKIE" ] || { echo "Tor control cookie not found — is tor running with CookieAuthentication?" >&2; exit 1; }
-    python3 - "$COOKIE" <<'PY'
-import socket, sys
-cookie = open(sys.argv[1], "rb").read().hex()
-s = socket.create_connection(("127.0.0.1", 9051), timeout=10)
-f = s.makefile("rb")
-s.sendall(f"AUTHENTICATE {cookie}\r\n".encode()); print(f.readline().decode().strip())
-s.sendall(b"SIGNAL NEWNYM\r\n"); print(f.readline().decode().strip())
-s.sendall(b"QUIT\r\n")
-PY
+    COOKIE_HEX="$(od -An -tx1 "$COOKIE" | tr -d ' 
+')"
+    exec 3<>/dev/tcp/127.0.0.1/9051
+    printf 'AUTHENTICATE %s
+' "$COOKIE_HEX" >&3; IFS= read -r -u 3 line; echo "$line"
+    printf 'SIGNAL NEWNYM
+' >&3; IFS= read -r -u 3 line; echo "$line"
+    printf 'QUIT
+' >&3; exec 3<&- 3>&-
     sleep 3
     echo "New Tor exit IP: $(curl -s --max-time 10 --socks5-hostname 127.0.0.1:9050 https://api.ipify.org || echo '?')"
     ;;
@@ -87,8 +88,7 @@ PY
     echo "Restored. Verify: bash $0 health"
     ;;
   check)
-    if [ -n "$GAK_BIN" ]; then exec "$GAK_BIN" checker --self;
-    else exec python3 "$HERE/checker.py" --self; fi
+    need_bin; exec "$GAK_BIN" checker --self
     ;;
   links)
     IP="$(curl -s --max-time 5 https://api.ipify.org || hostname -I | awk '{print $1}')"
@@ -107,7 +107,7 @@ PY
     echo "DNS: local 127.0.0.1:5353; DoH https://<your-domain>:8447/dns-query; DoT <your-domain>:853 (Android Private DNS)"
     ;;
   dns)
-    if [ -n "$GAK_BIN" ]; then "$GAK_BIN" checker --dns 127.0.0.1:5353 || true; else python3 "$HERE/checker.py" --dns 127.0.0.1:5353 || true; fi
+    need_bin; "$GAK_BIN" checker --dns 127.0.0.1:5353 || true
     systemctl is-active gak-dns 2>/dev/null || echo "gak-dns not active"
     ss -ulnp 2>/dev/null | grep -E ':(5353|53)\b' || true
     ;;
@@ -121,17 +121,15 @@ PY
   logs)
     journalctl -u "${2:-x-ui}" -n 50 --no-pager 2>/dev/null || echo "no journal for ${2:-x-ui}"
     ;;
-  probe) if [ -n "$GAK_BIN" ]; then exec "$GAK_BIN" probe "${@:2}"; else exec python3 "$HERE/server_probe.py" "${@:2}"; fi ;;
-  backup-full) if [ -n "$GAK_BIN" ]; then exec "$GAK_BIN" backup create "${@:2}"; else exec python3 "$HERE/gak_backup.py" create "${@:2}"; fi ;;
-  verify) if [ -n "$GAK_BIN" ]; then exec "$GAK_BIN" backup verify "${@:2}"; else exec python3 "$HERE/gak_backup.py" verify "${@:2}"; fi ;;
-  restore-full) if [ -n "$GAK_BIN" ]; then exec "$GAK_BIN" backup restore "${@:2}"; else exec python3 "$HERE/gak_backup.py" restore "${@:2}"; fi ;;
+  probe) need_bin; exec "$GAK_BIN" probe "${@:2}" ;;
+  backup-full) need_bin; exec "$GAK_BIN" backup create "${@:2}" ;;
+  verify) need_bin; exec "$GAK_BIN" backup verify "${@:2}" ;;
+  restore-full) need_bin; exec "$GAK_BIN" backup restore "${@:2}" ;;
   user) exec bash "$HERE/gak_user_mode.sh" "${@:2}" ;;
   agent|plan|budget|doctor|explain|carriers|prompt)
-    if [ -n "$GAK_BIN" ]; then
-      if [ "$cmd" = agent ]; then exec "$GAK_BIN" agent "${@:2}";
-      else exec "$GAK_BIN" agent "$cmd" "${@:2}"; fi
-    elif [ "$cmd" = agent ]; then exec python3 "$HERE/gak_agent.py" "${@:2}";
-    else exec python3 "$HERE/gak_agent.py" "$cmd" "${@:2}"; fi
+    need_bin
+    if [ "$cmd" = agent ]; then exec "$GAK_BIN" agent "${@:2}";
+    else exec "$GAK_BIN" agent "$cmd" "${@:2}"; fi
     ;;
   *)
     echo "Usage: $0 {status|health|check|links|dns|speed|tor-new-ip|tor-ip|warp-ip|backup|restore <dir>|probe|backup-full|verify <f>|restore-full <f>|user <cmd>|restart|logs [svc]|agent <plan|budget|health|doctor|explain|carriers|prompt> ...}" >&2

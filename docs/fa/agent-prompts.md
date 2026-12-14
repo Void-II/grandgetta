@@ -1,19 +1,19 @@
 # متن‌های آماده برای ایجنت‌ها — کپی کن، بچسبان
 
 برای هر مدل/ایجنت (ChatGPT، Claude، Gemini، ایجنت‌های کدنویسی، مدل‌های
-محلی). همین متن‌ها ماشینی هم هست: `python3 scripts/gak_agent.py prompt <name>`
+محلی). همین متن‌ها ماشینی هم هست: `grandgetta agent prompt <name>`
 
 ## نصب کامل (prompt install)
 
 > این ریپو را روی سرور خودم نصب کن: README را کامل بخوان، اول
-> `python3 scripts/gak_agent.py plan install` را اجرا و هزینه/ریسک را به من
+> `grandgetta agent plan install` را اجرا و هزینه/ریسک را به من
 > بگو، بعد با تأیید من نصب کن و با health+checker ثابت کن کار می‌کند.
 > رمزها را در چت ننویس؛ فقط بگو کجا ذخیره شدند.
 
 ## رفع خرابی (prompt fix)
 
-> کانفیگم وصل نمی‌شود. اول `gak_agent.py doctor` و `gakctl.sh health` و
-> `checker.py --sub <link>` را اجرا کن، علت را با مدرک بگو، ارزان‌ترین
+> کانفیگم وصل نمی‌شود. اول `grandgetta agent doctor` و `gakctl.sh health` و
+> `grandgetta checker --sub <link>` را اجرا کن، علت را با مدرک بگو، ارزان‌ترین
 > راه‌حل را اول امتحان کن، قبل از هر تغییر هزینه/قطعی‌اش را بگو و بک‌آپ بگیر.
 
 ## حالت مبتدی مطلق (prompt beginner)

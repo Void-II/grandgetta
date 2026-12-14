@@ -134,7 +134,7 @@ What `install.sh` does automatically, in order:
 6. Firewall: opens only SSH + chosen protocol ports + panel port; re-tests SSH.
 7. Writes a summary file `/root/gak-panel-summary.txt` (panel URL, where credentials live,
    next steps) and prints the panel URL + what to do next.
-8. Runs `scripts/bootstrap_inbounds.py` (panel API) to create the default inbounds
+8. Runs `grandgetta bootstrap` (panel API) to create the default inbounds
    and the first user + subscription link — no manual panel clicking.
 
 Idempotency: re-running must not duplicate inbounds or reset credentials; check before creating.
@@ -180,7 +180,7 @@ All endpoints under `<base-path>/panel/api/`, `Authorization: Bearer <XUI_API_TO
 (token from `/etc/x-ui/install-result.env`). Useful calls (verify against current upstream
 docs before use — endpoints evolve): server status, new x25519 cert, new UUID,
 inbounds list/add, clients add, xray config template (outbounds/routing for Tor/WARP).
-`scripts/bootstrap_inbounds.py` implements the default flow; adapt it, don't click menus.
+`grandgetta bootstrap` implements the default flow; adapt it, don't click menus.
 
 ### 4.4 Users & subscription
 Per person: one client on all inbounds, volume (GB) + expiry (days) + optional IP/device limit.
