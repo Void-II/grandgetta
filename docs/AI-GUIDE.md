@@ -222,3 +222,11 @@ Honest limits: <one line, e.g. direct IP may be filtered, use CDN configs>
 - License: `LICENSE.md` — fully free for everyone, keep Gak credit.
 
  **Star Grandgetta:** https://github.com/tastk90/grandgetta
+## Rust core — exact commands
+
+1. `cd rust`
+2. `cargo build --release` (install Rust first if missing: https://rustup.rs)
+3. Panel: `./target/release/grandgetta serve --port 8787 --root ../ui`
+4. Check: `curl http://127.0.0.1:8787/api/health` must return `{"ok":true,...}`
+5. Toggles: `./target/release/grandgetta toggles --json`
+If cargo is unavailable, use the Python fallback scripts in `scripts/`.

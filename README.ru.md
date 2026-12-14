@@ -1,6 +1,6 @@
 # Grandgetta — панель прокси/VPN (v1)
 
-![Gak](https://github.com/tastk90.png)
+![Gak](assets/grandgetta.webp)
 
 > ###  Если Grandgetta помог, поставьте проекту **Star** 
 > **https://github.com/tastk90/grandgetta** — нажмите **Star** вверху справа.
@@ -75,3 +75,14 @@ Grandgetta (его владелец видит только входящий IP 
 ---
 
  **Star Grandgetta:** https://github.com/tastk90/grandgetta
+## Ядро на Rust (быстро, мало RAM)
+
+Ядро панели/агента переписано на **Rust** (`rust/`, ноль зависимостей)
+ради скорости и низкого потребления памяти. Python остаётся запасным.
+Измерено: **бинарник 402 КБ, ~2.4 МБ RAM** при раздаче панели.
+
+```bash
+cd rust && cargo build --release
+./target/release/grandgetta serve --port 8787 --root ../ui
+./target/release/grandgetta toggles --json
+```

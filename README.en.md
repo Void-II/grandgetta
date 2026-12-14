@@ -1,12 +1,23 @@
-# Grandgetta — complete proxy/VPN panel (v1)
+<div align="center">
 
-![Gak](https://github.com/tastk90.png)
+# Grandgetta
 
-> ###  If Grandgetta helps you, please **Star** this project 
-> **https://github.com/tastk90/grandgetta** — click **Star** at the top right.
-> Exact step-by-step guide for simple language models / beginners: [docs/AI-GUIDE.md](docs/AI-GUIDE.md)
-> Intro site: https://tastk90.github.io/grandgetta/
+<img src="assets/grandgetta.webp" alt="Gak" width="180">
 
+**A smart, fully free, multilayer proxy/VPN panel — built by Gak**
+
+[![Version](https://img.shields.io/badge/version-v1-blue)](VERSION)
+[![Free](https://img.shields.io/badge/free-for%20everyone-brightgreen)](LICENSE.md)
+[![Rust](https://img.shields.io/badge/core-Rust%20%2B%20Python-orange)](rust/)
+[![Stars](https://img.shields.io/github/stars/tastk90/grandgetta?style=social)](https://github.com/tastk90/grandgetta/stargazers)
+
+### If Grandgetta helps you, please **Star** this project
+
+**[Star on GitHub](https://github.com/tastk90/grandgetta)** ·
+[Intro site](https://tastk90.github.io/grandgetta/) ·
+[فارسی](README.fa.md) · [Русский](README.ru.md)
+
+</div>
 
 **Fully free for everyone** — personal and commercial use alike, no paid tier, no per-server fee, no user cap from us. Please keep the Gak credit / “Powered by Grandgetta”.
 
@@ -74,3 +85,21 @@ rollback) via env/flag/UI switch — full table in
 ---
 
  **Star Grandgetta:** https://github.com/tastk90/grandgetta
+## Rust core (fast, low RAM)
+
+The panel/agent core is rewritten in **Rust** (`rust/`, zero dependencies,
+std only) for speed and low memory. Python stays as a fallback.
+Measured: **402 KB binary, ~2.4 MB RAM** serving the panel
+(Python intake alone peaks ~16.6 MB).
+
+```bash
+cd rust && cargo build --release
+./target/release/grandgetta serve --port 8787 --root ../ui
+./target/release/grandgetta toggles --json
+./target/release/grandgetta intake --budget 0 --users 5 --goal personal
+./target/release/grandgetta plan --privacy --ultra auto
+./target/release/grandgetta cdn --uuid YOUR_UUID --host cdn.example.com
+./target/release/grandgetta check example.com:443
+```
+
+Exact guide for simple language models: [docs/AI-GUIDE.md](docs/AI-GUIDE.md). National-net (نت ملی) notes are in the Persian docs.

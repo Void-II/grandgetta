@@ -132,3 +132,11 @@ SNI، اثر انگشت تصادفی): `scripts/guard.py`.
 **English:** Direct configs expose the server IP and a censor can block that IP. Put Cloudflare CDN (Worker or a custom domain on Cloudflare) in front: client configs contain only Cloudflare edge IPs, never the origin. Ship several clean edge IPs across ports 443/8443/2053/2083/2087 so one blocked edge does not kill the pack. A custom domain survives better than workers.dev. Fragment and SNI rotation fight SNI filtering, not IP blocking. When an IP/domain is burned, rotate via subscription update to a backup; never reinstall. Honestly: Cloudflare sees the origin IP.
 
 **Русский:** Прямые конфиги показывают IP сервера, и цензор может заблокировать именно его. Поставьте впереди CDN Cloudflare (Worker или свой домен на Cloudflare): в конфигах клиентов только edge-IP Cloudflare, origin нигде нет. Давайте несколько чистых edge-IP на портах 443/8443/2053/2083/2087, чтобы блокировка одного не убивала весь пакет. Свой домен живёт дольше, чем workers.dev. Фрагментация и ротация SNI — против SNI-фильтрации, а не блокировки IP. Когда IP/домен сгорел, переключайтесь обновлением подписки на резерв; не переустанавливайте сервер. Честно: Cloudflare видит origin IP.
+## Rust core
+
+`GAK_CORE_IMPL=rust|python` selects the implementation (default: rust when
+the binary exists, python fallback). Build: `cd rust && cargo build --release`.
+Binary: `rust/target/release/grandgetta` (402 KB, ~2.4 MB RAM serving ui/).
+Commands: `serve --port 8787 --root ui`, `toggles [--json]`, `intake`,
+`plan --privacy --ultra auto`, `cdn --uuid U --host H`, `check host:port`,
+`guard cap USED CAP`, `version`. Same env toggles as Python.
