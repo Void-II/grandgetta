@@ -1,6 +1,6 @@
 # Grandgetta — панель прокси/VPN (v1)
 
-![Gak](assets/grandgetta.webp)
+![Gak](https://github.com/tastk90.png)
 
 > ###  Если Grandgetta помог, поставьте проекту **Star** 
 > **https://github.com/tastk90/grandgetta** — нажмите **Star** вверху справа.

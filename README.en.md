@@ -2,7 +2,7 @@
 
 # Grandgetta
 
-<img src="assets/grandgetta.webp" alt="Gak" width="180">
+<img src="https://github.com/tastk90.png" alt="Gak" width="180">
 
 **A smart, fully free, multilayer proxy/VPN panel — built by Gak**
 

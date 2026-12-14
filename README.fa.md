@@ -2,7 +2,7 @@
 
 # Grandgetta
 
-<img src="assets/grandgetta.webp" alt="Gak" width="180">
+<img src="https://github.com/tastk90.png" alt="Gak" width="180">
 
 **پنل هوشمند، کاملاً رایگان و چندلایهٔ پروکسی/VPN — ساختهٔ Gak**
 
@@ -151,7 +151,7 @@ bash tests/run-tests.sh   # باید ALL TESTS PASSED بدهد
 
 # Grandgetta — پنل جامع پروکسی/VPN (فورک ثنایی 3x-ui)
 
-![Gak](assets/grandgetta.webp)
+![Gak](https://github.com/tastk90.png)
 
 **Grandgetta v1** — ساختهٔ Gak. نسخه فقط v1 است؛ هر آپدیتی هم v1 می‌مونه.
 شروع هوشمند: `python3 scripts/intake.py` (بودجه/تیپ رو می‌پرسه و پروفایل پیشنهاد می‌ده) · خطرها و راه‌حل‌ها: `docs/RISKS-FA.md` · لایسنس: **کاملاً رایگان برای همه** — شخصی و تجاری، بدون نسخهٔ پولی (`LICENSE.md`).
