@@ -8,7 +8,7 @@
 
 [![Version](https://img.shields.io/badge/version-v1.0.1-blue)](VERSION)
 [![Free](https://img.shields.io/badge/free-for%20everyone-brightgreen)](LICENSE.md)
-[![Rust](https://img.shields.io/badge/core-Rust%20%2B%20Python-orange)](rust/)
+[![Rust](https://img.shields.io/badge/core-Rust-orange)](rust/)
 [![Stars](https://img.shields.io/github/stars/tastk90/grandgetta?style=social)](https://github.com/tastk90/grandgetta/stargazers)
 
 ### If Grandgetta helps you, please **Star** this project
@@ -87,10 +87,15 @@ Direct configs expose the server IP and a censor can block that IP. Put Cloudfla
  **Star Grandgetta:** https://github.com/tastk90/grandgetta
 ## Rust core (fast, low RAM)
 
-The panel/agent core is rewritten in **Rust** (`rust/`, zero dependencies,
-std only) for speed and low memory. Python stays as a fallback.
-Measured v1.0.1: **406 KB binary, ~2.2 MB RAM**, ~10,200 req/s on `/api/toggles` (v1.0.0: ~2,300 req/s, ~4.1 MB RAM)
-(Python intake alone peaks ~16.6 MB).
+The panel/agent core **and all helper scripts** are rewritten in **Rust**
+(`rust/`, zero dependencies, std only) for speed and low memory. The Rust
+binary is the default path everywhere (installer, cron checker, `gakctl.sh`);
+the Python scripts in `scripts/` stay only as an optional fallback.
+Measured: **805 KB binary, panel RSS ~2.4 MB**; helpers vs Python on the
+same machine: `bootstrap --plan` 2.2 ms vs 101 ms, `probe` 3.7 ms vs 65 ms,
+`intake-full` 1.9 ms vs 57 ms (~30-55x faster, no interpreter startup).
+TLS handshakes and tar.gz/AES use system `openssl`/`tar` when present
+(same as the Python versions did for openssl); everything else is native.
 
 ```bash
 cd rust && cargo build --release
@@ -100,6 +105,12 @@ cd rust && cargo build --release
 ./target/release/grandgetta plan --privacy --ultra auto
 ./target/release/grandgetta cdn --uuid YOUR_UUID --host cdn.example.com
 ./target/release/grandgetta check example.com:443
+./target/release/grandgetta bootstrap --plan        # inbound matrix (dry-run)
+./target/release/grandgetta checker --sub-file links.txt --json
+./target/release/grandgetta gen --sub-file links.txt --out-dir out/
+./target/release/grandgetta agent plan install
+./target/release/grandgetta backup create --encrypt
+./target/release/grandgetta probe                   # free-server profile
 ```
 
 Exact guide for simple language models: [docs/AI-GUIDE.md](docs/AI-GUIDE.md). National-network notes are in the Persian docs.

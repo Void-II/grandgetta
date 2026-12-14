@@ -15,6 +15,7 @@
 //!   grandgetta guard cap USED CAP   per-user cap decision
 //!   grandgetta serve [--port 8787] [--root ui]   panel HTTP server
 //!   grandgetta version
+mod helpers;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -384,19 +385,17 @@ fn main() {
             match args.get(1) { Some(t) => { println!("{}", tcp_check(t)); 0 }
                 None => { eprintln!("usage: grandgetta check host:port"); 1 } }
         }
-        "guard" if args.get(1).map(|s| s.as_str()) == Some("cap") => {
-            let used: f64 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(0.0);
-            let cap: f64 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(0.0);
-            println!("{{\"decision\":\"{}\"}}", cap_decision(used, cap)); 0
-        }
         "serve" => {
             let port: u16 = arg(&args, "--port").and_then(|v| v.parse().ok()).unwrap_or(8787);
             let root = PathBuf::from(arg(&args, "--root").unwrap_or("ui"));
             match serve(port, root) { Ok(()) => 0, Err(e) => { eprintln!("serve: {e}"); 1 } }
         }
-        _ => {
-            println!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | intake | plan | cdn | check | guard cap | serve | version");
-            0
+        other => match helpers::run(other, &args) {
+            Some(code) => code,
+            None => {
+                println!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | intake | intake-full | smart | probe | privacy | multilayer | ip-shield | plan | cdn | check | checker | gen | bootstrap [--plan] | agent | apply | backup | guard cap|rate|padding|sni|fingerprint|kill-switch|leak | fingerprint | serve | version");
+                0
+            }
         }
     };
     std::process::exit(code);

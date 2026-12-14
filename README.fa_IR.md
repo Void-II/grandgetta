@@ -130,15 +130,26 @@ GitHub → Settings → Pages → Source: `main` branch, `/docs` folder.
 
 ## هسته Rust (سریع، کم‌رم)
 
-هسته پنل و ایجنت با **Rust** بازنویسی شده (`rust/`، بدون هیچ وابستگی)
-تا سریع و کم‌مصرف باشد. پایتون به‌عنوان پشتیبان می‌ماند.
-اندازه‌گیری v1.0.1: باینری ۴۰۶ کیلوبایت، رم حدود ۲.۲ مگابایت، حدود ۱۰٬۲۰۰ درخواست در ثانیه.
+هسته پنل، ایجنت و **همهٔ اسکریپت‌های کمکی** با **Rust** بازنویسی شده
+(`rust/`، بدون هیچ وابستگی) تا سریع و کم‌مصرف باشد. باینری Rust مسیر
+پیش‌فرض همه‌جاست (نصب‌کننده، چکر کرون، `gakctl.sh`)؛ اسکریپت‌های
+پایتون در `scripts/` فقط پشتیبان اختیاری‌اند.
+اندازه‌گیری: باینری ۸۰۵ کیلوبایت، رم پنل حدود ۲.۴ مگابایت؛ کمک‌ها در
+برابر پایتون روی همان ماشین: `bootstrap --plan` ‏۲٫۲ در برابر ۱۰۱
+میلی‌ثانیه، `probe` ‏۳٫۷ در برابر ۶۵، `intake-full` ‏۱٫۹ در برابر ۵۷
+(حدود ۳۰ تا ۵۵ برابر سریع‌تر، بدون استارت مفسر). دست‌دادن TLS و
+tar.gz/AES با `openssl`/`tar` سیستم انجام می‌شود؛ بقیه بومی Rust است.
 
 ```bash
 cd rust && cargo build --release
 ./target/release/grandgetta serve --port 8787 --root ../ui
 ./target/release/grandgetta toggles --json
 ./target/release/grandgetta plan --privacy --ultra auto
+./target/release/grandgetta bootstrap --plan
+./target/release/grandgetta checker --sub-file links.txt --json
+./target/release/grandgetta agent plan install
+./target/release/grandgetta backup create --encrypt
+./target/release/grandgetta probe
 ```
 
 راهنمای دقیق قدم‌به‌قدم برای مدل‌های ساده: [docs/AI-GUIDE.md](docs/AI-GUIDE.md)

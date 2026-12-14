@@ -19,3 +19,26 @@ Decision: **Rust stays the default core** — far smaller binary, ~5x less
 RAM under load, faster at concurrency. Go is kept as an option for
 operators who prefer Go tooling or easy cross-compiles:
 `cd go && go build -o grandgetta-go . && ./grandgetta-go serve --port 8787 --root ../ui`
+
+## Python helpers — ported to Rust (default path)
+
+All `scripts/*.py` helpers now have Rust subcommands in the same binary:
+`bootstrap` (inbound plan + panel API apply), `checker`, `gen`
+(sing-box/Clash/iOS DNS/Telegram links), `agent`, `apply`, `backup`
+(create/verify/restore/list, SHA-256 manifest, optional AES via openssl),
+`probe`, `smart`, `intake-full`, `privacy`, `multilayer`, `ip-shield`,
+`guard`, `fingerprint`. The installer, the 15-minute checker cron and
+`gakctl.sh` prefer the Rust binary; Python remains an optional fallback.
+
+Measured on the same machine (10 runs each, 2026-12-14):
+
+| Command | Rust | Python |
+|---|---|---|
+| `bootstrap --plan` | 2.2 ms | 101.5 ms |
+| `probe` | 3.7 ms | 65.0 ms |
+| `intake-full` / `intake --json` | 1.9 ms | 56.6 ms |
+
+Binary grew 428 KB -> 805 KB for the added helpers; panel RSS stays
+~2.4 MB. TLS handshakes use system `openssl s_client`, archives use
+system `tar`, AES uses `openssl enc` — if those are missing the checker
+says so honestly instead of faking a result.

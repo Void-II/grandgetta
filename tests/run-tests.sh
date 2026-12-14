@@ -123,6 +123,13 @@ grep -q "Star" README.md && grep -q "Star" README.fa_IR.md && grep -q "Star" REA
 bash install.sh --dry-run >/tmp/gak-dryrun2.log 2>&1 && grep -q "Nothing was changed" /tmp/gak-dryrun2.log && pass "install.sh --dry-run flag" || fail "install.sh --dry-run flag"
 
 grep -q "grandgetta" rust/Cargo.toml && grep -q "fn resolve" rust/src/main.rs && pass "rust core present" || fail "rust core"
+# Rust helpers: every former Python helper has a Rust subcommand
+for sub in bootstrap checker gen agent apply backup probe smart intake-full privacy multilayer ip-shield guard fingerprint; do
+  grep -q "\"$sub\"" rust/src/helpers.rs || { fail "rust helper missing: $sub"; }
+done
+grep -q "bootstrap_run" rust/src/helpers.rs && grep -q "checker_run" rust/src/helpers.rs \
+  && grep -q "backup_run" rust/src/helpers.rs && grep -q "agent_run" rust/src/helpers.rs \
+  && pass "rust helpers present (python = optional fallback)" || fail "rust helpers"
 echo "----"
 [ "$FAIL" -eq 0 ] && echo "ALL TESTS PASSED" || echo "$FAIL TEST GROUP(S) FAILED"
 exit "$FAIL"

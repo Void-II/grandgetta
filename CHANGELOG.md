@@ -3,6 +3,7 @@
 Persian version: [CHANGELOG.fa.md](CHANGELOG.fa.md)
 
 ## v1.0.1 — 2026-12-14
+- Python helpers ported to Rust: bootstrap/checker/gen/agent/apply/backup/probe/smart/intake-full/privacy/multilayer/ip-shield/guard/fingerprint are now subcommands of the Rust binary (zero dependencies); installer, checker cron and gakctl.sh prefer Rust, Python is an optional fallback. Helpers measured ~30-55x faster than Python; binary 805 KB, panel RSS ~2.4 MB.
 - Rust core optimization: static registry without allocation, panel server with a 4-thread pool and UI file cache, allocation-light JSON output.
 - Full language separation: English main page, README.fa_IR.md Persian only, README.ru_RU.md Russian only, docs split into docs/en and docs/fa.
 - Dark glass panel UI with light mode, fixed Persian RTL layout, Persian digits, mobile dock and scrollable tables.

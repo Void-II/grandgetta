@@ -20,6 +20,11 @@
 set -uo pipefail
 cmd="${1:-status}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# Rust core is the default path; Python scripts are the optional fallback.
+GAK_BIN=""
+for c in "$HERE/../grandgetta" "$HERE/grandgetta" "$(command -v grandgetta 2>/dev/null)"; do
+  [ -n "$c" ] && [ -x "$c" ] && GAK_BIN="$c" && break
+done
 
 case "$cmd" in
   status)
@@ -82,7 +87,8 @@ PY
     echo "Restored. Verify: bash $0 health"
     ;;
   check)
-    exec python3 "$HERE/checker.py" --self
+    if [ -n "$GAK_BIN" ]; then exec "$GAK_BIN" checker --self;
+    else exec python3 "$HERE/checker.py" --self; fi
     ;;
   links)
     IP="$(curl -s --max-time 5 https://api.ipify.org || hostname -I | awk '{print $1}')"
@@ -101,7 +107,7 @@ PY
     echo "DNS: local 127.0.0.1:5353; DoH https://<your-domain>:8447/dns-query; DoT <your-domain>:853 (Android Private DNS)"
     ;;
   dns)
-    python3 "$HERE/checker.py" --dns 127.0.0.1:5353 || true
+    if [ -n "$GAK_BIN" ]; then "$GAK_BIN" checker --dns 127.0.0.1:5353 || true; else python3 "$HERE/checker.py" --dns 127.0.0.1:5353 || true; fi
     systemctl is-active gak-dns 2>/dev/null || echo "gak-dns not active"
     ss -ulnp 2>/dev/null | grep -E ':(5353|53)\b' || true
     ;;
@@ -115,13 +121,16 @@ PY
   logs)
     journalctl -u "${2:-x-ui}" -n 50 --no-pager 2>/dev/null || echo "no journal for ${2:-x-ui}"
     ;;
-  probe) exec python3 "$HERE/server_probe.py" "${@:2}" ;;
-  backup-full) exec python3 "$HERE/gak_backup.py" create "${@:2}" ;;
-  verify) exec python3 "$HERE/gak_backup.py" verify "${@:2}" ;;
-  restore-full) exec python3 "$HERE/gak_backup.py" restore "${@:2}" ;;
+  probe) if [ -n "$GAK_BIN" ]; then exec "$GAK_BIN" probe "${@:2}"; else exec python3 "$HERE/server_probe.py" "${@:2}"; fi ;;
+  backup-full) if [ -n "$GAK_BIN" ]; then exec "$GAK_BIN" backup create "${@:2}"; else exec python3 "$HERE/gak_backup.py" create "${@:2}"; fi ;;
+  verify) if [ -n "$GAK_BIN" ]; then exec "$GAK_BIN" backup verify "${@:2}"; else exec python3 "$HERE/gak_backup.py" verify "${@:2}"; fi ;;
+  restore-full) if [ -n "$GAK_BIN" ]; then exec "$GAK_BIN" backup restore "${@:2}"; else exec python3 "$HERE/gak_backup.py" restore "${@:2}"; fi ;;
   user) exec bash "$HERE/gak_user_mode.sh" "${@:2}" ;;
   agent|plan|budget|doctor|explain|carriers|prompt)
-    if [ "$cmd" = agent ]; then exec python3 "$HERE/gak_agent.py" "${@:2}";
+    if [ -n "$GAK_BIN" ]; then
+      if [ "$cmd" = agent ]; then exec "$GAK_BIN" agent "${@:2}";
+      else exec "$GAK_BIN" agent "$cmd" "${@:2}"; fi
+    elif [ "$cmd" = agent ]; then exec python3 "$HERE/gak_agent.py" "${@:2}";
     else exec python3 "$HERE/gak_agent.py" "$cmd" "${@:2}"; fi
     ;;
   *)
