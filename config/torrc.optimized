@@ -5,7 +5,7 @@
 SocksPort 127.0.0.1:19050
 DataDirectory /var/lib/grandgetta/tor-us
 Log notice file /var/log/grandgetta/tor-us.log
-# Exit country (per-country instance): {us} {de} {nl} {ca} {gb} {fr} {se}
+# Exit country (per-country instance): {us} {de} {nl} {ca} {gb} {fr} {se} {tr}
 ExitNodes {us}
 StrictNodes 1
 # Circuit tuning: fast failover, fresh circuits, no long-lived idle paths

@@ -2404,6 +2404,17 @@ pub fn run(cmd: &str, args: &[String]) -> Option<i32> {
             } else { println!("{}", p.render()); }
             0
         }
+        "exits" => {
+            println!("{}", obj(vec![
+                ("direct", J::s("server IP/country")),
+                ("tor", J::s("configurable country incl. Turkey: GAK_TOR_COUNTRY=tr (ExitNodes {tr}); StrictNodes=1 pins it, exit availability/speed vary")),
+                ("tor_turkey", obj(vec![("enable", J::s("GAK_TOR_COUNTRY=tr GAK_TOR_STRICT=1 bash install.sh")),
+                                        ("config", J::s("Gak-Tor-TR")), ("template", J::s("config/torrc.turkey.example"))])),
+                ("warp", J::s("Cloudflare WARP exit; country is Cloudflare's choice")),
+                ("cdn", J::s("Cloudflare edge IPs; origin hidden, exit country varies")),
+                ("psiphon", J::s("NOT bundled: Psiphon is a separate closed network/client; Grandgetta cannot honestly provide a Psiphon exit. Use Tor Turkey or a Turkey second server instead; a user-run Psiphon client can only be an upstream on the client side.")),
+            ]).render()); 0
+        }
         "smart" => {
             let inp = intake_args(args);
             println!("{}", smart_decide(&inp, mem_mb() as f64, 0.0).render()); 0

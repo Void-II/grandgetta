@@ -1,0 +1,25 @@
+# Grandgetta — Tor Turkey exit (Psiphon-style location, NOT Psiphon)
+# Enable: GAK_TOR_COUNTRY=tr GAK_TOR_STRICT=1 bash install.sh
+# Config name in subscription: Gak-Tor-TR
+SocksPort 127.0.0.1:19051
+DataDirectory /var/lib/grandgetta/tor-tr
+Log notice file /var/log/grandgetta/tor-tr.log
+ExitNodes {tr}
+StrictNodes 1
+CircuitBuildTimeout 20
+LearnCircuitBuildTimeout 0
+MaxCircuitDirtiness 600
+NewCircuitPeriod 30
+MaxClientCircuitsPending 16
+UseEntryGuards 1
+NumEntryGuards 3
+GuardLifetime 60 days
+DisableDebuggerAttachment 1
+AvoidDiskWrites 1
+HardwareAccel 1
+NumCPUs 1
+MaxMemInQueues 64 MB
+ClientOnly 1
+ExitRelay 0
+DirCache 0
+PublishServerDescriptor 0
