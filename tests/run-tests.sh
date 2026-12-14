@@ -113,13 +113,13 @@ for f in ui/preview.html ui/subscription.html; do
 done
 
 # 7. Docs completeness
-for f in README.md docs/AGENT-MODIFIER.md docs/methods-matrix.md docs/free-domains.md docs/dns-proxy-checker.md docs/protocols-hardest.md docs/BEGINNER-FA.md docs/CARRIERS-FA.md docs/AGENT-PROMPTS.md docs/PRIVACY-FA.md docs/AI-GUIDE.md docs/index.html README.en.md README.ru.md llms.txt CONTRIBUTING.md; do
+for f in README.md docs/AGENT-MODIFIER.md docs/methods-matrix.md docs/free-domains.md docs/dns-proxy-checker.md docs/protocols-hardest.md docs/BEGINNER-FA.md docs/CARRIERS-FA.md docs/AGENT-PROMPTS.md docs/PRIVACY-FA.md docs/AI-GUIDE.md docs/index.html README.en.md README.ru_RU.md llms.txt CONTRIBUTING.md; do
   [ -s "$f" ] && pass "doc $f" || fail "doc $f missing/empty"
 done
-grep -q "مخابرات" docs/CARRIERS-FA.md && grep -q "کارت هزینه" docs/BEGINNER-FA.md && grep -q "نت ملی" README.fa.md && grep -q "Mode E" docs/AGENT-MODIFIER.md && grep -q "open resolver" docs/dns-proxy-checker.md && grep -q "فوق‌امن" docs/PRIVACY-FA.md && grep -q "sing-box" docs/PRIVACY-FA.md \
+grep -q "مخابرات" docs/CARRIERS-FA.md && grep -q "کارت هزینه" docs/BEGINNER-FA.md && grep -q "نت ملی" README.fa_IR.md && grep -q "Mode E" docs/AGENT-MODIFIER.md && grep -q "open resolver" docs/dns-proxy-checker.md && grep -q "فوق‌امن" docs/PRIVACY-FA.md && grep -q "sing-box" docs/PRIVACY-FA.md \
   && pass "national-net + agent modes documented" || fail "docs content"
 
-grep -q "Star" README.md && grep -q "Star" README.fa.md && grep -q "Star" README.en.md && grep -q "Star" README.ru.md && grep -q "AI-GUIDE" README.md && grep -q "github.com/tastk90/grandgetta" docs/index.html && pass "star request fa/en/ru + AI guide + intro site" || fail "star/AI-guide/site"
+grep -q "Star" README.md && grep -q "Star" README.fa_IR.md && grep -q "Star" README.en.md && grep -q "Star" README.ru_RU.md && grep -q "AI-GUIDE" README.md && grep -q "github.com/tastk90/grandgetta" docs/index.html && pass "star request fa/en/ru + AI guide + intro site" || fail "star/AI-guide/site"
 bash install.sh --dry-run >/tmp/gak-dryrun2.log 2>&1 && grep -q "Nothing was changed" /tmp/gak-dryrun2.log && pass "install.sh --dry-run flag" || fail "install.sh --dry-run flag"
 
 grep -q "grandgetta" rust/Cargo.toml && grep -q "fn resolve" rust/src/main.rs && pass "rust core present" || fail "rust core"

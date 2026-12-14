@@ -1,5 +1,10 @@
-//! Grandgetta v1 — Rust core. Fast, low-RAM replacement for the
+//! Grandgetta v1.0.1 — Rust core. Fast, low-RAM replacement for the
 //! Python/shell agent logic; Python stays as fallback.
+//!
+//! Optimized: static toggle registry (zero allocation to build it),
+//! `&'static str` choices, env read only for the 38 known keys,
+//! allocation-free parsing, pre-sized JSON buffers, a fixed 4-thread
+//! panel server with a small static-file cache.
 //!
 //! Commands:
 //!   grandgetta toggles [--json]     resolve all 38 toggles from env
@@ -14,116 +19,162 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 // ---------- toggles (mirror of scripts/toggles.py) ----------
-#[derive(Clone, Debug, PartialEq)]
-enum Val { Bool(bool), Choice(String) }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Val { Bool(bool), Choice(&'static str) }
 struct Spec { name: &'static str, env: &'static str, def: Option<Val>, choices: Option<&'static [&'static str]> }
 const fn b(name: &'static str, env: &'static str, def: Option<bool>) -> Spec {
     Spec { name, env, def: match def { Some(v) => Some(Val::Bool(v)), None => None }, choices: None }
 }
-fn registry() -> Vec<Spec> {
-    let mut r = vec![
-        b("privacy","GAK_PRIVACY",Some(false)),
-        b("block_http","GAK_BLOCK_HTTP",None),
-        b("dns_encrypted_only","GAK_DNS_ENCRYPTED_ONLY",None),
-        b("no_log","GAK_NO_LOG",None),
-        Spec{name:"ultra",env:"GAK_ULTRA",def:Some(Val::Choice("off".into())),choices:Some(&["off","tor","two-server","auto"])},
-        b("ultra_fail_closed","GAK_ULTRA_FAIL_CLOSED",Some(true)),
-        b("ultra_healthcheck","GAK_ULTRA_HEALTHCHECK",Some(true)),
-        Spec{name:"core",env:"GAK_CORE",def:Some(Val::Choice("auto".into())),choices:Some(&["auto","sing-box","xray"])},
-        b("smart","GAK_SMART",Some(true)),
-        b("padding","GAK_PADDING",Some(false)),
-        b("sni_rotation","GAK_SNI_ROTATION",Some(false)),
-        b("fingerprint_random","GAK_FP_RANDOM",Some(false)),
-        b("leak_test","GAK_LEAK_TEST",Some(true)),
-        b("integrity_hash","GAK_INTEGRITY_HASH",Some(true)),
-        b("kill_switch","GAK_KILL_SWITCH",Some(true)),
-        b("per_user_cap","GAK_PER_USER_CAP",Some(true)),
-        b("rate_limit","GAK_RATE_LIMIT",Some(true)),
-        b("encrypted_backup","GAK_ENCRYPTED_BACKUP",Some(true)),
-        b("update_rollback","GAK_UPDATE_ROLLBACK",Some(true)),
-        b("cdn_fronting","GAK_CDN_FRONTING",Some(true)),
-        b("clean_ip_scan","GAK_CLEAN_IP_SCAN",Some(true)),
-        b("fragment","GAK_FRAGMENT",Some(false)),
-        b("backup_failover","GAK_BACKUP_FAILOVER",Some(true)),
-        b("ip_rotation","GAK_IP_ROTATION",Some(false)),
-    ];
-    for p in ["reality","xhttp","grpc","trojan","ss2022","hysteria2","wireguard","tuic","mtproto","socks","http_proxy","cdn","warp","tor_exit"] {
-        // leak tiny static strings: process-lifetime registry, fine
-        let name: &'static str = Box::leak(format!("proto_{p}").into_boxed_str());
-        let env: &'static str = Box::leak(format!("GAK_PROTO_{}", p.to_uppercase()).into_boxed_str());
-        r.push(b(name, env, Some(true)));
-    }
-    r
+const fn c(name: &'static str, env: &'static str, def: &'static str, choices: &'static [&'static str]) -> Spec {
+    Spec { name, env, def: Some(Val::Choice(def)), choices: Some(choices) }
 }
+/// Static registry: built at compile time, zero runtime allocation.
+static REGISTRY: [Spec; 38] = [
+    b("privacy", "GAK_PRIVACY", Some(false)),
+    b("block_http", "GAK_BLOCK_HTTP", None),
+    b("dns_encrypted_only", "GAK_DNS_ENCRYPTED_ONLY", None),
+    b("no_log", "GAK_NO_LOG", None),
+    c("ultra", "GAK_ULTRA", "off", &["off", "tor", "two-server", "auto"]),
+    b("ultra_fail_closed", "GAK_ULTRA_FAIL_CLOSED", Some(true)),
+    b("ultra_healthcheck", "GAK_ULTRA_HEALTHCHECK", Some(true)),
+    c("core", "GAK_CORE", "auto", &["auto", "sing-box", "xray"]),
+    b("smart", "GAK_SMART", Some(true)),
+    b("padding", "GAK_PADDING", Some(false)),
+    b("sni_rotation", "GAK_SNI_ROTATION", Some(false)),
+    b("fingerprint_random", "GAK_FP_RANDOM", Some(false)),
+    b("leak_test", "GAK_LEAK_TEST", Some(true)),
+    b("integrity_hash", "GAK_INTEGRITY_HASH", Some(true)),
+    b("kill_switch", "GAK_KILL_SWITCH", Some(true)),
+    b("per_user_cap", "GAK_PER_USER_CAP", Some(true)),
+    b("rate_limit", "GAK_RATE_LIMIT", Some(true)),
+    b("encrypted_backup", "GAK_ENCRYPTED_BACKUP", Some(true)),
+    b("update_rollback", "GAK_UPDATE_ROLLBACK", Some(true)),
+    b("cdn_fronting", "GAK_CDN_FRONTING", Some(true)),
+    b("clean_ip_scan", "GAK_CLEAN_IP_SCAN", Some(true)),
+    b("fragment", "GAK_FRAGMENT", Some(false)),
+    b("backup_failover", "GAK_BACKUP_FAILOVER", Some(true)),
+    b("ip_rotation", "GAK_IP_ROTATION", Some(false)),
+    b("proto_reality", "GAK_PROTO_REALITY", Some(true)),
+    b("proto_xhttp", "GAK_PROTO_XHTTP", Some(true)),
+    b("proto_grpc", "GAK_PROTO_GRPC", Some(true)),
+    b("proto_trojan", "GAK_PROTO_TROJAN", Some(true)),
+    b("proto_ss2022", "GAK_PROTO_SS2022", Some(true)),
+    b("proto_hysteria2", "GAK_PROTO_HYSTERIA2", Some(true)),
+    b("proto_wireguard", "GAK_PROTO_WIREGUARD", Some(true)),
+    b("proto_tuic", "GAK_PROTO_TUIC", Some(true)),
+    b("proto_mtproto", "GAK_PROTO_MTPROTO", Some(true)),
+    b("proto_socks", "GAK_PROTO_SOCKS", Some(true)),
+    b("proto_http_proxy", "GAK_PROTO_HTTP_PROXY", Some(true)),
+    b("proto_cdn", "GAK_PROTO_CDN", Some(true)),
+    b("proto_warp", "GAK_PROTO_WARP", Some(true)),
+    b("proto_tor_exit", "GAK_PROTO_TOR_EXIT", Some(true)),
+];
 fn parse(spec: &Spec, raw: &str) -> Result<Val, String> {
+    let raw = raw.trim();
     if let Some(choices) = spec.choices {
-        let v = raw.trim().to_lowercase();
-        if choices.contains(&v.as_str()) { Ok(Val::Choice(v)) }
-        else { Err(format!("{}: {raw:?} not in {choices:?}", spec.name)) }
+        choices.iter().find(|ch| ch.eq_ignore_ascii_case(raw))
+            .map(|ch| Val::Choice(ch))
+            .ok_or_else(|| format!("{}: {raw:?} not in {choices:?}", spec.name))
+    } else if ["1", "true", "yes", "on", "y"].iter().any(|v| v.eq_ignore_ascii_case(raw)) {
+        Ok(Val::Bool(true))
+    } else if raw.is_empty() || ["0", "false", "no", "off", "n"].iter().any(|v| v.eq_ignore_ascii_case(raw)) {
+        Ok(Val::Bool(false))
     } else {
-        match raw.trim().to_lowercase().as_str() {
-            "1"|"true"|"yes"|"on"|"y" => Ok(Val::Bool(true)),
-            "0"|"false"|"no"|"off"|"n"|"" => Ok(Val::Bool(false)),
-            _ => Err(format!("{}: not a boolean: {raw:?}", spec.name)),
-        }
+        Err(format!("{}: not a boolean: {raw:?}", spec.name))
     }
 }
-fn resolve(env: &HashMap<String,String>, overrides: &HashMap<String,String>)
-    -> Result<Vec<(String,Val)>, String> {
-    let reg = registry();
+/// `env` is a lookup so production reads only the 38 known keys
+/// instead of collecting the whole process environment.
+fn resolve(env: &dyn Fn(&str) -> Option<String>, overrides: &HashMap<String, String>)
+    -> Result<Vec<(&'static str, Val)>, String> {
     for k in overrides.keys() {
-        if !reg.iter().any(|s| s.name == k) { return Err(format!("unknown toggle(s): [{k}]")); }
+        if !REGISTRY.iter().any(|s| s.name == k) { return Err(format!("unknown toggle(s): [{k}]")); }
     }
-    let mut out: Vec<(String,Val)> = Vec::new();
-    let mut explicit: Vec<&str> = Vec::new();
-    for spec in &reg {
+    let mut out: Vec<(&'static str, Val)> = Vec::with_capacity(REGISTRY.len());
+    let mut explicit: u64 = 0; // bitmask over registry indices
+    for (i, spec) in REGISTRY.iter().enumerate() {
         let v = if let Some(raw) = overrides.get(spec.name) {
-            explicit.push(spec.name); Some(parse(spec, raw)?)
-        } else if let Some(raw) = env.get(spec.env) {
-            explicit.push(spec.name); Some(parse(spec, raw)?)
-        } else { spec.def.clone() };
-        out.push((spec.name.to_string(), v.unwrap_or(Val::Bool(false))));
-        // remember "follow privacy" placeholders
-        if spec.def.is_none() && !explicit.contains(&spec.name) {
-            out.last_mut().unwrap().1 = Val::Choice("__follow_privacy__".into());
-        }
+            explicit |= 1 << i; parse(spec, raw)?
+        } else if let Some(raw) = env(spec.env) {
+            explicit |= 1 << i; parse(spec, &raw)?
+        } else {
+            spec.def.unwrap_or(Val::Choice("__follow_privacy__"))
+        };
+        out.push((spec.name, v));
     }
-    let privacy = matches!(get(&out,"privacy"), Some(Val::Bool(true)));
-    for (name, v) in out.iter_mut() {
-        if *v == Val::Choice("__follow_privacy__".into()) { *v = Val::Bool(privacy); }
-        if privacy && (name=="proto_socks" || name=="proto_http_proxy")
-            && !explicit.contains(&name.as_str()) { *v = Val::Bool(false); }
+    let privacy = matches!(get(&out, "privacy"), Some(Val::Bool(true)));
+    for (i, (name, v)) in out.iter_mut().enumerate() {
+        if *v == Val::Choice("__follow_privacy__") { *v = Val::Bool(privacy); }
+        if privacy && (*name == "proto_socks" || *name == "proto_http_proxy")
+            && explicit & (1 << i) == 0 { *v = Val::Bool(false); }
     }
     Ok(out)
 }
-fn get<'a>(t: &'a [(String,Val)], name: &str) -> Option<&'a Val> {
-    t.iter().find(|(n,_)| n==name).map(|(_,v)| v)
+fn get<'a>(t: &'a [(&'static str, Val)], name: &str) -> Option<&'a Val> {
+    t.iter().find(|(n, _)| *n == name).map(|(_, v)| v)
 }
-fn env_map() -> HashMap<String,String> { std::env::vars().collect() }
+fn resolve_env() -> Result<Vec<(&'static str, Val)>, String> {
+    resolve(&|k| std::env::var(k).ok(), &HashMap::new())
+}
+
+// ---------- JSON helpers (write into pre-sized buffers) ----------
+fn esc_into(out: &mut String, s: &str) {
+    for ch in s.chars() {
+        match ch { '\\' => out.push_str("\\\\"), '"' => out.push_str("\\\""),
+                   '\n' => out.push_str("\\n"), _ => out.push(ch) }
+    }
+}
+fn json_list_into(out: &mut String, items: &[&str]) {
+    out.push('[');
+    for (i, s) in items.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push('"'); esc_into(out, s); out.push('"');
+    }
+    out.push(']');
+}
+fn toggles_json(t: &[(&'static str, Val)]) -> String {
+    let mut s = String::with_capacity(1024);
+    s.push('{');
+    for (i, (n, v)) in t.iter().enumerate() {
+        if i > 0 { s.push(','); }
+        s.push('"'); s.push_str(n); s.push_str("\":");
+        match v {
+            Val::Bool(x) => s.push_str(if *x { "true" } else { "false" }),
+            Val::Choice(x) => { s.push('"'); s.push_str(x); s.push('"'); }
+        }
+    }
+    s.push('}');
+    s
+}
 
 // ---------- intake (mirror of scripts/intake.py recommend) ----------
 fn intake(budget: f64, users: u32, root: bool, domain: bool, goal: &str) -> String {
-    let (profile, cost, ram) = if goal=="selling" || users>30 { ("selling","10-60",2048) }
-        else if budget>=10.0 { ("antifilter","5-25",2048) }
-        else if budget>0.0 { ("balanced","0-10",1024) }
-        else { ("economic","0-5",512) };
-    let mut risks = vec![];
-    if profile=="economic" { risks.push("free server may be deleted: enable encrypted backup"); }
-    if profile=="selling" { risks.push("legal/abuse responsibility: set caps and terms"); }
-    if !root { risks.push("no root: user mode, ports >1024, no direct 443/Hysteria2"); }
-    let mut steps = vec![];
-    if !domain { steps.push("get a free domain (DuckDNS/deSEC) for CDN/DoH"); }
-    if !root { steps.push("use scripts/gak_user_mode.sh"); }
-    format!("{{\"profile\":\"{profile}\",\"cost_band_usd\":\"{cost}\",\"ram_need_mb\":{ram},\"risks\":{},\"steps\":{}}}",
-        json_list(&risks), json_list(&steps))
+    let (profile, cost, ram) = if goal == "selling" || users > 30 { ("selling", "10-60", 2048) }
+        else if budget >= 10.0 { ("antifilter", "5-25", 2048) }
+        else if budget > 0.0 { ("balanced", "0-10", 1024) }
+        else { ("economic", "0-5", 512) };
+    let mut risks: [&str; 3] = ["", "", ""]; let mut nr = 0;
+    if profile == "economic" { risks[nr] = "free server may be deleted: enable encrypted backup"; nr += 1; }
+    if profile == "selling" { risks[nr] = "legal/abuse responsibility: set caps and terms"; nr += 1; }
+    if !root { risks[nr] = "no root: user mode, ports >1024, no direct 443/Hysteria2"; nr += 1; }
+    let mut steps: [&str; 2] = ["", ""]; let mut ns = 0;
+    if !domain { steps[ns] = "get a free domain (DuckDNS/deSEC) for CDN/DoH"; ns += 1; }
+    if !root { steps[ns] = "use scripts/gak_user_mode.sh"; ns += 1; }
+    let mut s = String::with_capacity(384);
+    s.push_str("{\"profile\":\""); s.push_str(profile);
+    s.push_str("\",\"cost_band_usd\":\""); s.push_str(cost);
+    s.push_str("\",\"ram_need_mb\":"); s.push_str(&ram.to_string());
+    s.push_str(",\"risks\":"); json_list_into(&mut s, &risks[..nr]);
+    s.push_str(",\"steps\":"); json_list_into(&mut s, &steps[..ns]);
+    s.push('}');
+    s
 }
-fn json_list(items: &[&str]) -> String {
-    format!("[{}]", items.iter().map(|s| format!("\"{}\"", esc(s))).collect::<Vec<_>>().join(","))
-}
-fn esc(s: &str) -> String { s.replace('\\',"\\\\").replace('"',"\\\"") }
 
 // ---------- plan: privacy + multilayer + ip_shield ----------
 fn plan(privacy: bool, ultra: &str) -> String {
@@ -133,25 +184,32 @@ fn plan(privacy: bool, ultra: &str) -> String {
         "auto" => "\"auto(tor|second-server, fastest healthy)\"",
         _ => "null",
     };
-    format!("{{\"privacy\":{privacy},\"encrypted_inbounds_only\":{privacy},\
-\"block_http_80\":{privacy},\"dns\":\"{}\",\"no_log\":{privacy},\
-\"ultra\":\"{ultra}\",\"layer2\":{layer2},\"fail_closed\":{},\
-\"cdn_fronting\":true,\"clean_ip_scan\":true,\
-\"honest\":\"single-server owner sees user IP, destination, time/volume; HTTPS content unreadable; multi-layer hides destination too\"}}",
-        if privacy {"doh/dot-only, plain 53 blocked"} else {"default"},
-        ultra!="off")
+    let p = if privacy { "true" } else { "false" };
+    let mut s = String::with_capacity(512);
+    s.push_str("{\"privacy\":"); s.push_str(p);
+    s.push_str(",\"encrypted_inbounds_only\":"); s.push_str(p);
+    s.push_str(",\"block_http_80\":"); s.push_str(p);
+    s.push_str(",\"dns\":\"");
+    s.push_str(if privacy { "doh/dot-only, plain 53 blocked" } else { "default" });
+    s.push_str("\",\"no_log\":"); s.push_str(p);
+    s.push_str(",\"ultra\":\""); esc_into(&mut s, ultra);
+    s.push_str("\",\"layer2\":"); s.push_str(layer2);
+    s.push_str(",\"fail_closed\":"); s.push_str(if ultra != "off" { "true" } else { "false" });
+    s.push_str(",\"cdn_fronting\":true,\"clean_ip_scan\":true,\
+\"honest\":\"single-server owner sees user IP, destination, time/volume; HTTPS content unreadable; multi-layer hides destination too\"}");
+    s
 }
 
 // ---------- CDN configs (mirror of ip_shield.cdn_configs) ----------
 fn cdn_configs(uuid: &str, host: &str) -> Vec<String> {
-    const IPS: [&str;8] = ["104.17.148.22","172.67.74.226","104.18.32.1","188.114.96.1",
-                           "104.19.16.1","104.20.8.1","104.24.1.1","104.26.1.1"];
-    const PORTS: [u16;5] = [443,8443,2053,2083,2087];
-    const FP: [&str;3] = ["chrome","firefox","safari"];
-    let mut out = vec![];
-    for (i,ip) in IPS.iter().enumerate() {
+    const IPS: [&str; 8] = ["104.17.148.22", "172.67.74.226", "104.18.32.1", "188.114.96.1",
+                            "104.19.16.1", "104.20.8.1", "104.24.1.1", "104.26.1.1"];
+    const PORTS: [u16; 5] = [443, 8443, 2053, 2083, 2087];
+    const FP: [&str; 3] = ["chrome", "firefox", "safari"];
+    let mut out = Vec::with_capacity(9);
+    for (i, ip) in IPS.iter().enumerate() {
         out.push(format!("vless://{uuid}@{ip}:{}?encryption=none&security=tls&sni={host}&fp={}&type=ws&host={host}&path=%2F#CDN%20{}%20%7C%20Cloudflare",
-            PORTS[i%5], FP[i%3], i+1));
+            PORTS[i % 5], FP[i % 3], i + 1));
     }
     out.push(format!("vless://{uuid}@{host}:443?encryption=none&security=tls&sni={host}&fp=chrome&type=ws&host={host}&path=%2F#CDN%20%7C%20Cloudflare"));
     out
@@ -159,129 +217,166 @@ fn cdn_configs(uuid: &str, host: &str) -> Vec<String> {
 
 // ---------- guard ----------
 fn cap_decision(used: f64, cap: f64) -> &'static str {
-    if cap<=0.0 { "no-cap" } else if used>=cap { "cut" }
-    else if used>=cap*0.9 { "warn" } else { "ok" }
+    if cap <= 0.0 { "no-cap" } else if used >= cap { "cut" }
+    else if used >= cap * 0.9 { "warn" } else { "ok" }
 }
 
 // ---------- checker ----------
 fn tcp_check(target: &str) -> String {
     let start = Instant::now();
     let addr = target.to_socket_addrs().ok().and_then(|mut a| a.next());
+    let mut s = String::with_capacity(128);
+    s.push_str("{\"target\":\""); esc_into(&mut s, target); s.push('"');
     match addr {
         Some(a) => match TcpStream::connect_timeout(&a, Duration::from_secs(5)) {
-            Ok(_) => format!("{{\"target\":\"{target}\",\"ok\":true,\"ms\":{}}}", start.elapsed().as_millis()),
-            Err(e) => format!("{{\"target\":\"{target}\",\"ok\":false,\"error\":\"{}\"}}", esc(&e.to_string())),
+            Ok(_) => { s.push_str(",\"ok\":true,\"ms\":"); s.push_str(&start.elapsed().as_millis().to_string()); }
+            Err(e) => { s.push_str(",\"ok\":false,\"error\":\""); esc_into(&mut s, &e.to_string()); s.push('"'); }
         },
-        None => format!("{{\"target\":\"{target}\",\"ok\":false,\"error\":\"dns\"}}"),
+        None => s.push_str(",\"ok\":false,\"error\":\"dns\""),
     }
+    s.push('}');
+    s
 }
 
-// ---------- panel HTTP server (std only, thread per conn) ----------
+// ---------- panel HTTP server (std only, fixed pool + static cache) ----------
+type Cache = Arc<Mutex<HashMap<String, Arc<Vec<u8>>>>>;
 fn serve(port: u16, root: PathBuf) -> std::io::Result<()> {
     let listener = TcpListener::bind(("0.0.0.0", port))?;
-    println!("Grandgetta panel (Rust) on http://0.0.0.0:{port} root={}", root.display());
+    println!("Grandgetta panel (Rust) v{VERSION} on http://0.0.0.0:{port} root={}", root.display());
+    let root = Arc::new(root);
+    let cache: Cache = Arc::new(Mutex::new(HashMap::new()));
+    let (tx, rx) = mpsc::channel::<TcpStream>();
+    let rx = Arc::new(Mutex::new(rx));
+    for _ in 0..4 { // fixed pool: no thread spawn / stack churn per request
+        let (rx, root, cache) = (rx.clone(), root.clone(), cache.clone());
+        std::thread::spawn(move || loop {
+            let stream = { rx.lock().unwrap().recv() };
+            match stream {
+                Ok(mut s) => { let _ = handle(&mut s, &root, &cache); }
+                Err(_) => break,
+            }
+        });
+    }
     for stream in listener.incoming() {
-        if let Ok(mut s) = stream {
-            let root = root.clone();
-            std::thread::spawn(move || { let _ = handle(&mut s, &root); });
-        }
+        if let Ok(s) = stream { let _ = s.set_nodelay(true); let _ = tx.send(s); }
     }
     Ok(())
 }
-fn handle(s: &mut TcpStream, root: &Path) -> std::io::Result<()> {
-    let mut buf = [0u8; 8192];
+fn cached(cache: &Cache, key: &str, path: &Path) -> Option<Arc<Vec<u8>>> {
+    if let Some(hit) = cache.lock().unwrap().get(key) { return Some(hit.clone()); }
+    let bytes = std::fs::read(path).ok()?;
+    let arc = Arc::new(bytes);
+    let mut map = cache.lock().unwrap();
+    if map.len() < 32 && arc.len() <= 512 * 1024 { map.insert(key.to_string(), arc.clone()); }
+    Some(arc)
+}
+fn handle(s: &mut TcpStream, root: &Path, cache: &Cache) -> std::io::Result<()> {
+    let mut buf = [0u8; 2048];
     let n = s.read(&mut buf)?;
-    let req = String::from_utf8_lossy(&buf[..n]);
+    let req = std::str::from_utf8(&buf[..n]).unwrap_or("");
     let path = req.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap_or("/");
-    let (code, ctype, body): (&str,&str,Vec<u8>) = if path=="/api/toggles" {
-        match resolve(&env_map(), &HashMap::new()) {
-            Ok(t) => ("200 OK","application/json", toggles_json(&t).into_bytes()),
-            Err(e) => ("500 Internal Server Error","application/json",
-                       format!("{{\"error\":\"{}\"}}", esc(&e)).into_bytes()),
+    let (code, ctype, body, cache_hdr): (&str, &str, Arc<Vec<u8>>, &str) = if path == "/api/toggles" {
+        match resolve_env() {
+            Ok(t) => ("200 OK", "application/json", Arc::new(toggles_json(&t).into_bytes()), "no-store"),
+            Err(e) => {
+                let mut m = String::with_capacity(128);
+                m.push_str("{\"error\":\""); esc_into(&mut m, &e); m.push_str("\"}");
+                ("500 Internal Server Error", "application/json", Arc::new(m.into_bytes()), "no-store")
+            }
         }
-    } else if path=="/api/health" {
-        ("200 OK","application/json", b"{\"ok\":true,\"core\":\"rust\",\"version\":\"1\"}".to_vec())
+    } else if path == "/api/health" {
+        ("200 OK", "application/json",
+         Arc::new(format!("{{\"ok\":true,\"core\":\"rust\",\"version\":\"{VERSION}\"}}").into_bytes()), "no-store")
     } else {
-        let rel = if path=="/" {"preview.html"} else {path.trim_start_matches('/')};
-        // no traversal: only plain file names under root
-        if rel.contains("..") || rel.contains('\\') {
-            ("403 Forbidden","text/plain", b"forbidden".to_vec())
+        let rel = if path == "/" { "preview.html" } else { path.trim_start_matches('/') };
+        // no traversal: plain file names, plus assets/<file> for the mascot
+        let (key, file) = if let Some(asset) = rel.strip_prefix("assets/") {
+            (rel.to_string(), root.join("../assets").join(asset))
         } else {
-            match std::fs::read(root.join(rel)) {
-                Ok(bytes) => ("200 OK", mime(rel), bytes),
-                Err(_) => ("404 Not Found","text/plain", b"not found".to_vec()),
+            (rel.to_string(), root.join(rel))
+        };
+        if rel.contains("..") || rel.contains('\\') || rel.matches('/').count() > 1 {
+            ("403 Forbidden", "text/plain", Arc::new(b"forbidden".to_vec()), "no-store")
+        } else {
+            match cached(cache, &key, &file) {
+                Some(bytes) => ("200 OK", mime(rel), bytes, "public, max-age=3600"),
+                None => ("404 Not Found", "text/plain", Arc::new(b"not found".to_vec()), "no-store"),
             }
         }
     };
-    write!(s, "HTTP/1.1 {code}\r\nContent-Type: {ctype}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
+    let mut head = Vec::with_capacity(256);
+    let _ = write!(head, "HTTP/1.1 {code}\r\nContent-Type: {ctype}; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: {cache_hdr}\r\nConnection: close\r\n\r\n", body.len());
+    s.write_all(&head)?;
     s.write_all(&body)
 }
 fn mime(p: &str) -> &'static str {
-    if p.ends_with(".html") {"text/html"} else if p.ends_with(".css") {"text/css"}
-    else if p.ends_with(".js") {"text/javascript"} else if p.ends_with(".png") {"image/png"}
-    else {"text/plain"}
-}
-fn toggles_json(t: &[(String,Val)]) -> String {
-    let items: Vec<String> = t.iter().map(|(n,v)| match v {
-        Val::Bool(x) => format!("\"{n}\":{x}"),
-        Val::Choice(x) => format!("\"{n}\":\"{x}\""),
-    }).collect();
-    format!("{{{}}}", items.join(","))
+    if p.ends_with(".html") { "text/html" } else if p.ends_with(".css") { "text/css" }
+    else if p.ends_with(".js") { "text/javascript" } else if p.ends_with(".png") { "image/png" }
+    else if p.ends_with(".webp") { "image/webp" } else if p.ends_with(".svg") { "image/svg+xml" }
+    else if p.ends_with(".ico") { "image/x-icon" } else if p.ends_with(".json") { "application/json" }
+    else { "text/plain" }
 }
 
 // ---------- CLI ----------
-fn arg(args: &[String], name: &str) -> Option<String> {
-    args.windows(2).find(|w| w[0]==name).map(|w| w[1].clone())
+fn arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.windows(2).find(|w| w[0] == name).map(|w| w[1].as_str())
 }
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("help");
     let code = match cmd {
-        "version" => { println!("grandgetta 1 (rust core)"); 0 }
-        "toggles" => match resolve(&env_map(), &HashMap::new()) {
+        "version" => { println!("grandgetta {VERSION} (rust core)"); 0 }
+        "toggles" => match resolve_env() {
             Ok(t) => {
-                if args.iter().any(|a| a=="--json") { println!("{}", toggles_json(&t)); }
-                else { for (n,v) in &t { println!("{n}={}", match v { Val::Bool(x)=>x.to_string(), Val::Choice(x)=>x.clone() }); } }
+                let stdout = std::io::stdout();
+                let mut out = std::io::BufWriter::new(stdout.lock());
+                if args.iter().any(|a| a == "--json") { let _ = writeln!(out, "{}", toggles_json(&t)); }
+                else { for (n, v) in &t { let _ = writeln!(out, "{n}={}", match v { Val::Bool(x) => if *x { "true" } else { "false" }, Val::Choice(x) => x }); } }
                 0
             }
             Err(e) => { eprintln!("error: {e}"); 1 }
         }
         "intake" => {
             println!("{}", intake(
-                arg(&args,"--budget").and_then(|v| v.parse().ok()).unwrap_or(0.0),
-                arg(&args,"--users").and_then(|v| v.parse().ok()).unwrap_or(1),
-                args.iter().any(|a| a=="--root"),
-                args.iter().any(|a| a=="--domain"),
-                &arg(&args,"--goal").unwrap_or_else(|| "personal".into())));
+                arg(&args, "--budget").and_then(|v| v.parse().ok()).unwrap_or(0.0),
+                arg(&args, "--users").and_then(|v| v.parse().ok()).unwrap_or(1),
+                args.iter().any(|a| a == "--root"),
+                args.iter().any(|a| a == "--domain"),
+                arg(&args, "--goal").unwrap_or("personal")));
             0
         }
         "plan" => {
-            println!("{}", plan(args.iter().any(|a| a=="--privacy"),
-                &arg(&args,"--ultra").unwrap_or_else(|| "off".into())));
+            println!("{}", plan(args.iter().any(|a| a == "--privacy"),
+                arg(&args, "--ultra").unwrap_or("off")));
             0
         }
         "cdn" => {
-            let uuid = arg(&args,"--uuid").unwrap_or_default();
-            let host = arg(&args,"--host").unwrap_or_default();
+            let uuid = arg(&args, "--uuid").unwrap_or("");
+            let host = arg(&args, "--host").unwrap_or("");
             if uuid.is_empty() || host.is_empty() { eprintln!("usage: grandgetta cdn --uuid U --host H"); 1 }
-            else { for c in cdn_configs(&uuid,&host) { println!("{c}"); } 0 }
+            else {
+                let stdout = std::io::stdout();
+                let mut out = std::io::BufWriter::new(stdout.lock());
+                for c in cdn_configs(uuid, host) { let _ = writeln!(out, "{c}"); }
+                0
+            }
         }
         "check" => {
             match args.get(1) { Some(t) => { println!("{}", tcp_check(t)); 0 }
                 None => { eprintln!("usage: grandgetta check host:port"); 1 } }
         }
-        "guard" if args.get(1).map(|s| s.as_str())==Some("cap") => {
+        "guard" if args.get(1).map(|s| s.as_str()) == Some("cap") => {
             let used: f64 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(0.0);
             let cap: f64 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(0.0);
-            println!("{{\"decision\":\"{}\"}}", cap_decision(used,cap)); 0
+            println!("{{\"decision\":\"{}\"}}", cap_decision(used, cap)); 0
         }
         "serve" => {
-            let port: u16 = arg(&args,"--port").and_then(|v| v.parse().ok()).unwrap_or(8787);
-            let root = PathBuf::from(arg(&args,"--root").unwrap_or_else(|| "ui".into()));
-            match serve(port, root) { Ok(())=>0, Err(e)=>{ eprintln!("serve: {e}"); 1 } }
+            let port: u16 = arg(&args, "--port").and_then(|v| v.parse().ok()).unwrap_or(8787);
+            let root = PathBuf::from(arg(&args, "--root").unwrap_or("ui"));
+            match serve(port, root) { Ok(()) => 0, Err(e) => { eprintln!("serve: {e}"); 1 } }
         }
         _ => {
-            println!("Grandgetta v1 (Rust core)\ncommands: toggles [--json] | intake | plan | cdn | check | guard cap | serve | version");
+            println!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | intake | plan | cdn | check | guard cap | serve | version");
             0
         }
     };
@@ -291,46 +386,56 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn registry_has_38() { assert_eq!(registry().len(), 38); }
+    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        move |k: &str| map.get(k).cloned()
+    }
+    #[test] fn registry_has_38() { assert_eq!(REGISTRY.len(), 38); }
     #[test] fn privacy_children_follow() {
-        let mut env = HashMap::new(); env.insert("GAK_PRIVACY".into(),"1".into());
-        let t = resolve(&env, &HashMap::new()).unwrap();
-        assert_eq!(get(&t,"block_http"), Some(&Val::Bool(true)));
-        assert_eq!(get(&t,"proto_socks"), Some(&Val::Bool(false)));
+        let t = resolve(&env_of(&[("GAK_PRIVACY", "1")]), &HashMap::new()).unwrap();
+        assert_eq!(get(&t, "block_http"), Some(&Val::Bool(true)));
+        assert_eq!(get(&t, "proto_socks"), Some(&Val::Bool(false)));
     }
     #[test] fn child_can_turn_off() {
-        let mut env = HashMap::new();
-        env.insert("GAK_PRIVACY".into(),"1".into());
-        env.insert("GAK_BLOCK_HTTP".into(),"0".into());
-        let t = resolve(&env, &HashMap::new()).unwrap();
-        assert_eq!(get(&t,"block_http"), Some(&Val::Bool(false)));
-        assert_eq!(get(&t,"dns_encrypted_only"), Some(&Val::Bool(true)));
+        let t = resolve(&env_of(&[("GAK_PRIVACY", "1"), ("GAK_BLOCK_HTTP", "0")]), &HashMap::new()).unwrap();
+        assert_eq!(get(&t, "block_http"), Some(&Val::Bool(false)));
+        assert_eq!(get(&t, "dns_encrypted_only"), Some(&Val::Bool(true)));
     }
     #[test] fn unknown_toggle_errors() {
-        let mut o = HashMap::new(); o.insert("nope".into(),"1".into());
-        assert!(resolve(&HashMap::new(), &o).is_err());
+        let mut o = HashMap::new(); o.insert("nope".into(), "1".into());
+        assert!(resolve(&env_of(&[]), &o).is_err());
     }
     #[test] fn bad_choice_errors() {
-        let mut env = HashMap::new(); env.insert("GAK_ULTRA".into(),"mars".into());
-        assert!(resolve(&env, &HashMap::new()).is_err());
+        assert!(resolve(&env_of(&[("GAK_ULTRA", "mars")]), &HashMap::new()).is_err());
+    }
+    #[test] fn choice_case_insensitive() {
+        let t = resolve(&env_of(&[("GAK_ULTRA", "TOR")]), &HashMap::new()).unwrap();
+        assert_eq!(get(&t, "ultra"), Some(&Val::Choice("tor")));
     }
     #[test] fn intake_profiles() {
-        assert!(intake(0.0,5,true,false,"personal").contains("economic"));
-        assert!(intake(0.0,50,true,true,"selling").contains("selling"));
-        assert!(intake(20.0,5,true,true,"personal").contains("antifilter"));
+        assert!(intake(0.0, 5, true, false, "personal").contains("economic"));
+        assert!(intake(0.0, 50, true, true, "selling").contains("selling"));
+        assert!(intake(20.0, 5, true, true, "personal").contains("antifilter"));
     }
     #[test] fn cdn_hides_origin() {
-        let c = cdn_configs("uuid-1","cdn.example.com");
+        let c = cdn_configs("uuid-1", "cdn.example.com");
         assert_eq!(c.len(), 9);
         assert!(c.iter().all(|x| x.contains("cdn.example.com")));
     }
     #[test] fn cap_decisions() {
-        assert_eq!(cap_decision(10.0,100.0),"ok");
-        assert_eq!(cap_decision(95.0,100.0),"warn");
-        assert_eq!(cap_decision(100.0,100.0),"cut");
+        assert_eq!(cap_decision(10.0, 100.0), "ok");
+        assert_eq!(cap_decision(95.0, 100.0), "warn");
+        assert_eq!(cap_decision(100.0, 100.0), "cut");
     }
     #[test] fn plan_fail_closed() {
-        assert!(plan(true,"tor").contains("\"fail_closed\":true"));
-        assert!(plan(false,"off").contains("\"fail_closed\":false"));
+        assert!(plan(true, "tor").contains("\"fail_closed\":true"));
+        assert!(plan(false, "off").contains("\"fail_closed\":false"));
+    }
+    #[test] fn toggles_json_valid_shape() {
+        let t = resolve(&env_of(&[]), &HashMap::new()).unwrap();
+        let j = toggles_json(&t);
+        assert!(j.starts_with("{\"privacy\":false"));
+        assert!(j.contains("\"ultra\":\"off\""));
+        assert!(j.ends_with('}'));
     }
 }

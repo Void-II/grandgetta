@@ -1,8 +1,8 @@
 [package]
 name = "grandgetta"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
-description = "Grandgetta v1 — fast, low-RAM Rust core (panel server + agent logic). Fully free."
+description = "Grandgetta v1.0.1 — fast, low-RAM Rust core (panel server + agent logic). Fully free."
 license = "GPL-3.0-or-later"
 
 # Zero dependencies on purpose: std only. Small binary, tiny RAM,
@@ -15,3 +15,4 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+incremental = false

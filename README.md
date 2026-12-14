@@ -2,11 +2,11 @@
 
 # Grandgetta
 
-<img src="https://github.com/tastk90.png" alt="Gak" width="180">
+<img src="assets/grandgetta.svg" alt="Grandgetta" width="220">
 
 **A smart, fully free, multilayer proxy/VPN panel — built by Gak**
 
-[![Version](https://img.shields.io/badge/version-v1-blue)](VERSION)
+[![Version](https://img.shields.io/badge/version-v1.0.1-blue)](VERSION)
 [![Free](https://img.shields.io/badge/free-for%20everyone-brightgreen)](LICENSE.md)
 [![Rust](https://img.shields.io/badge/core-Rust%20%2B%20Python-orange)](rust/)
 [![Stars](https://img.shields.io/github/stars/tastk90/grandgetta?style=social)](https://github.com/tastk90/grandgetta/stargazers)
@@ -15,13 +15,13 @@
 
 **[Star on GitHub](https://github.com/tastk90/grandgetta)** ·
 [Intro site](https://tastk90.github.io/grandgetta/) ·
-[فارسی](README.fa.md) · [Русский](README.ru.md)
+[Persian](README.fa_IR.md) · [Russian](README.ru_RU.md)
 
 </div>
 
 **Fully free for everyone** — personal and commercial use alike, no paid tier, no per-server fee, no user cap from us. Please keep the Gak credit / “Powered by Grandgetta”.
 
-Grandgetta is a smart, agent-friendly proxy/VPN panel built on the Sanaei 3x-ui fork (GPL-3.0 core; see [LICENSE.md](LICENSE.md)). Version stays **v1** permanently.
+Grandgetta is a smart, agent-friendly proxy/VPN panel built on the Sanaei 3x-ui fork (GPL-3.0 core; see [LICENSE.md](LICENSE.md)). Current version: **v1.0.1** (see [CHANGELOG.md](CHANGELOG.md) and [Releases](https://github.com/tastk90/grandgetta/releases)).
 
 ## Highlights
 
@@ -66,7 +66,7 @@ kill-switch, per-user cap, rate limit, encrypted backup, update
 rollback) via env/flag/UI switch — full table in
 [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
-## IP shield — hide the origin IP (fa/en/ru)
+## IP shield — hide the origin IP
 
 | Toggle | Env | Default |
 |---|---|---|
@@ -76,11 +76,7 @@ rollback) via env/flag/UI switch — full table in
 | backup_failover | GAK_BACKUP_FAILOVER | on |
 | ip_rotation | GAK_IP_ROTATION | off |
 
-**فارسی:** کانفیگ مستقیم IP سرور را نشان می‌دهد و فیلتر می‌تواند همان IP را ببندد. راه درست: CDN کلادفلر (Worker یا دامنه اختصاصی روی کلادفلر) جلوی سرور؛ توی کانفیگ کاربر فقط IP کلادفلر هست و IP اصلی هیچ‌جا نیست. چند IP تمیز کلادفلر با پورت‌های 443/8443/2053/2083/2087 بگذار تا بلاک یکی، همه را نخواباند. دامنه اختصاصی از workers.dev پایدارتر است. فرگمنت و چرخش SNI برای فیلتر SNI است، نه بلاک IP. وقتی IP یا دامنه سوخت، با آپدیت ساب به پشتیبان بچرخ؛ سرور را از نو نصب نکن. صادقانه: کلادفلر IP اصلی را می‌بیند.
-
-**English:** Direct configs expose the server IP and a censor can block that IP. Put Cloudflare CDN (Worker or a custom domain on Cloudflare) in front: client configs contain only Cloudflare edge IPs, never the origin. Ship several clean edge IPs across ports 443/8443/2053/2083/2087 so one blocked edge does not kill the pack. A custom domain survives better than workers.dev. Fragment and SNI rotation fight SNI filtering, not IP blocking. When an IP/domain is burned, rotate via subscription update to a backup; never reinstall. Honestly: Cloudflare sees the origin IP.
-
-**Русский:** Прямые конфиги показывают IP сервера, и цензор может заблокировать именно его. Поставьте впереди CDN Cloudflare (Worker или свой домен на Cloudflare): в конфигах клиентов только edge-IP Cloudflare, origin нигде нет. Давайте несколько чистых edge-IP на портах 443/8443/2053/2083/2087, чтобы блокировка одного не убивала весь пакет. Свой домен живёт дольше, чем workers.dev. Фрагментация и ротация SNI — против SNI-фильтрации, а не блокировки IP. Когда IP/домен сгорел, переключайтесь обновлением подписки на резерв; не переустанавливайте сервер. Честно: Cloudflare видит origin IP.
+Direct configs expose the server IP and a censor can block that IP. Put Cloudflare CDN (Worker or a custom domain on Cloudflare) in front: client configs contain only Cloudflare edge IPs, never the origin. Ship several clean edge IPs across ports 443/8443/2053/2083/2087 so one blocked edge does not kill the pack. A custom domain survives better than workers.dev. Fragment and SNI rotation fight SNI filtering, not IP blocking. When an IP/domain is burned, rotate via subscription update to a backup; never reinstall. Honestly: Cloudflare sees the origin IP.
 
 ---
 
@@ -89,7 +85,7 @@ rollback) via env/flag/UI switch — full table in
 
 The panel/agent core is rewritten in **Rust** (`rust/`, zero dependencies,
 std only) for speed and low memory. Python stays as a fallback.
-Measured: **402 KB binary, ~2.4 MB RAM** serving the panel
+Measured v1.0.1: **406 KB binary, ~2.2 MB RAM**, ~10,200 req/s on `/api/toggles` (v1.0.0: ~2,300 req/s, ~4.1 MB RAM)
 (Python intake alone peaks ~16.6 MB).
 
 ```bash
@@ -102,4 +98,12 @@ cd rust && cargo build --release
 ./target/release/grandgetta check example.com:443
 ```
 
-Exact guide for simple language models: [docs/AI-GUIDE.md](docs/AI-GUIDE.md). National-net (نت ملی) notes are in the Persian docs.
+Exact guide for simple language models: [docs/AI-GUIDE.md](docs/AI-GUIDE.md). National-network notes are in the Persian docs.
+
+## Documentation
+
+- [Configuration reference](docs/CONFIGURATION.md)
+- [Exact guide for simple language models and beginners](docs/AI-GUIDE.md)
+- [Intro site](https://tastk90.github.io/grandgetta/) (GitHub Pages, `docs/index.html`)
+- [Changelog](CHANGELOG.md) · [Releases](https://github.com/tastk90/grandgetta/releases)
+- [Contributing](CONTRIBUTING.md) · [License](LICENSE.md)

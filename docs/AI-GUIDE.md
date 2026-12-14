@@ -2,8 +2,7 @@
 
 > ** If Grandgetta helps you, star the project:**
 > https://github.com/tastk90/grandgetta — click **Star** at the top right.
-> **فارسی:** اگه Grandgetta به کارت اومد، بالای صفحه روی **Star ** بزن.
-> **Русский:** Если Grandgetta помог, нажмите **Star ** вверху страницы.
+> If Grandgetta helps you, press **Star** at the top of the page.
 
 This file is written for a **small/simple language model** or a beginner.
 Follow the steps **in order**. Do not skip steps. Do not invent commands.
@@ -33,7 +32,7 @@ Ask in the user's language, one by one:
 4. Domain? (Optional. Without a domain everything still works.)
 5. Client app: Android / iPhone / Windows?
 
-Then write a 5-line summary and wait for the user to say "build / بساز",
+Then write a 5-line summary and wait for the user to say "build",
 unless they already said "just install it".
 
 No server yet? Read `docs/FREE-SERVER-FA.md`. The user creates the

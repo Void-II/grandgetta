@@ -136,7 +136,7 @@ SNI، اثر انگشت تصادفی): `scripts/guard.py`.
 
 `GAK_CORE_IMPL=rust|python` selects the implementation (default: rust when
 the binary exists, python fallback). Build: `cd rust && cargo build --release`.
-Binary: `rust/target/release/grandgetta` (402 KB, ~2.4 MB RAM serving ui/).
+Binary: `rust/target/release/grandgetta` (406 KB, ~2.2 MB RAM serving ui/, v1.0.1).
 Commands: `serve --port 8787 --root ui`, `toggles [--json]`, `intake`,
 `plan --privacy --ultra auto`, `cdn --uuid U --host H`, `check host:port`,
 `guard cap USED CAP`, `version`. Same env toggles as Python.
