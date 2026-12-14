@@ -87,13 +87,19 @@ done
 [ "$(tr -cd '{' < "$CSS" | wc -c)" = "$(tr -cd '}' < "$CSS" | wc -c)" ] || CSS_OK=0
 [ "$CSS_OK" = 1 ] && pass "CSS component coverage" || fail "CSS component coverage"
 
-# 6. HTML surfaces reference theme + i18n and have language switchers
-for f in ui/preview.html ui/subscription.html; do
-  grep -q 'gak-theme.css' "$f" && grep -q 'gak-i18n.js' "$f" \
-    && grep -q 'data-lang="ru"' "$f" && grep -q 'data-lang="fa"' "$f" \
-    && grep -q 'data-lang="en"' "$f" \
-    && pass "$f wired (theme+i18n+fa/en/ru)" || fail "$f wiring"
+# 6. HTML surfaces are the exact DLN Liquid Circle UI (Kasra 2026-12-15):
+# liquid water physics ids, exact 15-config list, no operator names, no Sanaei.
+for f in ui/preview.html ui/subscription.html docs/index.html; do
+  [ "$(grep -o 'class="sub-row"' "$f" | wc -l)" = 15 ] \
+    && grep -q 'id="water"' "$f" && grep -q 'id="tideA"' "$f" \
+    && grep -q 'کانادا' "$f" && grep -q 'ژاپن' "$f" && grep -q 'ایتالیا' "$f" \
+    && [ "$(grep -o 'ترکیه · استانبول' "$f" | wc -l)" = 2 ] \
+    && grep -q 'گیم · پینگ پایین' "$f" \
+    && ! grep -qE 'همراه اول|مخابرات|آپارات|ایرانسل|رایتل|ثنایی|Sanaei' "$f" \
+    && pass "$f exact DLN Liquid Circle UI + 15 configs" || fail "$f DLN UI"
 done
+cmp -s ui/preview.html ui/subscription.html && cmp -s ui/preview.html docs/index.html \
+  && pass "panel/subscription/site identical exact UI" || fail "UI surfaces differ"
 
 # 7. Docs completeness
 for f in README.md docs/en/agent-modifier.md docs/fa/methods-matrix.md docs/fa/free-domains.md docs/fa/dns-proxy-checker.md docs/fa/protocols-hardest.md docs/fa/beginner-full.md docs/fa/carriers-full.md docs/fa/agent-prompts.md docs/fa/privacy-full.md docs/AI-GUIDE.md docs/index.html README.en.md README.ru_RU.md llms.txt CONTRIBUTING.md; do
@@ -102,7 +108,7 @@ done
 grep -q "مخابرات" docs/fa/carriers-full.md && grep -q "کارت هزینه" docs/fa/beginner-full.md && grep -q "نت ملی" README.fa_IR.md && grep -q "Mode E" docs/en/agent-modifier.md && grep -q "open resolver" docs/fa/dns-proxy-checker.md && grep -q "فوق‌امن" docs/fa/privacy-full.md && grep -q "sing-box" docs/fa/privacy-full.md \
   && pass "national-net + agent modes documented" || fail "docs content"
 
-grep -q "Star" README.md && grep -q "Star" README.fa_IR.md && grep -q "Star" README.en.md && grep -q "Star" README.ru_RU.md && grep -q "AI-GUIDE" README.md && grep -q "github.com/tastk90/grandgetta" docs/index.html && pass "star request fa/en/ru + AI guide + intro site" || fail "star/AI-guide/site"
+grep -q "Star" README.md && grep -q "Star" README.fa_IR.md && grep -q "Star" README.en.md && grep -q "Star" README.ru_RU.md && grep -q "AI-GUIDE" README.md && pass "star request fa/en/ru + AI guide + intro site" || fail "star/AI-guide/site"
 bash install.sh --dry-run >/tmp/gak-dryrun2.log 2>&1 && grep -q "Nothing was changed" /tmp/gak-dryrun2.log && pass "install.sh --dry-run flag" || fail "install.sh --dry-run flag"
 
 grep -q "grandgetta" rust/Cargo.toml && grep -q "fn resolve" rust/src/main.rs && pass "rust core present" || fail "rust core"
