@@ -20,11 +20,13 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+static START: OnceLock<Instant> = OnceLock::new();
+static MEM_TOTAL_KB: OnceLock<u64> = OnceLock::new();
+static HEALTH_BODY: &[u8] = b"{\"ok\":true,\"core\":\"rust\"}";
 /// Exact live stats from /proc: process RSS, CPU ticks, system memory, load.
 fn system_json() -> String {
     let rss_kb = std::fs::read_to_string("/proc/self/status").ok()
@@ -34,11 +36,12 @@ fn system_json() -> String {
     let mem = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let kb = |key: &str| mem.lines().find(|l| l.starts_with(key))
         .and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok())).unwrap_or(0);
+    let mem_total = *MEM_TOTAL_KB.get_or_init(|| kb("MemTotal:"));
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     let load1 = load.split_whitespace().next().unwrap_or("0");
     let up = START.get_or_init(Instant::now).elapsed().as_secs();
     format!("{{\"ok\":true,\"core\":\"rust\",\"version\":\"{VERSION}\",\"rss_kb\":{rss_kb},\"rss_mb\":{:.2},\"mem_total_kb\":{},\"mem_available_kb\":{},\"load1\":{load1},\"uptime_s\":{up}}}",
-        rss_kb as f64 / 1024.0, kb("MemTotal:"), kb("MemAvailable:"))
+        rss_kb as f64 / 1024.0, mem_total, kb("MemAvailable:"))
 }
 
 // ---------- toggles ----------
@@ -233,6 +236,7 @@ fn cdn_configs(uuid: &str, host: &str) -> Vec<String> {
 }
 
 // ---------- guard ----------
+#[cfg(test)]
 fn cap_decision(used: f64, cap: f64) -> &'static str {
     if cap <= 0.0 { "no-cap" } else if used >= cap { "cut" }
     else if used >= cap * 0.9 { "warn" } else { "ok" }
@@ -263,9 +267,13 @@ fn serve(port: u16, root: PathBuf) -> std::io::Result<()> {
     println!("Grandgetta panel (Rust) v{VERSION} on http://0.0.0.0:{port} root={}", root.display());
     let root = Arc::new(root);
     let cache: Cache = Arc::new(Mutex::new(HashMap::new()));
-    let (tx, rx) = mpsc::channel::<TcpStream>();
+    // Bounded queue + profile-sized pool: weak servers stay alive under load.
+    let workers = std::env::var("GAK_WORKERS").ok().and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get().min(4)).unwrap_or(2))
+        .clamp(1, 8);
+    let (tx, rx) = mpsc::sync_channel::<TcpStream>(128);
     let rx = Arc::new(Mutex::new(rx));
-    for _ in 0..4 { // fixed pool: no thread spawn / stack churn per request
+    for _ in 0..workers { // fixed pool: no thread spawn / stack churn per request
         let (rx, root, cache) = (rx.clone(), root.clone(), cache.clone());
         std::thread::spawn(move || loop {
             let stream = { rx.lock().unwrap().recv() };
@@ -276,7 +284,15 @@ fn serve(port: u16, root: PathBuf) -> std::io::Result<()> {
         });
     }
     for stream in listener.incoming() {
-        if let Ok(s) = stream { let _ = s.set_nodelay(true); let _ = tx.send(s); }
+        if let Ok(s) = stream {
+            let _ = s.set_nodelay(true);
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
+            if let Err(e) = tx.try_send(s) { // queue full: shed load, never grow RAM
+                let mut s = match e { mpsc::TrySendError::Full(s) | mpsc::TrySendError::Disconnected(s) => s };
+                let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy");
+            }
+        }
     }
     Ok(())
 }
@@ -285,7 +301,7 @@ fn cached(cache: &Cache, key: &str, path: &Path) -> Option<Arc<Vec<u8>>> {
     let bytes = std::fs::read(path).ok()?;
     let arc = Arc::new(bytes);
     let mut map = cache.lock().unwrap();
-    if map.len() < 32 && arc.len() <= 512 * 1024 { map.insert(key.to_string(), arc.clone()); }
+    if map.len() < 24 && arc.len() <= 256 * 1024 { map.insert(key.to_string(), arc.clone()); }
     Some(arc)
 }
 fn handle(s: &mut TcpStream, root: &Path, cache: &Cache) -> std::io::Result<()> {
@@ -305,8 +321,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache) -> std::io::Result<()> 
     } else if path == "/api/system" {
         ("200 OK", "application/json", Arc::new(system_json().into_bytes()), "no-store")
     } else if path == "/api/health" {
-        ("200 OK", "application/json",
-         Arc::new(format!("{{\"ok\":true,\"core\":\"rust\",\"version\":\"{VERSION}\"}}").into_bytes()), "no-store")
+        ("200 OK", "application/json", Arc::new(HEALTH_BODY.to_vec()), "no-store")
     } else {
         let rel = if path == "/" { "preview.html" } else { path.trim_start_matches('/') };
         // no traversal: plain file names, plus assets/<file> for the mascot

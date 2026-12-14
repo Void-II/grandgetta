@@ -1,4 +1,5 @@
 # Grandgetta — Changelog
+- Smaller/faster/stronger: mascot 400 KB -> 42 KB (512px WebP), bounded panel queue with load shedding, profile-sized workers (GAK_WORKERS), read/write timeouts, dead code removed. Free-server profiles ultra-nano (128-256 MB) and nano (512 MB/1 core), `grandgetta free-server` auto-detect/simulate, no-root user-space install with cron keepalive and sing-box nano template.
 - Python removed entirely: all `scripts/*.py` helpers and Python tests deleted; Rust subcommands are the only helper path (Go panel option remains).
 
 Persian version: [CHANGELOG.fa.md](CHANGELOG.fa.md)

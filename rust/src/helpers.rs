@@ -199,12 +199,6 @@ pub fn url_decode(s: &str) -> String {
     }
     String::from_utf8_lossy(&o).into_owned()
 }
-pub fn url_encode(s: &str) -> String {
-    s.bytes().map(|c| match c {
-        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (c as char).to_string(),
-        _ => format!("%{c:02X}"),
-    }).collect()
-}
 pub fn arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].as_str())
 }
@@ -214,8 +208,30 @@ pub fn now_s() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.a
 
 // ---------- server_probe ----------
 pub fn profile_for(ram_mb: u64, disk_free_mb: u64) -> &'static str {
-    if ram_mb < 700 || disk_free_mb < 1500 { "nano" }
+    // Absolute-minimum tiers for free/weak servers.
+    if (ram_mb > 0 && ram_mb < 384) || (disk_free_mb > 0 && disk_free_mb < 700) { "ultra-nano" }
+    else if ram_mb < 768 || disk_free_mb < 1500 { "nano" }
     else if ram_mb < 1500 { "micro" } else if ram_mb < 3500 { "small" } else { "medium" }
+}
+pub fn free_profile(profile: &str, root: bool, ipv6_only: bool, one_port: bool, sleepy: bool, shared: bool) -> J {
+    let ultra = profile == "ultra-nano"; let nano = ultra || profile == "nano";
+    obj(vec![
+        ("profile", J::s(profile)),
+        ("core", J::s(if nano || !root { "sing-box" } else { "sing-box (xray only for hardest antifilter)" })),
+        ("panel", J::s(if ultra { "rust panel only, 1 worker, no Tor/WARP/MTProto/DNS extras" }
+                        else if nano { "rust panel, 2 workers, extras off by default" }
+                        else { "rust panel, up to 4 workers" })),
+        ("workers", J::Num(if ultra { 1.0 } else if nano { 2.0 } else { 4.0 })),
+        ("checker_minutes", J::Num(if ultra { 60.0 } else if nano { 30.0 } else { 15.0 })),
+        ("log_cap_mb", J::Num(if ultra { 5.0 } else if nano { 20.0 } else { 100.0 })),
+        ("ports", J::s(if one_port { "one forwarded TCP port: Reality/CDN-WS on that port, panel on localhost/high port only" }
+                        else if root { "443 preferred" } else { "all >1024" })),
+        ("ipv6_only", J::Bool(ipv6_only)),
+        ("cloudflare_fronting", J::s(if ipv6_only || one_port { "required/recommended: CDN configs hide origin and bridge IPv4 clients" } else { "recommended IP shield" })),
+        ("sleep_idle", J::s(if sleepy { "keepalive ping + @reboot/cron restart; expect cold starts, do not promise 24/7" } else { "not detected" })),
+        ("shared_hosting", J::s(if shared { "cannot run long-lived proxy; subscription page/redirect only" } else { "long-running process assumed" })),
+        ("minimum", J::s("ultra-nano target: 128-256MB RAM, 1 weak core, ~50MB disk for binary+UI+config (core binary extra); nano: 512MB/1 core")),
+    ])
 }
 fn mem_mb() -> u64 {
     std::fs::read_to_string("/proc/meminfo").unwrap_or_default().lines()
@@ -238,7 +254,7 @@ fn which(cmd: &str) -> bool {
     std::env::var("PATH").unwrap_or_default().split(':')
         .any(|d| Path::new(d).join(cmd).exists())
 }
-pub fn probe_json() -> J {
+pub fn probe_json_args(args: &[String]) -> J {
     let uid: i64 = std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines()
         .find(|l| l.starts_with("Uid:"))
         .and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse().ok())).unwrap_or(-1);
@@ -246,8 +262,11 @@ pub fn probe_json() -> J {
         std::process::Command::new("sudo").args(["-n", "true"])
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
             .status().map(|s| s.success()).unwrap_or(false);
-    let mode = if uid == 0 { "root" } else if has_sudo { "sudo" } else { "user" };
-    let ram = mem_mb(); let disk = disk_free_mb();
+    let mode = if arg(args, "--root") == Some("no") { "user" }
+        else if arg(args, "--root") == Some("yes") { "root" }
+        else if uid == 0 { "root" } else if has_sudo { "sudo" } else { "user" };
+    let ram = arg(args, "--ram-mb").and_then(|v| v.parse().ok()).unwrap_or_else(mem_mb);
+    let disk = arg(args, "--disk-mb").and_then(|v| v.parse().ok()).unwrap_or_else(disk_free_mb);
     let profile = profile_for(ram, disk);
     let systemd = Path::new("/run/systemd/system").exists();
     let cgroup = std::fs::read_to_string("/proc/1/cgroup").unwrap_or_default();
@@ -256,16 +275,16 @@ pub fn probe_json() -> J {
     let os_name = osrel.lines().find(|l| l.starts_with("PRETTY_NAME="))
         .map(|l| l.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string())
         .unwrap_or_else(|| "Linux".into());
-    let cpu = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
-    let rootish = mode != "user"; let nano = profile == "nano";
+    let cpu = arg(args, "--cpu").and_then(|v| v.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0));
+    let rootish = mode != "user"; let ultra = profile == "ultra-nano"; let nano = ultra || profile == "nano";
     let mut feats: Vec<(String, J)> = vec![
         ("panel_3xui".into(), J::s(if rootish { "on" } else { "user-mode (home dir, high port)" })),
         ("reality_tcp".into(), J::s("on (443)")),
-        ("mtproto".into(), J::s("on")),
+        ("mtproto".into(), J::s(if ultra { "off (ultra-nano)" } else { "on" })),
         ("socks_http_proxy".into(), J::s("on (authenticated)")),
         ("dns_local".into(), J::s(if nano { "off (save RAM)" } else { "on" })),
         ("dns_doh_dot".into(), J::s("needs domain+cert; high ports in user-mode")),
-        ("tor_exit".into(), J::s(if matches!(profile, "nano" | "micro") { "off (RAM) — enable only if >=1.5GB" } else { "on" })),
+        ("tor_exit".into(), J::s(if matches!(profile, "ultra-nano" | "nano" | "micro") { "off (RAM) — enable only if >=1.5GB" } else { "on" })),
         ("warp_exit".into(), J::s(if nano { "off (RAM)" } else { "optional" })),
         ("hysteria2_udp".into(), J::s("on")),
         ("bbr_sysctl".into(), J::s(if rootish { "on" } else { "off (needs root) — not fatal" })),
@@ -273,8 +292,8 @@ pub fn probe_json() -> J {
         ("fail2ban".into(), J::s(if rootish { "on" } else { "off (needs root) — random panel path + strong password instead" })),
         ("systemd_service".into(), J::s(if systemd && rootish { "system" } else if systemd { "user (--user)" } else { "pidfile supervisor (gak_user_mode.sh)" })),
         ("swap".into(), J::s(if rootish && matches!(profile, "nano" | "micro") { "create 1GB" } else if matches!(profile, "nano" | "micro") { "ask provider / zram" } else { "not needed" })),
-        ("checker".into(), J::s(if nano { "every 30 min" } else { "every 15 min" })),
-        ("log_cap_mb".into(), J::Num(if nano { 20.0 } else if profile == "micro" { 50.0 } else { 200.0 })),
+        ("checker".into(), J::s(if ultra { "every 60 min" } else if nano { "every 30 min" } else { "every 15 min" })),
+        ("log_cap_mb".into(), J::Num(if ultra { 5.0 } else if nano { 20.0 } else if profile == "micro" { 50.0 } else { 200.0 })),
         ("backup".into(), J::s("daily, keep 7, copy OFF-server (free servers die without warning)")),
     ];
     if !rootish { feats.push(("ports".into(), J::s("all >1024 (e.g. panel 2053, reality 8443, mtproto 8446); 443 only if provider forwards it"))); }
@@ -288,6 +307,7 @@ pub fn probe_json() -> J {
         ("container", J::Bool(container)), ("can_bind_443", J::Bool(bind_ok(443))),
         ("can_bind_high_port", J::Bool(bind_ok(18080))),
         ("package_manager", pkg), ("features", J::Obj(feats)),
+        ("free_server", free_profile(profile, rootish, has(args, "--ipv6-only"), has(args, "--one-port"), has(args, "--sleep"), has(args, "--shared-hosting"))),
         ("next_step", J::s(match mode { "root" => "bash install.sh (full mode)",
             "sudo" => "sudo bash install.sh (full mode)",
             _ => "bash scripts/gak_user_mode.sh init  # no-root mode" })),
@@ -1446,12 +1466,6 @@ fn stamp() -> String {
     let y = if m <= 2 { y + 1 } else { y };
     format!("{y:04}{m:02}{d:02}-{h:02}{mi:02}{s:02}")
 }
-fn tar_list(archive: &Path) -> Result<Vec<String>, String> {
-    let out = std::process::Command::new("tar").args(["-tzf"]).arg(archive)
-        .output().map_err(|e| e.to_string())?;
-    if !out.status.success() { return Err("tar list failed (corrupt archive?)".into()); }
-    Ok(String::from_utf8_lossy(&out.stdout).lines().map(|l| l.to_string()).collect())
-}
 fn tar_extract_to(archive: &Path, dest: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let out = std::process::Command::new("tar").args(["-xzf"]).arg(archive)
@@ -2380,8 +2394,8 @@ pub fn agent_run(args: &[String]) -> i32 {
 // ---------- dispatch ----------
 pub fn run(cmd: &str, args: &[String]) -> Option<i32> {
     Some(match cmd {
-        "probe" => {
-            let p = probe_json();
+        "probe" | "free-server" => {
+            let p = probe_json_args(args);
             if has(args, "--fa") {
                 println!("دسترسی: {} | پروفایل: {} | رم {}MB | دیسک آزاد {}MB",
                     p.get("access_mode").unwrap().as_str(), p.get("profile").unwrap().as_str(),
@@ -2522,7 +2536,10 @@ mod tests {
         assert!(!protocol_order(&[], false, false, false).contains(&"Hysteria2".to_string()));
     }
     #[test] fn probe_profile() {
+        assert_eq!(profile_for(256, 5000), "ultra-nano");
         assert_eq!(profile_for(512, 5000), "nano");
         assert_eq!(profile_for(4096, 5000), "medium");
+        let f = free_profile("ultra-nano", false, true, true, true, false);
+        assert_eq!(f.get("workers").unwrap().as_f64(), 1.0);
     }
 }

@@ -2,7 +2,7 @@
 
 ## Requirements
 - Linux server: Ubuntu 22.04/24.04 or Debian recommended.
-- RAM: 512 MB minimum, 1 GB+ comfortable. Disk: 5 GB+.
+- RAM: ultra-nano 128-256 MB (panel only), nano 512 MB / 1 core, 1 GB+ comfortable. Disk: ~1 MB for Grandgetta itself, 5 GB+ comfortable with cores/logs.
 - Root access for full install; no-root mode uses ports above 1024.
 - Public IP, or NAT with forwarded TCP ports. UDP only if forwarded.
 

@@ -7,7 +7,7 @@
 #
 # Env options (all optional):
 #   GAK_BRAND        config/panel brand                 (default: Gak)
-#   GAK_PROFILE      full | lite                        (default: full)
+#   GAK_PROFILE      full | lite | nano | ultra-nano    (default: auto by RAM)
 #   GAK_TOR_COUNTRY  Tor exit country, or "off"         (default: us)
 #   GAK_TOR_STRICT   1 = hard-pin Tor country           (default: 0)
 #   GAK_WARP         1 = Cloudflare WARP exit           (default: 0)
@@ -44,8 +44,14 @@ for arg in "$@"; do
 done
 
 BRAND="${GAK_BRAND:-Gak}"
-PROFILE="${GAK_PROFILE:-full}"
-TOR_COUNTRY="${GAK_TOR_COUNTRY:-us}"
+PROFILE="${GAK_PROFILE:-}"
+if [ -z "$PROFILE" ]; then
+  _ram="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)"
+  if [ "$_ram" -gt 0 ] && [ "$_ram" -lt 384 ]; then PROFILE="ultra-nano";
+  elif [ "$_ram" -gt 0 ] && [ "$_ram" -lt 768 ]; then PROFILE="nano"; else PROFILE="full"; fi
+fi
+case "$PROFILE" in ultra-nano|nano) TOR_COUNTRY="${GAK_TOR_COUNTRY:-off}"; export GAK_WORKERS="${GAK_WORKERS:-1}";; esac
+TOR_COUNTRY="${GAK_TOR_COUNTRY:-$([ "$PROFILE" = ultra-nano ] || [ "$PROFILE" = nano ] && echo off || echo us)}"
 TOR_STRICT="${GAK_TOR_STRICT:-0}"
 WARP="${GAK_WARP:-0}"
 MTPROTO="${GAK_MTPROTO:-$([ "$PROFILE" = full ] && echo 1 || echo 0)}"
@@ -118,7 +124,10 @@ if [ "$DRY_RUN" = 1 ]; then
 EOF
   exit 0
 fi
-[ "$(id -u)" -eq 0 ] || die "Run as root: sudo bash install.sh"
+if [ "$(id -u)" -ne 0 ]; then
+  log "No root detected — switching to no-root user-space install (high ports, no systemd required)."
+  exec bash "$(cd "$(dirname "$0")" && pwd)/scripts/gak_user_mode.sh" install
+fi
 
 pkg_install() {
   case "$PKG" in
