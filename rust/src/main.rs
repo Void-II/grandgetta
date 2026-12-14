@@ -147,7 +147,10 @@ fn resolve_env() -> Result<Vec<(&'static str, Val)>, String> {
 fn esc_into(out: &mut String, s: &str) {
     for ch in s.chars() {
         match ch { '\\' => out.push_str("\\\\"), '"' => out.push_str("\\\""),
-                   '\n' => out.push_str("\\n"), _ => out.push(ch) }
+                   '\n' => out.push_str("\\n"), '\r' => out.push_str("\\r"),
+                   '\t' => out.push_str("\\t"),
+                   c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                   _ => out.push(ch) }
     }
 }
 fn json_list_into(out: &mut String, items: &[&str]) {
@@ -260,11 +263,14 @@ fn tcp_check(target: &str) -> String {
 }
 
 // ---------- panel HTTP server (std only, fixed pool + static cache) ----------
-type Cache = Arc<Mutex<HashMap<String, Arc<Vec<u8>>>>>;
-fn serve(port: u16, root: PathBuf) -> std::io::Result<()> {
+type Cache = Arc<Mutex<HashMap<String, (std::time::SystemTime, Arc<Vec<u8>>)>>>;
+fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
     let _ = START.get_or_init(Instant::now);
-    let listener = TcpListener::bind(("0.0.0.0", port))?;
-    println!("Grandgetta panel (Rust) v{VERSION} on http://0.0.0.0:{port} root={}", root.display());
+    let listener = TcpListener::bind((bind, port))?;
+    println!("Grandgetta panel (Rust) v{VERSION} on http://{bind}:{port} root={}", root.display());
+    if bind == "0.0.0.0" || bind == "::" {
+        eprintln!("warning: panel has no built-in login; keep it behind a firewall/reverse proxy or use --bind 127.0.0.1");
+    }
     let root = Arc::new(root);
     let cache: Cache = Arc::new(Mutex::new(HashMap::new()));
     // Bounded queue + profile-sized pool: weak servers stay alive under load.
@@ -297,19 +303,31 @@ fn serve(port: u16, root: PathBuf) -> std::io::Result<()> {
     Ok(())
 }
 fn cached(cache: &Cache, key: &str, path: &Path) -> Option<Arc<Vec<u8>>> {
-    if let Some(hit) = cache.lock().unwrap().get(key) { return Some(hit.clone()); }
+    // Revalidate by mtime so a UI update is served without a panel restart.
+    let mtime = std::fs::metadata(path).ok()?.modified().ok()?;
+    if let Some((t, hit)) = cache.lock().unwrap().get(key) {
+        if *t == mtime { return Some(hit.clone()); }
+    }
     let bytes = std::fs::read(path).ok()?;
     let arc = Arc::new(bytes);
     let mut map = cache.lock().unwrap();
-    if map.len() < 24 && arc.len() <= 256 * 1024 { map.insert(key.to_string(), arc.clone()); }
+    if arc.len() <= 256 * 1024 && (map.len() < 24 || map.contains_key(key)) {
+        map.insert(key.to_string(), (mtime, arc.clone()));
+    }
     Some(arc)
 }
 fn handle(s: &mut TcpStream, root: &Path, cache: &Cache) -> std::io::Result<()> {
     let mut buf = [0u8; 2048];
     let n = s.read(&mut buf)?;
     let req = std::str::from_utf8(&buf[..n]).unwrap_or("");
+    let method = req.split_whitespace().next().unwrap_or("GET");
+    let head_only = method == "HEAD";
     let path = req.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap_or("/");
-    let (code, ctype, body, cache_hdr): (&str, &str, Arc<Vec<u8>>, &str) = if path == "/api/toggles" {
+    let (code, ctype, body, cache_hdr): (&str, &str, Arc<Vec<u8>>, &str) = if method != "GET" && !head_only {
+        ("405 Method Not Allowed", "text/plain", Arc::new(b"method not allowed".to_vec()), "no-store")
+    } else if path == "/api/configs15" {
+        ("200 OK", "application/json", Arc::new(helpers::configs15_json().render().into_bytes()), "no-store")
+    } else if path == "/api/toggles" {
         match resolve_env() {
             Ok(t) => ("200 OK", "application/json", Arc::new(toggles_json(&t).into_bytes()), "no-store"),
             Err(e) => {
@@ -340,9 +358,11 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache) -> std::io::Result<()> 
         }
     };
     let mut head = Vec::with_capacity(256);
-    let _ = write!(head, "HTTP/1.1 {code}\r\nContent-Type: {ctype}; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: {cache_hdr}\r\nConnection: close\r\n\r\n", body.len());
+    let charset = if ctype.starts_with("text/") || ctype == "application/json" { "; charset=utf-8" } else { "" };
+    let _ = write!(head, "HTTP/1.1 {code}\r\nContent-Type: {ctype}{charset}\r\nContent-Length: {}\r\nCache-Control: {cache_hdr}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n", body.len());
     s.write_all(&head)?;
-    s.write_all(&body)
+    if !head_only { s.write_all(&body)?; }
+    Ok(())
 }
 fn mime(p: &str) -> &'static str {
     if p.ends_with(".html") { "text/html" } else if p.ends_with(".css") { "text/css" }
@@ -372,23 +392,33 @@ fn main() {
             Err(e) => { eprintln!("error: {e}"); 1 }
         }
         "intake" => {
+            let budget = arg(&args, "--budget").map(|v| v.parse::<f64>());
+            let users = arg(&args, "--users").map(|v| v.parse::<u32>());
+            if matches!(budget, Some(Err(_))) || matches!(users, Some(Err(_))) {
+                eprintln!("usage: grandgetta intake --budget <number> --users <count>"); 2
+            } else {
             println!("{}", intake(
-                arg(&args, "--budget").and_then(|v| v.parse().ok()).unwrap_or(0.0),
-                arg(&args, "--users").and_then(|v| v.parse().ok()).unwrap_or(1),
+                budget.and_then(|v| v.ok()).unwrap_or(0.0),
+                users.and_then(|v| v.ok()).unwrap_or(1),
                 args.iter().any(|a| a == "--root"),
                 args.iter().any(|a| a == "--domain"),
                 arg(&args, "--goal").unwrap_or("personal")));
-            0
+            0 }
         }
         "plan" => {
-            println!("{}", plan(args.iter().any(|a| a == "--privacy"),
-                arg(&args, "--ultra").unwrap_or("off")));
-            0
+            let ultra = arg(&args, "--ultra").unwrap_or("off");
+            if !["off", "tor", "two-server", "auto"].contains(&ultra) {
+                eprintln!("usage: grandgetta plan [--privacy] [--ultra off|tor|two-server|auto]"); 2
+            } else {
+                println!("{}", plan(args.iter().any(|a| a == "--privacy"), ultra));
+                0
+            }
         }
         "cdn" => {
             let uuid = arg(&args, "--uuid").unwrap_or("");
             let host = arg(&args, "--host").unwrap_or("");
-            if uuid.is_empty() || host.is_empty() { eprintln!("usage: grandgetta cdn --uuid U --host H"); 1 }
+            let valid = |v: &str| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c));
+            if !valid(uuid) || !valid(host) { eprintln!("usage: grandgetta cdn --uuid U --host H (letters, digits, - . _ only)"); 2 }
             else {
                 let stdout = std::io::stdout();
                 let mut out = std::io::BufWriter::new(stdout.lock());
@@ -397,19 +427,30 @@ fn main() {
             }
         }
         "check" => {
-            match args.get(1) { Some(t) => { println!("{}", tcp_check(t)); 0 }
-                None => { eprintln!("usage: grandgetta check host:port"); 1 } }
+            match args.get(1) {
+                Some(t) if t.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()).is_some() => {
+                    let out = tcp_check(t);
+                    let ok = out.contains("\"ok\":true");
+                    println!("{out}");
+                    if ok { 0 } else { 1 }
+                }
+                _ => { eprintln!("usage: grandgetta check host:port"); 2 }
+            }
         }
         "serve" => {
-            let port: u16 = arg(&args, "--port").and_then(|v| v.parse().ok()).unwrap_or(8787);
+            let port: u16 = match arg(&args, "--port").map(|v| v.parse()) {
+                Some(Ok(p)) => p, Some(Err(_)) => { eprintln!("usage: grandgetta serve [--bind IP] [--port 8787] [--root ui]"); std::process::exit(2); }
+                None => 8787 };
+            let bind = arg(&args, "--bind").unwrap_or("0.0.0.0");
             let root = PathBuf::from(arg(&args, "--root").unwrap_or("ui"));
-            match serve(port, root) { Ok(()) => 0, Err(e) => { eprintln!("serve: {e}"); 1 } }
+            match serve(bind, port, root) { Ok(()) => 0, Err(e) => { eprintln!("serve: {e}"); 1 } }
         }
         other => match helpers::run(other, &args) {
             Some(code) => code,
             None => {
-                println!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | intake | intake-full | smart | probe | privacy | multilayer | ip-shield | plan | cdn | check | checker | gen | bootstrap [--plan] | agent | apply | backup | configs15 | guard cap|rate|padding|sni|fingerprint|kill-switch|leak | fingerprint | serve | version");
-                0
+                let help = format!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | intake | intake-full | smart | probe | free-server | exits | privacy | multilayer | ip-shield | plan | cdn | check | checker | gen | bootstrap [--plan] | agent | apply | backup | configs15 | guard cap|rate|padding|sni|fingerprint|kill-switch|leak | fingerprint | serve [--bind IP] [--port N] [--root DIR] | version");
+                if ["help", "--help", "-h"].contains(&other) { println!("{help}"); 0 }
+                else { eprintln!("unknown command: {other}\n{help}"); 2 }
             }
         }
     };

@@ -8,7 +8,7 @@ pass() { printf 'PASS  %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*"; FAIL=$((FAIL + 1)); }
 
 # 1. Shell syntax
-for f in install.sh scripts/gakctl.sh scripts/healthcheck.sh scripts/apply-theme.sh scripts/autoheal.sh; do
+for f in install.sh scripts/gakctl.sh scripts/healthcheck.sh scripts/apply-theme.sh scripts/autoheal.sh scripts/gak_user_mode.sh; do
   bash -n "$f" 2>/dev/null && pass "bash -n $f" || fail "bash -n $f"
 done
 command -v shellcheck >/dev/null 2>&1 && shellcheck -S error install.sh scripts/*.sh \
@@ -45,6 +45,33 @@ if [ -n "$BIN" ]; then
   "$BIN" configs15 >/tmp/gak-c15.json 2>&1 \
     && grep -q '"count":15' /tmp/gak-c15.json && grep -q 'gaming-low-ping' /tmp/gak-c15.json \
     && pass "configs15 exact 15 + Turkey gaming" || { fail "configs15"; cat /tmp/gak-c15.json; }
+  # Regression: invalid input must fail loudly, never silently succeed
+  "$BIN" no-such-command >/dev/null 2>&1 && fail "unknown command exit" || pass "unknown command exits nonzero"
+  "$BIN" plan --ultra mars >/dev/null 2>&1 && fail "plan invalid ultra" || pass "plan rejects invalid ultra"
+  "$BIN" guard cap abc def >/dev/null 2>&1 && fail "guard invalid numbers" || pass "guard rejects invalid numbers"
+  "$BIN" cdn --uuid 'bad uuid' --host 'bad host' >/dev/null 2>&1 && fail "cdn invalid host" || pass "cdn rejects invalid uuid/host"
+  "$BIN" --help 2>&1 | grep -q 'free-server' && "$BIN" --help 2>&1 | grep -q 'exits' \
+    && pass "help lists free-server + exits" || fail "help incomplete"
+  # Panel API smoke: health/system/toggles/configs15 + HEAD/POST semantics
+  if command -v curl >/dev/null 2>&1; then
+    "$BIN" serve --bind 127.0.0.1 --port 18790 --root ui >/tmp/gak-panel.log 2>&1 &
+    PANEL_PID=$!
+    sleep 1
+    API_OK=1
+    for route in /api/health /api/system /api/toggles /api/configs15; do
+      curl -sf "http://127.0.0.1:18790$route" >/dev/null || API_OK=0
+    done
+    curl -sf http://127.0.0.1:18790/api/configs15 | grep -q '"count":15' || API_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18790/)" = "405" ] || API_OK=0
+    [ "$(curl -s -I http://127.0.0.1:18790/api/health | tr -d '\r' | grep -ci '^content-length: 25')" = "1" ] || API_OK=0
+    kill "$PANEL_PID" 2>/dev/null || true
+    [ "$API_OK" = "1" ] && pass "panel API + method semantics" || fail "panel API smoke"
+  fi
+  # No-root layout: keepalive must point at the real script, torrc at real paths
+  rm -rf /tmp/gak-noroot && GAK_HOME=/tmp/gak-noroot bash scripts/gak_user_mode.sh init >/dev/null 2>&1 \
+    && grep -q 'scripts/gak_user_mode.sh" start' /tmp/gak-noroot/keepalive.sh \
+    && grep -q 'DataDirectory /tmp/gak-noroot/db/tor' /tmp/gak-noroot/etc/torrc.example \
+    && pass "no-root keepalive/torrc paths" || fail "no-root layout paths"
   GAK_DOMAIN=panel.example.com GAK_WARP=1 "$BIN" bootstrap --plan >/tmp/gak-plan.json 2>&1 \
     && grep -q '"inbounds"' /tmp/gak-plan.json \
     && pass "bootstrap --plan JSON" || { fail "bootstrap --plan"; cat /tmp/gak-plan.json; }

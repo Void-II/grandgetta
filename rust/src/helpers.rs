@@ -489,8 +489,11 @@ fn pick(seed: &str, items: &[&str]) -> String {
 pub fn guard_json(args: &[String]) -> Result<J, String> {
     match args.get(1).map(|s| s.as_str()) {
         Some("cap") => {
-            let used: f64 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(0.0);
-            let cap: f64 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            let used: f64 = args.get(2).and_then(|v| v.parse().ok())
+                .ok_or("usage: grandgetta guard cap <used-gb> <cap-gb>")?;
+            let cap: f64 = args.get(3).and_then(|v| v.parse().ok())
+                .ok_or("usage: grandgetta guard cap <used-gb> <cap-gb>")?;
+            if used < 0.0 || cap < 0.0 { return Err("guard cap values must be >= 0".into()); }
             let (action, why) = if cap <= 0.0 { ("none", "no cap".to_string()) }
                 else if used >= cap { ("cut", format!("{used}/{cap} GB — سقف پر شد")) }
                 else if used >= cap * 0.9 { ("warn", format!("{used}/{cap} GB — نزدیک سقف")) }
@@ -498,8 +501,10 @@ pub fn guard_json(args: &[String]) -> Result<J, String> {
             Ok(obj(vec![("action", J::s(action)), ("why", J::s(&why))]))
         }
         Some("rate") => {
-            let conn: f64 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(0.0);
-            let mbps: f64 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            let conn: f64 = args.get(2).and_then(|v| v.parse().ok())
+                .ok_or("usage: grandgetta guard rate <conn/min> <mbps>")?;
+            let mbps: f64 = args.get(3).and_then(|v| v.parse().ok())
+                .ok_or("usage: grandgetta guard rate <conn/min> <mbps>")?;
             let max_conn: f64 = arg(args, "--max-conn").and_then(|v| v.parse().ok()).unwrap_or(300.0);
             let max_mbps: f64 = arg(args, "--max-mbps").and_then(|v| v.parse().ok()).unwrap_or(0.0);
             if max_conn > 0.0 && conn > max_conn {

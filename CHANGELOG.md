@@ -1,4 +1,5 @@
 # Grandgetta — Changelog
+- Deep-audit fixes: unknown CLI commands and invalid plan/guard/cdn/intake input now fail with nonzero exit instead of silently succeeding; panel API gained `/api/configs15`, GET/HEAD-only semantics (405 otherwise), `--bind` with a no-login warning, security headers, and mtime-revalidated UI cache (updates no longer need a restart); no-root mode stop actually stops the service (pidfile now holds the real pid), keepalive/torrc paths fixed, panel binds localhost by default; panel docs now describe the exact DLN Liquid Circle UI; broken fa doc link fixed. Regression tests added for all of these.
 - Smaller/faster/stronger: mascot 400 KB -> 42 KB (512px WebP), bounded panel queue with load shedding, profile-sized workers (GAK_WORKERS), read/write timeouts, dead code removed. Free-server profiles ultra-nano (128-256 MB) and nano (512 MB/1 core), `grandgetta free-server` auto-detect/simulate, no-root user-space install with cron keepalive and sing-box nano template.
 - Python removed entirely: all `scripts/*.py` helpers and Python tests deleted; Rust subcommands are the only helper path (Go panel option remains).
 

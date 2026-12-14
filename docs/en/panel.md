@@ -1,24 +1,27 @@
 # Panel
 
 ## Layout
-Plain admin panel in the style of 3x-ui: dark sidebar, top bar, tables.
-No gradients, no glass effects. SVG icons only, no emoji.
-Font: Vazirmatn. Languages are separate views: English, Persian, Russian.
+The panel, subscription page and intro site use Kasra's exact
+**DLN Liquid Circle** UI (`ui/preview.html`, `ui/subscription.html`,
+`docs/index.html` are identical copies) — liquid usage circle, glass
+cards, floating dock, Vazirmatn font, SVG icons, no emoji, dark/light.
+It is not the Sanaei/3x-ui panel UI.
 
-## Sections
-| Section | What it shows |
+## API (Rust core, `grandgetta serve`)
+| Route | What it returns |
 |---|---|
-| Dashboard | Users online, usage today, ping, Tor exit, service status |
-| Configs | Inbound list: protocol, port, status, copy button |
-| Clients | User table: used, remaining, expiry, status, search |
-| Privacy | Privacy switches (see [privacy](privacy.md)) |
-| Ultra | Multilayer switches (see [multilayer](multilayer.md)) |
-| Settings | Feature switches, language |
-| Logs | Service log lines |
+| `/` | Exact DLN Liquid Circle UI |
+| `/api/health` | `{"ok":true,"core":"rust"}` |
+| `/api/system` | Exact live RSS, system RAM, load, uptime |
+| `/api/toggles` | All 38 resolved toggles as JSON |
+| `/api/configs15` | The exact 15-config profile as JSON |
+
+The panel server has no built-in login. Bind it to `127.0.0.1`
+(`grandgetta serve --bind 127.0.0.1`) or keep it behind a firewall /
+reverse proxy with authentication. No-root mode binds localhost by default.
 
 ## Files
-- `ui/preview.html` — panel preview / shell.
-- `ui/subscription.html` — page end users see.
-- `ui/gak-theme.css` — theme for Ant Design components.
-- `ui/gak-i18n.js` — translations, key parity enforced by tests.
-- Mascot: `assets/grandgetta.webp`, small in the sidebar header.
+- `ui/preview.html` — panel (exact DLN Liquid Circle).
+- `ui/subscription.html` — page end users see (identical UI).
+- `docs/index.html` — intro site (identical UI).
+- Mascot: `assets/grandgetta.webp`.

@@ -26,19 +26,21 @@ init() {
 # dns|~/.gak-panel/bin/dnsproxy -l 127.0.0.1 -p 15353 -u https://dns.google/dns-query
 EOF
   fi
-  cat > "$BASE/etc/torrc.example" <<'EOF'
+  cat > "$BASE/etc/torrc.example" <<EOF
 SocksPort 127.0.0.1:19050
-DataDirectory ~/.gak-panel/db/tor
+DataDirectory $BASE/db/tor
 ExitNodes {us}
 StrictNodes 0
 EOF
   cat > "$BASE/etc/sing-box-nano.json" <<'EOF'
 {"log":{"level":"warn","timestamp":true},"inbounds":[{"type":"vless","tag":"reality-in","listen":"::","listen_port":18443,"users":[{"uuid":"REPLACE_UUID","flow":"xtls-rprx-vision"}],"tls":{"enabled":true,"server_name":"www.microsoft.com","reality":{"enabled":true,"handshake":{"server":"www.microsoft.com","server_port":443},"private_key":"REPLACE_PRIVATE_KEY","short_id":[""]}}}],"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}
 EOF
+  local self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
   cat > "$BASE/keepalive.sh" <<EOF
 #!/usr/bin/env bash
 # Cron-safe keepalive for sleep/idle free servers (no root, no systemd).
-bash "$BASE/../scripts/gak_user_mode.sh" start >/dev/null 2>&1 || bash "\$0" start >/dev/null 2>&1 || true
+export GAK_HOME="$BASE"
+exec bash "$self" start
 EOF
   chmod +x "$BASE/keepalive.sh" 2>/dev/null || true
   echo "✅ no-root layout ready: $BASE"
@@ -70,13 +72,13 @@ install_user() {
   cp -a "$src/assets/grandgetta.webp" "$BASE/assets/" 2>/dev/null || true
   local port="${GAK_PANEL_PORT:-12053}" workers="${GAK_WORKERS:-1}"
   if ! grep -q '^panel|' "$CONF" 2>/dev/null; then
-    echo "panel|GAK_WORKERS=$workers $BASE/bin/grandgetta serve --port $port --root $BASE/ui" >> "$CONF"
+    echo "panel|GAK_WORKERS=$workers $BASE/bin/grandgetta serve --bind 127.0.0.1 --port $port --root $BASE/ui" >> "$CONF"
   fi
   # Optional cron survival: @reboot + 5-min keepalive (only if crontab exists)
   if command -v crontab >/dev/null 2>&1; then
     ( crontab -l 2>/dev/null | grep -v 'gak_user_mode.sh start' || true
-      echo "@reboot bash $src/scripts/gak_user_mode.sh start # grandgetta no-root"
-      echo "*/5 * * * * bash $src/scripts/gak_user_mode.sh start >/dev/null 2>&1 # grandgetta keepalive"
+      echo "@reboot GAK_HOME=$BASE bash $src/scripts/gak_user_mode.sh start # grandgetta no-root"
+      echo "*/5 * * * * GAK_HOME=$BASE bash $src/scripts/gak_user_mode.sh start >/dev/null 2>&1 # grandgetta keepalive"
     ) | crontab - 2>/dev/null && echo "cron @reboot + keepalive installed" || echo "cron not writable — add @reboot manually"
   fi
   echo "No-root install ready. Start: bash $0 start · Panel: http://127.0.0.1:$port"
@@ -91,7 +93,7 @@ start_one() {
     echo "$name: already running (pid $(cat "$pidf"))"; return 0
   fi
   cmd="${cmd//\~/$HOME}"
-  ( cd "$BASE" && setsid nohup bash -c "$cmd" >>"$BASE/logs/$name.log" 2>&1 & echo $! > "$pidf" )
+  ( cd "$BASE" && GG_PIDF="$pidf" setsid nohup bash -c 'echo $$ > "$GG_PIDF"; exec env '"$cmd" >>"$BASE/logs/$name.log" 2>&1 & )
   sleep 1
   if kill -0 "$(cat "$pidf")" 2>/dev/null; then echo "$name: started (pid $(cat "$pidf"))"
   else echo "$name: FAILED to start — see $BASE/logs/$name.log" >&2; return 1; fi
@@ -100,8 +102,8 @@ start_one() {
 stop_one() {
   local pidf="$BASE/run/$1.pid"
   if [ -f "$pidf" ] && kill -0 "$(cat "$pidf")" 2>/dev/null; then
-    kill "$(cat "$pidf")" 2>/dev/null; sleep 1
-    kill -9 "$(cat "$pidf")" 2>/dev/null || true
+    kill -- "-$(cat "$pidf")" 2>/dev/null || kill "$(cat "$pidf")" 2>/dev/null; sleep 1
+    kill -9 -- "-$(cat "$pidf")" 2>/dev/null || kill -9 "$(cat "$pidf")" 2>/dev/null || true
     echo "$1: stopped"
   else echo "$1: not running"; fi
   rm -f "$pidf"
