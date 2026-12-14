@@ -6,6 +6,13 @@ DataDirectory /var/lib/grandgetta/tor-tr
 Log notice file /var/log/grandgetta/tor-tr.log
 ExitNodes {tr}
 StrictNodes 1
+# Verified live 2026-12-15: with Conflux on, old circuits kept exiting
+# in NL despite {tr}; ConfluxEnabled 0 + fresh circuits exit in TR.
+# Always verify the real exit country after enabling (curl via socks
+# to an IP-geo endpoint) — never trust the label alone. If only a
+# couple of TR exits exist, pinning their fingerprints in ExitNodes
+# alongside {tr} helps Tor pick them.
+ConfluxEnabled 0
 CircuitBuildTimeout 20
 LearnCircuitBuildTimeout 0
 MaxCircuitDirtiness 600

@@ -341,9 +341,13 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache) -> std::io::Result<()> 
     } else if path == "/api/health" {
         ("200 OK", "application/json", Arc::new(HEALTH_BODY.to_vec()), "no-store")
     } else {
-        let rel = if path == "/" { "preview.html" } else { path.trim_start_matches('/') };
-        // no traversal: plain file names, plus assets/<file> for the mascot
-        let (key, file) = if let Some(asset) = rel.strip_prefix("assets/") {
+        let rel = if path == "/" || path == "/admin" { "preview.html" } else { path.trim_start_matches('/') };
+        // Admin panel (preview.html) is distinct; the exact DLN Liquid
+        // Circle UI has ONE source (docs/index.html) served for the
+        // subscription route — no 179 KB copies in ui/.
+        let (key, file) = if rel == "subscription.html" && root.join("../docs/index.html").exists() {
+            (rel.to_string(), root.join("../docs/index.html"))
+        } else if let Some(asset) = rel.strip_prefix("assets/") {
             (rel.to_string(), root.join("../assets").join(asset))
         } else {
             (rel.to_string(), root.join(rel))

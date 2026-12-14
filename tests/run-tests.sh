@@ -117,19 +117,25 @@ done
 [ "$(tr -cd '{' < "$CSS" | wc -c)" = "$(tr -cd '}' < "$CSS" | wc -c)" ] || CSS_OK=0
 [ "$CSS_OK" = 1 ] && pass "CSS component coverage" || fail "CSS component coverage"
 
-# 6. HTML surfaces are the exact DLN Liquid Circle UI (Kasra 2026-12-15):
-# liquid water physics ids, exact 15-config list, no operator names, no Sanaei.
-for f in ui/preview.html ui/subscription.html docs/index.html; do
-  [ "$(grep -o 'class="sub-row"' "$f" | wc -l)" = 15 ] \
-    && grep -q 'id="water"' "$f" && grep -q 'id="tideA"' "$f" \
-    && grep -q 'کانادا' "$f" && grep -q 'ژاپن' "$f" && grep -q 'ایتالیا' "$f" \
-    && [ "$(grep -o 'ترکیه · استانبول' "$f" | wc -l)" = 2 ] \
-    && grep -q 'گیم · پینگ پایین' "$f" \
-    && ! grep -qE 'همراه اول|مخابرات|آپارات|ایرانسل|رایتل|ثنایی|Sanaei' "$f" \
-    && pass "$f exact DLN Liquid Circle UI + 15 configs" || fail "$f DLN UI"
-done
-cmp -s ui/preview.html ui/subscription.html && cmp -s ui/preview.html docs/index.html \
-  && pass "panel/subscription/site identical exact UI" || fail "UI surfaces differ"
+# 6. Exact DLN Liquid Circle UI has ONE source (docs/index.html);
+# admin panel is distinct and small; subscription is a tiny loader.
+f=docs/index.html
+[ "$(grep -o 'class="sub-row"' "$f" | wc -l)" = 15 ] \
+  && grep -q 'id="water"' "$f" && grep -q 'id="tideA"' "$f" \
+  && grep -q 'کانادا' "$f" && grep -q 'ژاپن' "$f" && grep -q 'ایتالیا' "$f" \
+  && [ "$(grep -o 'ترکیه · استانبول' "$f" | wc -l)" = 2 ] \
+  && grep -q 'گیم · پینگ پایین' "$f" \
+  && ! grep -qE 'همراه اول|مخابرات|آپارات|ایرانسل|رایتل|ثنایی|Sanaei' "$f" \
+  && pass "docs/index.html exact DLN Liquid Circle UI + 15 configs" || fail "DLN UI"
+grep -q 'پنل مدیریت' ui/preview.html && grep -q '/api/configs15' ui/preview.html \
+  && grep -q '/api/system' ui/preview.html && ! cmp -s ui/preview.html docs/index.html \
+  && pass "admin panel distinct + live API" || fail "admin panel"
+[ "$(wc -c < ui/preview.html)" -lt 20000 ] && [ "$(wc -c < ui/subscription.html)" -lt 2000 ] \
+  && grep -q 'docs/index.html' ui/subscription.html \
+  && pass "HTML duplication removed (admin+loader small)" || fail "HTML duplication"
+"$BIN" configs15 2>/dev/null | grep -q '"auto_switch"' \
+  && "$BIN" configs15 2>/dev/null | grep -q '"first_in_sub":true' \
+  && pass "configs15 auto-switch group first (all 15)" || fail "auto_switch"
 
 # 7. Docs completeness
 for f in README.md docs/en/agent-modifier.md docs/fa/methods-matrix.md docs/fa/free-domains.md docs/fa/dns-proxy-checker.md docs/fa/protocols-hardest.md docs/fa/beginner-full.md docs/fa/carriers-full.md docs/fa/agent-prompts.md docs/fa/privacy-full.md docs/AI-GUIDE.md docs/index.html README.en.md README.ru_RU.md llms.txt CONTRIBUTING.md; do
