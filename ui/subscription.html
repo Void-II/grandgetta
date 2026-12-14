@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<!-- Grandgetta — user subscription page (what end users see).
+     iOS-style, trilingual+ (fa/en/ru/ar/tr/zh), dark/light, offline-capable.
+     The agent fills the placeholders: {{BRAND}} {{SUB_LINK}} {{USED_GB}}
+     {{TOTAL_GB}} {{DAYS_LEFT}} {{MTPROTO_LINK}} — or serves it as-is and
+     injects values via the query string (?sub=…&used=…&total=…&days=…). -->
+<html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>{{BRAND}} — Subscription</title>
+<link rel="stylesheet" href="gak-theme.css">
+<style>
+.wrap{max-width:560px;margin:0 auto;padding:30px 16px 60px}
+.brand{font-size:34px;font-weight:800;text-align:center;background:var(--gak-grad);
+  -webkit-background-clip:text;background-clip:text;color:transparent;letter-spacing:-.02em}
+.sub{text-align:center;color:var(--gak-muted);margin:4px 0 20px}
+.card{background:var(--gak-surface);border:1px solid var(--gak-border);border-radius:var(--gak-radius-l);
+  padding:22px;backdrop-filter:var(--gak-blur);box-shadow:var(--gak-shadow-s);margin-bottom:14px;color:var(--gak-text)}
+.ring{display:block;margin:0 auto}
+.ring .track{stroke:rgba(120,130,165,.3)} .ring .fill{stroke:url(#gakg);stroke-linecap:round;
+  transition:stroke-dashoffset 1s ease}
+.center{text-align:center} .big{font-size:30px;font-weight:800;letter-spacing:-.02em}
+.muted{color:var(--gak-muted)}
+.btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;padding:15px;
+  border-radius:16px;border:1px solid var(--gak-border);background:var(--gak-surface-2);
+  color:var(--gak-text);font-weight:700;font-size:16px;cursor:pointer;min-height:54px;
+  font-family:inherit;text-decoration:none;box-sizing:border-box;transition:.2s;margin-top:10px}
+.btn:active{transform:scale(.98)}
+.btn.primary{background:var(--gak-grad);border:none;color:#fff;box-shadow:0 8px 28px rgba(167,139,250,.45)}
+.linkbox{direction:ltr;text-align:left;word-break:break-all;background:rgba(5,8,18,.5);
+  border:1px solid var(--gak-border);border-radius:14px;padding:13px 15px;
+  font-family:var(--gak-mono);font-size:12.5px;color:var(--gak-teal)}
+.row{display:flex;justify-content:space-between;align-items:center;padding:13px 2px;
+  border-bottom:1px solid var(--gak-border);gap:10px}
+.row:last-child{border-bottom:none}
+.tag{border-radius:999px;padding:2px 12px;font-size:12.5px;font-weight:700}
+.tag.g{background:rgba(48,209,88,.16);color:var(--gak-green)}
+.tag.b{background:rgba(10,132,255,.16);color:var(--gak-blue)}
+.tag.o{background:rgba(255,159,10,.16);color:var(--gak-orange)}
+.top{display:flex;justify-content:center;gap:8px;margin-bottom:18px;flex-wrap:wrap}
+</style></head><body>
+<div class="wrap">
+  <div class="top">
+    <span class="gak-lang-switch">
+      <button data-lang="fa" onclick="GakI18n.set('fa')">فا</button>
+      <button data-lang="en" onclick="GakI18n.set('en')">EN</button>
+      <button data-lang="ru" onclick="GakI18n.set('ru')">RU</button>
+      <button data-lang="ar" onclick="GakI18n.set('ar')">ع</button>
+      <button data-lang="tr" onclick="GakI18n.set('tr')">TR</button>
+      <button data-lang="zh" onclick="GakI18n.set('zh')">中</button>
+    </span>
+    <button class="gak-pill" onclick="toggleTheme()" style="cursor:pointer">☀️/🌙</button>
+  </div>
+
+  <div class="brand" id="brand">{{BRAND}}</div>
+  <p class="sub"><span data-gak-i18n="welcome">خوش آمدی</span> 👋</p>
+
+  <div class="card center">
+    <svg class="ring" width="170" height="170" viewBox="0 0 170 170" role="img" aria-label="usage">
+      <defs><linearGradient id="gakg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#22d3ee"/><stop offset=".5" stop-color="#a78bfa"/>
+        <stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
+      <circle class="track" cx="85" cy="85" r="74" fill="none" stroke-width="13"/>
+      <circle class="fill" id="ringFill" cx="85" cy="85" r="74" fill="none" stroke-width="13"
+        stroke-dasharray="465" stroke-dashoffset="465" transform="rotate(-90 85 85)"/>
+      <text x="85" y="82" text-anchor="middle" fill="currentColor" font-size="27" font-weight="800" id="ringPct">—</text>
+      <text x="85" y="106" text-anchor="middle" fill="currentColor" opacity=".6" font-size="13" id="ringSub">GB</text>
+    </svg>
+    <div class="row"><span class="muted" data-gak-i18n="used">مصرف‌شده</span><b id="usedTxt">—</b></div>
+    <div class="row"><span class="muted" data-gak-i18n="remaining">باقی‌مانده</span><b id="leftTxt">—</b></div>
+    <div class="row"><span class="muted" data-gak-i18n="expires">انقضا</span><b id="daysTxt">—</b></div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0" data-gak-i18n="subscription">لینک اشتراک</h3>
+    <div class="linkbox" id="subLink">{{SUB_LINK}}</div>
+    <button class="btn primary" onclick="copyLink(this)">📋 <span data-gak-i18n="copy">کپی</span></button>
+    <p class="muted center" data-gak-i18n="qrHint">اسکن کن یا لینک رو کپی کن</p>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0" data-gak-i18n="yourConfigs">کانفیگ‌های تو</h3>
+    <div class="row"><b>{{BRAND}}-Reality</b><span class="tag g" data-gak-i18n="fastest">سریع‌ترین</span></div>
+    <div class="row"><b>{{BRAND}}-XHTTP</b><span class="tag b" data-gak-i18n="backup">پشتیبان</span></div>
+    <div class="row"><b>{{BRAND}}-CDN</b><span class="tag b">CDN</span></div>
+    <div class="row"><b>{{BRAND}}-Tor-US 🇺🇸</b><span class="tag o">Tor</span></div>
+    <a class="btn" id="mtBtn" href="{{MTPROTO_LINK}}">✈️ <span data-gak-i18n="openTelegram">باز کردن در تلگرام</span></a>
+    <a class="btn" id="socksBtn" href="{{SOCKS_LINK}}">🧦 SOCKS5 — تلگرام و همهٔ اپ‌ها</a>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0">🔐 DNS رمزنگاری‌شده</h3>
+    <div class="row"><span class="muted">Android Private DNS</span><b id="dnsHost">{{DNS_DOMAIN}}</b></div>
+    <div class="row"><span class="muted">DoH</span><b id="dohUrl">https://{{DNS_DOMAIN}}/dns-query</b></div>
+    <a class="btn" id="dnsProfile" href="{{DNS_PROFILE_URL}}">🍎 پروفایل DNS آیفون</a>
+    <p class="muted center">DNS بدون نشتی و ضدفیلتر؛ روی همهٔ اپ‌ها اثر می‌ذاره</p>
+  </div>
+</div>
+<script src="gak-i18n.js"></script>
+<script>
+(function(){
+  var q=new URLSearchParams(location.search);
+  var brand=q.get('brand'); if(brand){document.getElementById('brand').textContent=brand;
+    document.querySelectorAll('b').forEach(function(b){b.textContent=b.textContent.replace('{{BRAND}}',brand)});}
+  var sub=q.get('sub'); if(sub)document.getElementById('subLink').textContent=sub;
+  var mt=q.get('mt'); if(mt)document.getElementById('mtBtn').href=mt;
+  var sk=q.get('socks'); if(sk)document.getElementById('socksBtn').href=sk;
+  var dns=q.get('dns'); if(dns){document.getElementById('dnsHost').textContent=dns;
+    document.getElementById('dohUrl').textContent='https://'+dns+'/dns-query';}
+  var dp=q.get('dnsprofile'); if(dp)document.getElementById('dnsProfile').href=dp;
+  var used=parseFloat(q.get('used')||'{{USED_GB}}'), total=parseFloat(q.get('total')||'{{TOTAL_GB}}');
+  var days=q.get('days')||'{{DAYS_LEFT}}';
+  if(!isNaN(used)&&!isNaN(total)&&total>0){
+    var pct=Math.min(100,Math.round(used/total*100));
+    document.getElementById('ringPct').textContent=pct+'%';
+    document.getElementById('ringSub').textContent=used+' / '+total+' GB';
+    document.getElementById('usedTxt').textContent=used+' GB';
+    document.getElementById('leftTxt').textContent=Math.max(0,(total-used)).toFixed(1)+' GB';
+    requestAnimationFrame(function(){
+      document.getElementById('ringFill').style.strokeDashoffset=465*(1-pct/100);});
+  }
+  if(days&&days.indexOf('{{')<0)
+    document.getElementById('daysTxt').textContent=days+' '+GakI18n.t('days');
+})();
+function copyLink(btn){
+  var txt=document.getElementById('subLink').textContent.trim();
+  function done(){btn.innerHTML='✓ '+GakI18n.t('copied');
+    setTimeout(function(){btn.innerHTML='📋 '+GakI18n.t('copy')},1800);}
+  if(navigator.clipboard&&navigator.clipboard.writeText)
+    navigator.clipboard.writeText(txt).then(done,done);
+  else{var ta=document.createElement('textarea');ta.value=txt;document.body.appendChild(ta);
+    ta.select();try{document.execCommand('copy')}catch(e){}ta.remove();done();}
+}
+function toggleTheme(){var h=document.documentElement;
+  h.dataset.theme=h.dataset.theme==='light'?'dark':'light';
+  try{localStorage.setItem('gak-theme',h.dataset.theme)}catch(e){}}
+try{if(localStorage.getItem('gak-theme')==='light')document.documentElement.dataset.theme='light'}catch(e){}
+</script>
+</body></html>

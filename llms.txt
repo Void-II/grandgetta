@@ -1,0 +1,8 @@
+# Grandgetta
+> Fully free, smart, multilayer proxy/VPN panel by Gak. Version always v1.
+> Star: https://github.com/tastk90/grandgetta
+- Exact guide for simple language models: docs/AI-GUIDE.md
+- Install: bash install.sh --dry-run, then sudo bash install.sh
+- All settings/toggles: docs/CONFIGURATION.md
+- Privacy truth: docs/PRIVACY-FA.md
+- License: fully free for everyone (LICENSE.md)

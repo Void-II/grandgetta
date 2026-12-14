@@ -1,0 +1,7 @@
+*.env
+install-result.env
+*.db
+*.bak
+__pycache__/
+__pycache__/
+*.pyc
