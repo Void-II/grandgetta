@@ -15,7 +15,7 @@ Grandgetta — умная панель прокси/VPN на форке Sanaei 3
 ## Что внутри
 
 - **Умный intake**: бюджет, страна/оператор, пользователи/трафик, root, RAM/CPU, чистый IP, домен, личное или продажа, риск → автоматический профиль (economic / balanced / antifilter / selling / privacy) с оценкой месячной стоимости и предупреждениями о лимите бюджета.
-- **Профиль Privacy**: только зашифрованные входы (Reality/TLS, Shadowsocks 2022, Hysteria2, WireGuard), блокировка исходящего plain HTTP, только зашифрованный DNS (DoH/DoT, plain 53 закрыт), настоящий no-log, подписанный хэш конфига, опциональный многослойный режим (Tor / два сервера). Честные ограничения: [docs/PRIVACY-FA.md](docs/PRIVACY-FA.md).
+- **Профиль Privacy**: только зашифрованные входы (Reality/TLS, Shadowsocks 2022, Hysteria2, WireGuard), блокировка исходящего plain HTTP, только зашифрованный DNS (DoH/DoT, plain 53 закрыт), настоящий no-log, подписанный хэш конфига, опциональный многослойный режим (Tor / два сервера). Честные ограничения: [docs/en/privacy.md](docs/en/privacy.md).
 - **Выбор ядра**: sing-box — лёгкое ядро по умолчанию для nano/без root (порты >1024), Xray — только самый жёсткий антифильтр (XHTTP/Reality). Выбор автоматический, по мощности сервера.
 - **Протоколы**: Reality, XHTTP, gRPC, Trojan, Shadowsocks 2022, Hysteria2, WireGuard, TUIC v5 (экспорт клиента), MTProto, SOCKS5+HTTP, зашифрованный DNS.
 - **Безопасное применение**: probe → plan → apply → verify → rollback, dry-run по умолчанию, снапшот перед применением, авто-откат при ошибке, необратимые шаги — только с явным подтверждением, секреты никогда не попадают в планы и логи.
@@ -29,7 +29,7 @@ bash install.sh --dry-run   # сначала показать план
 bash install.sh             # применить
 ```
 
-Настройки: [docs/CONFIGURATION.md](docs/CONFIGURATION.md) · Риски и решения: [docs/RISKS-FA.md](docs/RISKS-FA.md) · Бесплатные серверы: [docs/FREE-SERVER-FA.md](docs/FREE-SERVER-FA.md)
+Настройки: [docs/CONFIGURATION.md](docs/CONFIGURATION.md) · Риски и решения: [docs/en/troubleshooting.md](docs/en/troubleshooting.md) · Бесплатные серверы: [docs/en/free-servers.md](docs/en/free-servers.md)
 
 ## Честно
 

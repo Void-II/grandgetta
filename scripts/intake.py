@@ -49,9 +49,9 @@ def recommend(budget, users, root, domain, goal, carriers, country="",
         risks.append("بدون روت: حالت کاربری، پورت بالای 1024، Hysteria2/پورت 443 مستقیم نمی‌شه")
         steps.append("از scripts/gak_user_mode.sh استفاده کن")
     if not domain:
-        steps.append("دامنه رایگان از docs/free-domains.md بگیر (DuckDNS/deSEC) تا CDN/DoH داشته باشی")
+        steps.append("دامنه رایگان از docs/fa/fa/free-domains.md بگیر (DuckDNS/deSEC) تا CDN/DoH داشته باشی")
     if any(c in carriers for c in ("mokhaberat", "mci", "irancell", "rightel")):
-        steps.append("پروفایل اپراتورها رو از docs/CARRIERS-FA.md اعمال کن؛ برای هر اپراتور یک کانفیگ تست بده")
+        steps.append("پروفایل اپراتورها رو از docs/fa/carriers-full.md اعمال کن؛ برای هر اپراتور یک کانفیگ تست بده")
     if country:
         steps.append(f"کشور سرور: {country} — پینگ از ایران و قانون محل سرور رو چک کن؛ نزدیک‌تر (اروپا) معمولاً سریع‌تره")
     if volume_gb and users:

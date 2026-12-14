@@ -4,5 +4,9 @@
 - Exact guide for simple language models: docs/AI-GUIDE.md
 - Install: bash install.sh --dry-run, then sudo bash install.sh
 - All settings/toggles: docs/CONFIGURATION.md
-- Privacy truth: docs/PRIVACY-FA.md
+- Privacy truth: docs/en/privacy.md
 - License: fully free for everyone (LICENSE.md)
+
+Categorized docs (English): docs/README.md, docs/en/install.md, docs/en/panel.md, docs/en/profiles.md, docs/en/protocols.md, docs/en/privacy.md, docs/en/multilayer.md, docs/en/ip-shield.md, docs/en/toggles.md, docs/en/free-servers.md, docs/en/troubleshooting.md, docs/en/agent-guide.md
+Categorized docs (Persian): docs/README.fa.md, docs/fa/*.md
+Panel UI: plain 3x-ui style sidebar/tables, SVG icons, no emoji, Vazirmatn, fa/en separate.

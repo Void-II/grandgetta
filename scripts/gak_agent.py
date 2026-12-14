@@ -58,7 +58,7 @@ ACTIONS = {
         money=(0, 15), ram_mb=30, disk_mb=50, minutes=(5, 20),
         risk="low", downtime="ندارد (تا وقتی DNS پخش شود لینک قدیمی کار می‌کند)",
         reversible="بله — برگشت به IP:port",
-        needs=["دامنه یا ساب‌دامنه رایگان (docs/free-domains.md)", "پورت 80/443 برای صدور گواهی"],
+        needs=["دامنه یا ساب‌دامنه رایگان (docs/fa/fa/free-domains.md)", "پورت 80/443 برای صدور گواهی"],
         verify="https://دامنه باز شود، گواهی معتبر، اشتراک روی دامنه کار کند",
         rollback="تنظیمات دامنه در پنل را خالی کن", command="GAK_DOMAIN=... bash install.sh",
     ),

@@ -1,16 +1,18 @@
-# Grandgetta v1 — License: کاملاً رایگان برای همه
+# Grandgetta v1 — License: fully free for everyone
 
-ساختهٔ **Gak** — ![Gak](assets/gak.png)
+Created by **Gak** — ![Gak](assets/gak.png)
 
-## همه‌چیز رایگان است
-Grandgetta برای **همه** رایگان است: شخصی، خانوادگی، تجاری و فروش —
-بدون نسخهٔ پولی، بدون Pro، بدون هزینه به ازای سرور، بدون سقف کاربر از طرف ما.
-هر کسی می‌تواند نصب کند، استفاده کند، تغییر دهد و دوباره منتشر کند.
+Persian version: [LICENSE.fa.md](LICENSE.fa.md)
 
-تنها خواهش (نه شرط پولی): نام Gak به‌عنوان سازنده و عبارت
-«Powered by Grandgetta» در صفحهٔ اشتراک بماند تا بقیه هم پیداش کنند.
+## Everything is free
+Grandgetta is free for **everyone**: personal, family, commercial and selling —
+no paid tier, no Pro, no per-server fee, no user cap from us.
+Anyone may install it, use it, modify it and redistribute it.
 
-## نکتهٔ factual هسته
-هسته بر پایهٔ MHSanaei/3x-ui است و طبق **GPL-3.0** منتشر می‌شود؛
-نسبت‌دادن به پروژهٔ اصلی باید بماند: https://github.com/MHSanaei/3x-ui
-لایهٔ خود Grandgetta (UI، ایجنت، اسکریپت‌ها، مستندات) هم رایگان است.
+The only request (not a paid condition): keep the name Gak as creator and the
+"Powered by Grandgetta" line on the subscription page so others can find it.
+
+## Factual note about the core
+The core is based on MHSanaei/3x-ui and is published under **GPL-3.0**;
+attribution to the original project must stay: https://github.com/MHSanaei/3x-ui
+The Grandgetta layer itself (UI, agent, scripts, docs) is also free.

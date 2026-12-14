@@ -60,7 +60,7 @@ python3 scripts/intake.py
 - **پروتکل‌ها:** Reality، XHTTP، gRPC، Trojan، Shadowsocks 2022، Hysteria2، WireGuard،
   TUIC v5، MTProto تلگرام، SOCKS5+HTTP، DNS رمزنگاری‌شده (DoH/DoT).
 - **همه‌چیز سوییچ دارد:** ۳۸ سوییچ جدا برای هر قابلیت و هر پروتکل — جدول کامل در
-  [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+  [docs/fa/configuration.md](docs/fa/configuration.md).
 - **خودترمیمی:** چکر واقعی + autoheal، بک‌آپ رمزنگاری‌شده و مهاجرت یک‌دستوری،
   اعمال امن probe → plan → apply → verify → rollback با dry-run پیش‌فرض.
 - **رابط آیفونی شیشه‌ای:** داک شناور با نشانگر لغزنده، روشن/تیره،
@@ -86,7 +86,7 @@ python3 scripts/intake.py
 | فرگمنت | `GAK_FRAGMENT` | off |
 | WireGuard | `GAK_WG=1` | off |
 
-جدول کامل ۳۸ سوییچ: [docs/CONFIGURATION.md](docs/CONFIGURATION.md)
+جدول کامل ۳۸ سوییچ: [docs/fa/configuration.md](docs/fa/configuration.md)
 
 ## حقیقت‌های صادقانه
 
@@ -100,19 +100,19 @@ python3 scripts/intake.py
 ## سرور رایگان
 
 راهنمای سرورهای رایگان بدون کارت، با گیر و ریسک حذف هرکدام:
-[docs/FREE-SERVER-FA.md](docs/FREE-SERVER-FA.md)
+[docs/fa/free-servers-full.md](docs/fa/free-servers-full.md)
 
 ## مستندات
 
 | سند | توضیح |
 |---|---|
 | [docs/AI-GUIDE.md](docs/AI-GUIDE.md) | راهنمای دقیق قدم‌به‌قدم برای مدل ساده/مبتدی |
-| [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | همهٔ تنظیمات و سوییچ‌ها |
-| [docs/PRIVACY-FA.md](docs/PRIVACY-FA.md) | حریم خصوصی، صادقانه |
-| [docs/RISKS-FA.md](docs/RISKS-FA.md) | ریسک‌ها و راه‌حل‌ها |
-| [docs/FREE-SERVER-FA.md](docs/FREE-SERVER-FA.md) | سرورهای رایگان |
-| [docs/FAQ-FA.md](docs/FAQ-FA.md) | پرسش‌های پرتکرار |
-| [docs/BEGINNER-FA.md](docs/BEGINNER-FA.md) | راهنمای مبتدی |
+| [docs/fa/configuration.md](docs/fa/configuration.md) | همهٔ تنظیمات و سوییچ‌ها |
+| [docs/fa/privacy-full.md](docs/fa/privacy-full.md) | حریم خصوصی، صادقانه |
+| [docs/fa/risks.md](docs/fa/risks.md) | ریسک‌ها و راه‌حل‌ها |
+| [docs/fa/free-servers-full.md](docs/fa/free-servers-full.md) | سرورهای رایگان |
+| [docs/fa/faq.md](docs/fa/faq.md) | پرسش‌های پرتکرار |
+| [docs/fa/beginner-full.md](docs/fa/beginner-full.md) | راهنمای مبتدی |
 | [README.md](README.md) / [README.ru_RU.md](README.ru_RU.md) | انگلیسی / روسی |
 
 ## سایت معرفی (GitHub Pages)
@@ -153,7 +153,7 @@ bash tests/run-tests.sh   # باید ALL TESTS PASSED بدهد
 
 ## لایسنس
 
-کاملاً رایگان برای همه ([LICENSE.md](LICENSE.md)). هستهٔ 3x-ui با لایسنس GPL-3.0 است.
+کاملاً رایگان برای همه ([LICENSE.fa.md](LICENSE.fa.md)). هستهٔ 3x-ui با لایسنس GPL-3.0 است.
 
 ---
 

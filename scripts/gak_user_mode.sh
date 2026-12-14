@@ -4,7 +4,7 @@
 # pidfiles (or systemd --user if available). Honest limits: no BBR/firewall/
 # fail2ban (kernel/root features), no port 443 unless the provider forwards
 # it, and shared web hosting that kills long-running processes cannot run a
-# proxy at all — see docs/FREE-SERVER-FA.md.
+# proxy at all — see docs/fa/free-servers-full.md.
 #
 #   gak_user_mode.sh init     create ~/.gak-panel layout + services.conf template
 #   gak_user_mode.sh start|stop|restart|status|logs [name]

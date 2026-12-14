@@ -1,23 +1,24 @@
-# Grandgetta — تغییرات
+# Grandgetta — Changelog
+
+Persian version: [CHANGELOG.fa.md](CHANGELOG.fa.md)
 
 ## v1.0.1 — 2026-12-14
-- بهینه‌سازی هسته Rust: رجیستری ثابت بدون تخصیص، سرور پنل با استخر ۴ نخی و کش فایل‌های UI، خروجی JSON بدون تخصیص اضافی.
-- جداسازی کامل زبان‌ها: صفحه اصلی انگلیسی، README.fa_IR.md فقط فارسی، README.ru_RU.md فقط روسی.
-- رفع باگ: عکس Grandgetta در UI سرو می‌شود (webp + مسیر assets)، لینک‌های خراب و متن‌های قاطی اصلاح شدند.
+- Rust core optimization: static registry without allocation, panel server with a 4-thread pool and UI file cache, allocation-light JSON output.
+- Full language separation: English main page, README.fa_IR.md Persian only, README.ru_RU.md Russian only, docs split into docs/en and docs/fa.
+- Dark glass panel UI with light mode, fixed Persian RTL layout, Persian digits, mobile dock and scrollable tables.
+- Bug fix: the Grandgetta mascot image is served in the UI (webp + assets path); broken links and mixed-language text fixed.
 
 ## v1 — 2026-12-14
-
-
-- پنل جامع فورک ثنایی 3x-ui: نصب یک‌دستوری خودکار، اینباندهای Reality/XHTTP/Trojan/CDN-WS/gRPC/Hysteria2/SS2022/Tor-US/WARP/MTProto
-- DNS رمزنگاری‌شده (DoH/DoT/Private DNS)، SOCKS5+HTTP، پروکسی تلگرام، چکر واقعی + autoheal
-- UI آیفونی کامل روی همهٔ بخش‌های پنل + صفحهٔ اشتراک؛ فارسی/انگلیسی/روسی (+عربی/ترکی/چینی)
-- کنترل‌پلین ایجنت: plan با هزینه/بودجه/ریسک/rollback، health/doctor، مدیفایر برای ایجنت‌های مختلف
-- intake هوشمند (`scripts/intake.py`): بودجه/تیپ/اپراتور می‌پرسه و پروفایل اقتصادی/متعادل/ضدفیلتر/فروش پیشنهاد می‌ده
-- خطرها و راه‌حل‌ها همه‌جا: `docs/RISKS-FA.md`
-- سرور رایگان: پروفایل nano تا medium، تشخیص روت/بدون‌روت، بک‌آپ رمزنگاری‌شده و مهاجرت
-- لایسنس: کاملاً رایگان برای همه، شخصی و تجاری (هسته GPL-3.0) — `LICENSE.md`
-- برند: Grandgetta، سازنده Gak (`assets/gak.png`)
-- intake کامل (کشور/حجم/RAM/CPU/IP تمیز/ریسک + هزینهٔ تقریبی و هشدار بودجه)، موتور اعمال ماژولار `gak_apply.py` (probe→plan→apply→verify→rollback، dry-run پیش‌فرض، idempotent)، چک‌لیست کامل خطرها، UI شیشه‌ای با کلیدهای رایگان/پروفایل/خطر/بودجه در همهٔ زبان‌ها
-- پروفایل Privacy (`GAK_PRIVACY=1`): ورودی رمزنگاری‌شده فقط، بلاک HTTP/80 و DNS/53 ساده، DoH/DoT داخل تونل، No-Log واقعی + هش/امضای کانفیگ، گزینهٔ فوق‌امن چندلایه، سند صادقانه `docs/PRIVACY-FA.md`
-- هوشمند (`scripts/smart.py`): پروفایل/هستهٔ خودکار، ترتیب پروتکل اپراتوری، پیش‌فرض‌های هوشمند، خودترمیمی اولویت‌بندی‌شده
-- پروتکل اضافه: WireGuard (`GAK_WG=1`) و TUIC v5 در خروجی کلاینت sing-box/Clash
+- Full Sanaei 3x-ui fork panel: one-command automated install, Reality/XHTTP/Trojan/CDN-WS/gRPC/Hysteria2/SS2022/Tor-US/WARP/MTProto inbounds.
+- Encrypted DNS (DoH/DoT/Private DNS), SOCKS5+HTTP, Telegram proxy, real checker + autoheal.
+- Complete panel UI and subscription page; Persian/English/Russian (+Arabic/Turkish/Chinese).
+- Agent control plane: plan with cost/budget/risk/rollback, health/doctor, modifier for different agents.
+- Smart intake (`scripts/intake.py`): budget/type/carrier questions, economic/balanced/antifilter/selling profile recommendation.
+- Risks and solutions everywhere: `docs/en/troubleshooting.md`
+- Free servers: nano to medium profiles, root/no-root detection, encrypted backup and migration.
+- License: fully free for everyone, personal and commercial (GPL-3.0 core) — `LICENSE.md`
+- Brand: Grandgetta, created by Gak (`assets/gak.png`)
+- Full intake (country/volume/RAM/CPU/clean IP/risk + approximate cost and budget warnings), modular apply engine `gak_apply.py` (probe, plan, apply, verify, rollback; dry-run by default, idempotent), complete risk checklist, glass UI.
+- Privacy profile (`GAK_PRIVACY=1`): encrypted inbounds only, plain HTTP/80 and DNS/53 blocked, DoH/DoT inside the tunnel, real no-log + config hash/signature, optional ultra multilayer, honest doc `docs/en/privacy.md`
+- Smart mode (`scripts/smart.py`): automatic profile/core, carrier protocol ordering, smart defaults, prioritized self-healing.
+- Extra protocols: WireGuard (`GAK_WG=1`) and TUIC v5 in sing-box/Clash client output.

@@ -26,7 +26,7 @@ Grandgetta is a smart, agent-friendly proxy/VPN panel built on the Sanaei 3x-ui 
 ## Highlights
 
 - **Smart intake**: budget, country/carrier, users/volume, root access, RAM/CPU, clean IP, domain, personal vs selling, risk → automatic profile (economic / balanced / antifilter / selling / privacy) with estimated monthly cost and budget-cap warnings.
-- **Privacy profile**: encrypted inbounds only (Reality/TLS, Shadowsocks 2022, Hysteria2, WireGuard), plain-HTTP egress blocked, encrypted DNS only (DoH/DoT, plain 53 blocked), real no-log (aggregate stats only, RAM logs + rotation), signed config hash so tampering is visible, optional ultra multi-layer mode (Tor / two-server). Honest limits in [docs/PRIVACY-FA.md](docs/PRIVACY-FA.md).
+- **Privacy profile**: encrypted inbounds only (Reality/TLS, Shadowsocks 2022, Hysteria2, WireGuard), plain-HTTP egress blocked, encrypted DNS only (DoH/DoT, plain 53 blocked), real no-log (aggregate stats only, RAM logs + rotation), signed config hash so tampering is visible, optional ultra multi-layer mode (Tor / two-server). Honest limits in [docs/en/privacy.md](docs/en/privacy.md).
 - **Core selection**: sing-box lightweight default for nano/no-root servers (ports >1024), Xray only for the hardest anti-filter profile (XHTTP/Reality); auto-selected by server power.
 - **Protocols**: Reality, XHTTP, gRPC, Trojan, Shadowsocks 2022, Hysteria2, WireGuard, TUIC v5 (client export), MTProto, SOCKS5+HTTP proxy, encrypted DNS.
 - **Safe apply**: modular idempotent probe → plan → apply → verify → rollback, dry-run by default, snapshot before apply, auto-rollback on verify failure, irreversible steps need explicit confirmation, secrets never in plans/logs.
@@ -44,7 +44,7 @@ bash install.sh --dry-run   # show the plan first
 bash install.sh             # apply
 ```
 
-Full configuration reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md) · FAQ (fa): [docs/FAQ-FA.md](docs/FAQ-FA.md) · Risks & solutions: [docs/RISKS-FA.md](docs/RISKS-FA.md)
+Full configuration reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md) · FAQ (fa): [docs/en/troubleshooting.md](docs/en/troubleshooting.md) · Risks & solutions: [docs/en/troubleshooting.md](docs/en/troubleshooting.md)
 
 ## Honest notes
 

@@ -348,7 +348,7 @@ if [ "$DNS_SVC" = 1 ] && [ "$HAS_SYSTEMD" = 1 ]; then
     else
       log "DNS: local 127.0.0.1:5353 only (add a domain+cert for public DoH/DoT — README free domains)."
     fi
-    [ "$DNS_ADBLOCK" = 1 ] && log "DNS adblock requested: add --bogus-nxdomain / hosts file per docs/dns-proxy-checker.md (list choice is yours)."
+    [ "$DNS_ADBLOCK" = 1 ] && log "DNS adblock requested: add --bogus-nxdomain / hosts file per docs/fa/fa/dns-proxy-checker.md (list choice is yours)."
     cat > /etc/systemd/system/gak-dns.service <<EOF
 [Unit]
 Description=Grandgetta encrypted DNS (dnsproxy)

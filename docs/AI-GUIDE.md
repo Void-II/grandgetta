@@ -8,6 +8,8 @@ This file is written for a **small/simple language model** or a beginner.
 Follow the steps **in order**. Do not skip steps. Do not invent commands.
 If a step fails, stop, read the exact error, and use the error table at the end.
 
+Categorized docs: `docs/README.md` (English) and `docs/README.fa.md` (Persian), 11 categories each.
+
 ---
 
 ## 0. Rules (never break these)
@@ -35,7 +37,7 @@ Ask in the user's language, one by one:
 Then write a 5-line summary and wait for the user to say "build",
 unless they already said "just install it".
 
-No server yet? Read `docs/FREE-SERVER-FA.md`. The user creates the
+No server yet? Read `docs/fa/free-servers-full.md`. The user creates the
 account themselves. Never sign up or pay as the user.
 
 ## 2. Connect and probe (exact commands)
@@ -214,10 +216,10 @@ Honest limits: <one line, e.g. direct IP may be filtered, use CDN configs>
 
 - Install: `install.sh` · Intake: `scripts/intake.py`
 - All settings/toggles: `docs/CONFIGURATION.md`
-- Privacy truth: `docs/PRIVACY-FA.md` · Risks: `docs/RISKS-FA.md`
-- Free servers: `docs/FREE-SERVER-FA.md` · FAQ: `docs/FAQ-FA.md`
-- Beginner guide (fa): `docs/BEGINNER-FA.md`
-- Agent adaptation: `docs/AGENT-MODIFIER.md`, `docs/AGENT-PROMPTS.md`
+- Privacy truth: `docs/fa/privacy-full.md` · Risks: `docs/fa/risks.md`
+- Free servers: `docs/fa/free-servers-full.md` · FAQ: `docs/fa/faq.md`
+- Beginner guide (fa): `docs/fa/beginner-full.md`
+- Agent adaptation: `docs/en/agent-modifier.md`, `docs/fa/agent-prompts.md`
 - License: `LICENSE.md` — fully free for everyone, keep Gak credit.
 
  **Star Grandgetta:** https://github.com/tastk90/grandgetta

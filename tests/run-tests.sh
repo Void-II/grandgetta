@@ -44,7 +44,7 @@ done
 python3 scripts/gak_apply.py --demo >/tmp/gak-apply-demo.log 2>&1 \
   && grep -q '"dry_run": true' /tmp/gak-apply-demo.log \
   && pass "gak_apply dry-run demo" || fail "gak_apply dry-run demo"
-grep -q "کاملاً رایگان برای همه" LICENSE.md && ! grep -q "نیازمند لایسنس" LICENSE.md \
+grep -q "fully free for everyone" LICENSE.md && grep -q "کاملاً رایگان برای همه" LICENSE.fa.md && ! grep -q "نیازمند لایسنس" LICENSE.fa.md \
   && pass "license: fully free for everyone" || fail "license free check"
 
 # 3. Installer dry-run (plan only, must not need root, must change nothing)
@@ -113,10 +113,10 @@ for f in ui/preview.html ui/subscription.html; do
 done
 
 # 7. Docs completeness
-for f in README.md docs/AGENT-MODIFIER.md docs/methods-matrix.md docs/free-domains.md docs/dns-proxy-checker.md docs/protocols-hardest.md docs/BEGINNER-FA.md docs/CARRIERS-FA.md docs/AGENT-PROMPTS.md docs/PRIVACY-FA.md docs/AI-GUIDE.md docs/index.html README.en.md README.ru_RU.md llms.txt CONTRIBUTING.md; do
+for f in README.md docs/en/agent-modifier.md docs/fa/methods-matrix.md docs/fa/free-domains.md docs/fa/dns-proxy-checker.md docs/fa/protocols-hardest.md docs/fa/beginner-full.md docs/fa/carriers-full.md docs/fa/agent-prompts.md docs/fa/privacy-full.md docs/AI-GUIDE.md docs/index.html README.en.md README.ru_RU.md llms.txt CONTRIBUTING.md; do
   [ -s "$f" ] && pass "doc $f" || fail "doc $f missing/empty"
 done
-grep -q "مخابرات" docs/CARRIERS-FA.md && grep -q "کارت هزینه" docs/BEGINNER-FA.md && grep -q "نت ملی" README.fa_IR.md && grep -q "Mode E" docs/AGENT-MODIFIER.md && grep -q "open resolver" docs/dns-proxy-checker.md && grep -q "فوق‌امن" docs/PRIVACY-FA.md && grep -q "sing-box" docs/PRIVACY-FA.md \
+grep -q "مخابرات" docs/fa/carriers-full.md && grep -q "کارت هزینه" docs/fa/beginner-full.md && grep -q "نت ملی" README.fa_IR.md && grep -q "Mode E" docs/en/agent-modifier.md && grep -q "open resolver" docs/fa/dns-proxy-checker.md && grep -q "فوق‌امن" docs/fa/privacy-full.md && grep -q "sing-box" docs/fa/privacy-full.md \
   && pass "national-net + agent modes documented" || fail "docs content"
 
 grep -q "Star" README.md && grep -q "Star" README.fa_IR.md && grep -q "Star" README.en.md && grep -q "Star" README.ru_RU.md && grep -q "AI-GUIDE" README.md && grep -q "github.com/tastk90/grandgetta" docs/index.html && pass "star request fa/en/ru + AI guide + intro site" || fail "star/AI-guide/site"

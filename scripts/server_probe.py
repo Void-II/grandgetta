@@ -94,7 +94,7 @@ def probe(net=False):
         "next_step": {
             "root": "bash install.sh (full mode)",
             "sudo": "sudo bash install.sh (full mode)",
-            "user": "bash scripts/gak_user_mode.sh init  # no-root mode, see docs/FREE-SERVER-FA.md",
+            "user": "bash scripts/gak_user_mode.sh init  # no-root mode, see docs/fa/free-servers-full.md",
         }[mode],
         "honest_limits": [
             "Shared web hosting (no long-running processes) cannot run a VPN/proxy at all — only a subscription page/redirect.",

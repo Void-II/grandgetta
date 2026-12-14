@@ -25,7 +25,7 @@
       yourConfigs: "کانفیگ‌های تو", fastest: "سریع‌ترین", backup: "پشتیبان",
       server: "سرور", status: "وضعیت", save: "ذخیره", cancel: "لغو", delete: "حذف",
       edit: "ویرایش", search: "جستجو", theme: "تم", language: "زبان",
-      welcome: "خوش آمدی", usageOf: "از", used: "مصرف‌شده", freeForAll: "کاملاً رایگان برای همه", profile: "پروفایل", risk: "خطر", budget: "بودجه", privacy: "حریم خصوصی", noLog: "بدون لاگ", ultra: "فوق‌امن", smart: "هوشمند", poweredBy: "Powered by Grandgetta", toggles: "سوییچ‌ها", ultraTor: "فوق‌امن Tor", ultraTwo: "فوق‌امن دو سرور", failClosed: "قطع امن", blockHttp: "بلاک HTTP ساده", dnsOnly: "DNS فقط رمزنگاری‌شده", killSwitch: "قطع اضطراری", leakTest: "تست نشت", padding: "پدینگ ترافیک", sniRotation: "چرخش SNI", rateLimit: "محدودیت نرخ", perUserCap: "سقف حجم کاربر", ownerSeesIpOnly: "صاحب سرور فقط IP ورودی را می‌بیند" },
+      welcome: "خوش آمدی", usageOf: "از", used: "مصرف‌شده", freeForAll: "کاملاً رایگان برای همه", profile: "پروفایل", risk: "خطر", budget: "بودجه", privacy: "حریم خصوصی", noLog: "بدون لاگ", ultra: "فوق‌امن", smart: "هوشمند", poweredBy: "Powered by Grandgetta", toggles: "سوییچ‌ها", ultraTor: "فوق‌امن Tor", ultraTwo: "فوق‌امن دو سرور", failClosed: "قطع امن", blockHttp: "بلاک HTTP ساده", dnsOnly: "DNS فقط رمزنگاری‌شده", killSwitch: "قطع اضطراری", leakTest: "تست نشت", padding: "پدینگ ترافیک", sniRotation: "چرخش SNI", rateLimit: "محدودیت نرخ", perUserCap: "سقف حجم کاربر", ownerSeesIpOnly: "صاحب سرور فقط IP ورودی را می‌بیند", simple: "ساده", pro: "حرفه‌ای" },
     en: { dir: "ltr", name: "English",
       panel: "Grandgetta", dashboard: "Dashboard", inbounds: "Configs", clients: "Clients",
       settings: "Settings", xray: "Xray Core", logs: "Logs", login: "Sign in",
@@ -40,7 +40,7 @@
       yourConfigs: "Your configs", fastest: "Fastest", backup: "Backup",
       server: "Server", status: "Status", save: "Save", cancel: "Cancel", delete: "Delete",
       edit: "Edit", search: "Search", theme: "Theme", language: "Language",
-      welcome: "Welcome", usageOf: "of", used: "used", freeForAll: "Fully free for everyone", profile: "Profile", risk: "Risk", budget: "Budget", privacy: "Privacy", noLog: "No-Log", ultra: "Ultra-secure", smart: "Smart", poweredBy: "Powered by Grandgetta", toggles: "Toggles", ultraTor: "Ultra Tor", ultraTwo: "Ultra two-server", failClosed: "Fail-closed", blockHttp: "Block plain HTTP", dnsOnly: "Encrypted DNS only", killSwitch: "Panic kill-switch", leakTest: "Leak self-test", padding: "Traffic padding", sniRotation: "SNI rotation", rateLimit: "Rate limit", perUserCap: "Per-user cap", ownerSeesIpOnly: "Server owner sees only the incoming IP" },
+      welcome: "Welcome", usageOf: "of", used: "used", freeForAll: "Fully free for everyone", profile: "Profile", risk: "Risk", budget: "Budget", privacy: "Privacy", noLog: "No-Log", ultra: "Ultra-secure", smart: "Smart", poweredBy: "Powered by Grandgetta", toggles: "Toggles", ultraTor: "Ultra Tor", ultraTwo: "Ultra two-server", failClosed: "Fail-closed", blockHttp: "Block plain HTTP", dnsOnly: "Encrypted DNS only", killSwitch: "Panic kill-switch", leakTest: "Leak self-test", padding: "Traffic padding", sniRotation: "SNI rotation", rateLimit: "Rate limit", perUserCap: "Per-user cap", ownerSeesIpOnly: "Server owner sees only the incoming IP", simple: "Simple", pro: "Pro" },
     ru: { dir: "ltr", name: "Русский",
       panel: "Панель Gak", dashboard: "Обзор", inbounds: "Конфиги", clients: "Клиенты",
       settings: "Настройки", xray: "Ядро Xray", logs: "Журналы", login: "Войти",
@@ -55,7 +55,7 @@
       yourConfigs: "Ваши конфиги", fastest: "Самый быстрый", backup: "Резервный",
       server: "Сервер", status: "Статус", save: "Сохранить", cancel: "Отмена", delete: "Удалить",
       edit: "Изменить", search: "Поиск", theme: "Тема", language: "Язык",
-      welcome: "Добро пожаловать", usageOf: "из", used: "использовано", freeForAll: "Полностью бесплатно для всех", profile: "Профиль", risk: "Риск", budget: "Бюджет", privacy: "Приватность", noLog: "Без логов", ultra: "Сверхбезопасно", smart: "Умный", poweredBy: "Powered by Grandgetta", toggles: "Переключатели", ultraTor: "Сверхбезопасный Tor", ultraTwo: "Сверхбезопасный два сервера", failClosed: "Блокировка при сбое", blockHttp: "Блокировать обычный HTTP", dnsOnly: "Только шифрованный DNS", killSwitch: "Аварийный выключатель", leakTest: "Тест утечек", padding: "Паддинг трафика", sniRotation: "Ротация SNI", rateLimit: "Ограничение скорости", perUserCap: "Лимит на пользователя", ownerSeesIpOnly: "Владелец сервера видит только входящий IP" },
+      welcome: "Добро пожаловать", usageOf: "из", used: "использовано", freeForAll: "Полностью бесплатно для всех", profile: "Профиль", risk: "Риск", budget: "Бюджет", privacy: "Приватность", noLog: "Без логов", ultra: "Сверхбезопасно", smart: "Умный", poweredBy: "Powered by Grandgetta", toggles: "Переключатели", ultraTor: "Сверхбезопасный Tor", ultraTwo: "Сверхбезопасный два сервера", failClosed: "Блокировка при сбое", blockHttp: "Блокировать обычный HTTP", dnsOnly: "Только шифрованный DNS", killSwitch: "Аварийный выключатель", leakTest: "Тест утечек", padding: "Паддинг трафика", sniRotation: "Ротация SNI", rateLimit: "Ограничение скорости", perUserCap: "Лимит на пользователя", ownerSeesIpOnly: "Владелец сервера видит только входящий IP", simple: "Простой", pro: "Про" },
     ar: { dir: "rtl", name: "العربية",
       panel: "لوحة Gak", dashboard: "لوحة المعلومات", inbounds: "الإعدادات", clients: "المستخدمون",
       settings: "الإعدادات", xray: "نواة Xray", logs: "السجلات", login: "تسجيل الدخول",
@@ -70,7 +70,7 @@
       yourConfigs: "إعداداتك", fastest: "الأسرع", backup: "احتياطي",
       server: "الخادم", status: "الحالة", save: "حفظ", cancel: "إلغاء", delete: "حذف",
       edit: "تعديل", search: "بحث", theme: "المظهر", language: "اللغة",
-      welcome: "مرحباً", usageOf: "من", used: "مستخدم", freeForAll: "مجاني بالكامل للجميع", profile: "الملف", risk: "المخاطر", budget: "الميزانية", privacy: "الخصوصية", noLog: "بدون سجلات", ultra: "فائق الأمان", smart: "ذكي", poweredBy: "Powered by Grandgetta", toggles: "المفاتيح", ultraTor: "فائق الأمان Tor", ultraTwo: "فائق الأمان خادمان", failClosed: "إغلاق آمن", blockHttp: "حظر HTTP العادي", dnsOnly: "DNS مشفر فقط", killSwitch: "مفتاح الطوارئ", leakTest: "اختبار التسرب", padding: "حشو الحركة", sniRotation: "تدوير SNI", rateLimit: "حد المعدل", perUserCap: "حد المستخدم", ownerSeesIpOnly: "صاحب الخادم يرى IP الوارد فقط" },
+      welcome: "مرحباً", usageOf: "من", used: "مستخدم", freeForAll: "مجاني بالكامل للجميع", profile: "الملف", risk: "المخاطر", budget: "الميزانية", privacy: "الخصوصية", noLog: "بدون سجلات", ultra: "فائق الأمان", smart: "ذكي", poweredBy: "Powered by Grandgetta", toggles: "المفاتيح", ultraTor: "فائق الأمان Tor", ultraTwo: "فائق الأمان خادمان", failClosed: "إغلاق آمن", blockHttp: "حظر HTTP العادي", dnsOnly: "DNS مشفر فقط", killSwitch: "مفتاح الطوارئ", leakTest: "اختبار التسرب", padding: "حشو الحركة", sniRotation: "تدوير SNI", rateLimit: "حد المعدل", perUserCap: "حد المستخدم", ownerSeesIpOnly: "صاحب الخادم يرى IP الوارد فقط", simple: "بسيط", pro: "احترافي" },
     tr: { dir: "ltr", name: "Türkçe",
       panel: "Grandgettai", dashboard: "Panel", inbounds: "Yapılandırmalar", clients: "Kullanıcılar",
       settings: "Ayarlar", xray: "Xray Çekirdeği", logs: "Günlükler", login: "Giriş yap",
@@ -85,7 +85,7 @@
       yourConfigs: "Yapılandırmaların", fastest: "En hızlı", backup: "Yedek",
       server: "Sunucu", status: "Durum", save: "Kaydet", cancel: "İptal", delete: "Sil",
       edit: "Düzenle", search: "Ara", theme: "Tema", language: "Dil",
-      welcome: "Hoş geldin", usageOf: "/", used: "kullanıldı", freeForAll: "Herkes için tamamen ücretsiz", profile: "Profil", risk: "Risk", budget: "Bütçe", privacy: "Gizlilik", noLog: "Kayıtsız", ultra: "Ultra güvenli", smart: "Akıllı", poweredBy: "Powered by Grandgetta", toggles: "Anahtarlar", ultraTor: "Ultra Tor", ultraTwo: "Ultra iki sunucu", failClosed: "Güvenli kapatma", blockHttp: "Düz HTTP engelle", dnsOnly: "Yalnızca şifreli DNS", killSwitch: "Acil kapatma", leakTest: "Sızıntı testi", padding: "Trafik dolgusu", sniRotation: "SNI rotasyonu", rateLimit: "Hız sınırı", perUserCap: "Kullanıcı limiti", ownerSeesIpOnly: "Sunucu sahibi yalnızca gelen IPyi görür" },
+      welcome: "Hoş geldin", usageOf: "/", used: "kullanıldı", freeForAll: "Herkes için tamamen ücretsiz", profile: "Profil", risk: "Risk", budget: "Bütçe", privacy: "Gizlilik", noLog: "Kayıtsız", ultra: "Ultra güvenli", smart: "Akıllı", poweredBy: "Powered by Grandgetta", toggles: "Anahtarlar", ultraTor: "Ultra Tor", ultraTwo: "Ultra iki sunucu", failClosed: "Güvenli kapatma", blockHttp: "Düz HTTP engelle", dnsOnly: "Yalnızca şifreli DNS", killSwitch: "Acil kapatma", leakTest: "Sızıntı testi", padding: "Trafik dolgusu", sniRotation: "SNI rotasyonu", rateLimit: "Hız sınırı", perUserCap: "Kullanıcı limiti", ownerSeesIpOnly: "Sunucu sahibi yalnızca gelen IPyi görür", simple: "Basit", pro: "Pro" },
     zh: { dir: "ltr", name: "中文",
       panel: "Gak 面板", dashboard: "仪表盘", inbounds: "配置", clients: "用户",
       settings: "设置", xray: "Xray 内核", logs: "日志", login: "登录",
@@ -100,7 +100,7 @@
       yourConfigs: "你的配置", fastest: "最快", backup: "备用",
       server: "服务器", status: "状态", save: "保存", cancel: "取消", delete: "删除",
       edit: "编辑", search: "搜索", theme: "主题", language: "语言",
-      welcome: "欢迎", usageOf: "/", used: "已用", freeForAll: "对所有人完全免费", profile: "配置", risk: "风险", budget: "预算", privacy: "隐私", noLog: "无日志", ultra: "超安全", smart: "智能", poweredBy: "Powered by Grandgetta", toggles: "开关", ultraTor: "超安全 Tor", ultraTwo: "超安全双服务器", failClosed: "故障关闭", blockHttp: "阻止明文 HTTP", dnsOnly: "仅加密 DNS", killSwitch: "紧急开关", leakTest: "泄漏自检", padding: "流量填充", sniRotation: "SNI 轮换", rateLimit: "速率限制", perUserCap: "用户上限", ownerSeesIpOnly: "服务器所有者只能看到入站 IP" }
+      welcome: "欢迎", usageOf: "/", used: "已用", freeForAll: "对所有人完全免费", profile: "配置", risk: "风险", budget: "预算", privacy: "隐私", noLog: "无日志", ultra: "超安全", smart: "智能", poweredBy: "Powered by Grandgetta", toggles: "开关", ultraTor: "超安全 Tor", ultraTwo: "超安全双服务器", failClosed: "故障关闭", blockHttp: "阻止明文 HTTP", dnsOnly: "仅加密 DNS", killSwitch: "紧急开关", leakTest: "泄漏自检", padding: "流量填充", sniRotation: "SNI 轮换", rateLimit: "速率限制", perUserCap: "用户上限", ownerSeesIpOnly: "服务器所有者只能看到入站 IP", simple: "简单", pro: "专业" }
   };
   var current = "fa";
   function resolve() {

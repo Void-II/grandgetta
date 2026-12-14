@@ -15,7 +15,7 @@ def test_selling_profile_and_risks():
 def test_no_root_warns():
     r = recommend(0, 3, False, False, "family", ["mokhaberat"])
     assert any("بدون روت" in x for x in r["risks_fa"])
-    assert any("CARRIERS" in x for x in r["next_steps_fa"])
+    assert any("carriers-full" in x for x in r["next_steps_fa"])
 
 def test_budget_antifilter():
     assert recommend(15, 10, True, True, "personal", [])["profile"] == "antifilter"
