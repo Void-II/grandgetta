@@ -452,7 +452,7 @@ fn main() {
         other => match helpers::run(other, &args) {
             Some(code) => code,
             None => {
-                let help = format!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | intake | intake-full | smart | probe | free-server | exits | privacy | multilayer | ip-shield | plan | cdn | check | checker | gen | bootstrap [--plan] | agent | apply | backup | configs15 | guard cap|rate|padding|sni|fingerprint|kill-switch|leak | fingerprint | serve [--bind IP] [--port N] [--root DIR] | version");
+                let help = format!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | intake | intake-full | smart | probe | free-server | exits | privacy | multilayer | ip-shield | plan | cdn | check | checker | gen | bootstrap [--plan] | agent | apply | backup | configs15 | shared-hosting [--wsgi] | guard cap|rate|padding|sni|fingerprint|kill-switch|leak | fingerprint | serve [--bind IP] [--port N] [--root DIR] | version");
                 if ["help", "--help", "-h"].contains(&other) { println!("{help}"); 0 }
                 else { eprintln!("unknown command: {other}\n{help}"); 2 }
             }
