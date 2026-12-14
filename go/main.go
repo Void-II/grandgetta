@@ -1,0 +1,288 @@
+// Grandgetta v1.0.1 — Go core option (panel server + toggles).
+// Same API as the Rust core: /api/health, /api/toggles, static ui/.
+// Go wins on concurrency ergonomics (goroutine per connection,
+// net/http keep-alive); Rust wins on binary size and RAM. Measured
+// numbers: docs/en/rust-vs-go.md. Zero dependencies, stdlib only.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const version = "1.0.1"
+
+var startTime = time.Now()
+
+type spec struct {
+	name, env string
+	def       interface{} // bool, string, or nil = follow privacy
+	choices   []string
+}
+
+var registry = []spec{
+	{"privacy", "GAK_PRIVACY", false, nil},
+	{"block_http", "GAK_BLOCK_HTTP", nil, nil},
+	{"dns_encrypted_only", "GAK_DNS_ENCRYPTED_ONLY", nil, nil},
+	{"no_log", "GAK_NO_LOG", nil, nil},
+	{"ultra", "GAK_ULTRA", "off", []string{"off", "tor", "two-server", "auto"}},
+	{"ultra_fail_closed", "GAK_ULTRA_FAIL_CLOSED", true, nil},
+	{"ultra_healthcheck", "GAK_ULTRA_HEALTHCHECK", true, nil},
+	{"core", "GAK_CORE", "auto", []string{"auto", "sing-box", "xray"}},
+	{"smart", "GAK_SMART", true, nil},
+	{"padding", "GAK_PADDING", false, nil},
+	{"sni_rotation", "GAK_SNI_ROTATION", false, nil},
+	{"fingerprint_random", "GAK_FP_RANDOM", false, nil},
+	{"leak_test", "GAK_LEAK_TEST", true, nil},
+	{"integrity_hash", "GAK_INTEGRITY_HASH", true, nil},
+	{"kill_switch", "GAK_KILL_SWITCH", true, nil},
+	{"per_user_cap", "GAK_PER_USER_CAP", true, nil},
+	{"rate_limit", "GAK_RATE_LIMIT", true, nil},
+	{"encrypted_backup", "GAK_ENCRYPTED_BACKUP", true, nil},
+	{"update_rollback", "GAK_UPDATE_ROLLBACK", true, nil},
+	{"cdn_fronting", "GAK_CDN_FRONTING", true, nil},
+	{"clean_ip_scan", "GAK_CLEAN_IP_SCAN", true, nil},
+	{"fragment", "GAK_FRAGMENT", false, nil},
+	{"backup_failover", "GAK_BACKUP_FAILOVER", true, nil},
+	{"ip_rotation", "GAK_IP_ROTATION", false, nil},
+	{"proto_reality", "GAK_PROTO_REALITY", true, nil},
+	{"proto_xhttp", "GAK_PROTO_XHTTP", true, nil},
+	{"proto_grpc", "GAK_PROTO_GRPC", true, nil},
+	{"proto_trojan", "GAK_PROTO_TROJAN", true, nil},
+	{"proto_ss2022", "GAK_PROTO_SS2022", true, nil},
+	{"proto_hysteria2", "GAK_PROTO_HYSTERIA2", true, nil},
+	{"proto_wireguard", "GAK_PROTO_WIREGUARD", true, nil},
+	{"proto_tuic", "GAK_PROTO_TUIC", true, nil},
+	{"proto_mtproto", "GAK_PROTO_MTPROTO", true, nil},
+	{"proto_socks", "GAK_PROTO_SOCKS", true, nil},
+	{"proto_http_proxy", "GAK_PROTO_HTTP_PROXY", true, nil},
+	{"proto_cdn", "GAK_PROTO_CDN", true, nil},
+	{"proto_warp", "GAK_PROTO_WARP", true, nil},
+	{"proto_tor_exit", "GAK_PROTO_TOR_EXIT", true, nil},
+}
+
+func resolve() (map[string]interface{}, error) {
+	out := make(map[string]interface{}, len(registry))
+	explicit := map[string]bool{}
+	for _, s := range registry {
+		raw, ok := os.LookupEnv(s.env)
+		if !ok {
+			out[s.name] = s.def
+			continue
+		}
+		explicit[s.name] = true
+		v := strings.ToLower(strings.TrimSpace(raw))
+		if s.choices != nil {
+			found := false
+			for _, c := range s.choices {
+				if v == c {
+					out[s.name] = c
+					found = true
+				}
+			}
+			if !found {
+				return nil, fmt.Errorf("%s: %q not in %v", s.name, raw, s.choices)
+			}
+		} else {
+			switch v {
+			case "1", "true", "yes", "on", "y":
+				out[s.name] = true
+			case "", "0", "false", "no", "off", "n":
+				out[s.name] = false
+			default:
+				return nil, fmt.Errorf("%s: not a boolean: %q", s.name, raw)
+			}
+		}
+	}
+	privacy, _ := out["privacy"].(bool)
+	for _, child := range []string{"block_http", "dns_encrypted_only", "no_log"} {
+		if out[child] == nil {
+			out[child] = privacy
+		}
+	}
+	if privacy {
+		for _, plain := range []string{"proto_socks", "proto_http_proxy"} {
+			if !explicit[plain] {
+				out[plain] = false
+			}
+		}
+	}
+	return out, nil
+}
+
+var (
+	cacheMu sync.RWMutex
+	cache   = map[string][]byte{}
+)
+
+func cached(key, path string) ([]byte, bool) {
+	cacheMu.RLock()
+	b, ok := cache[key]
+	cacheMu.RUnlock()
+	if ok {
+		return b, true
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	cacheMu.Lock()
+	if len(cache) < 32 && len(b) <= 512*1024 {
+		cache[key] = b
+	}
+	cacheMu.Unlock()
+	return b, true
+}
+
+func mime(p string) string {
+	switch {
+	case strings.HasSuffix(p, ".html"):
+		return "text/html"
+	case strings.HasSuffix(p, ".css"):
+		return "text/css"
+	case strings.HasSuffix(p, ".js"):
+		return "text/javascript"
+	case strings.HasSuffix(p, ".png"):
+		return "image/png"
+	case strings.HasSuffix(p, ".webp"):
+		return "image/webp"
+	case strings.HasSuffix(p, ".svg"):
+		return "image/svg+xml"
+	case strings.HasSuffix(p, ".json"):
+		return "application/json"
+	}
+	return "text/plain"
+}
+
+func serve(port int, root string) error {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		fmt.Fprintf(w, `{"ok":true,"core":"go","version":%q}`, version)
+	})
+	mux.HandleFunc("/api/system", func(w http.ResponseWriter, r *http.Request) {
+		rssKB := 0
+		if b, err := os.ReadFile("/proc/self/status"); err == nil {
+			for _, line := range strings.Split(string(b), "\n") {
+				if strings.HasPrefix(line, "VmRSS:") {
+					fmt.Sscanf(strings.TrimPrefix(line, "VmRSS:"), "%d", &rssKB)
+				}
+			}
+		}
+		mem := map[string]int{}
+		if b, err := os.ReadFile("/proc/meminfo"); err == nil {
+			for _, line := range strings.Split(string(b), "\n") {
+				var v int
+				if strings.HasPrefix(line, "MemTotal:") {
+					fmt.Sscanf(strings.TrimPrefix(line, "MemTotal:"), "%d", &v)
+					mem["total"] = v
+				}
+				if strings.HasPrefix(line, "MemAvailable:") {
+					fmt.Sscanf(strings.TrimPrefix(line, "MemAvailable:"), "%d", &v)
+					mem["avail"] = v
+				}
+			}
+		}
+		load := "0"
+		if b, err := os.ReadFile("/proc/loadavg"); err == nil {
+			load = strings.Fields(string(b))[0]
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		fmt.Fprintf(w, `{"ok":true,"core":"go","version":%q,"rss_kb":%d,"rss_mb":%.2f,"mem_total_kb":%d,"mem_available_kb":%d,"load1":%s,"uptime_s":%d}`,
+			version, rssKB, float64(rssKB)/1024, mem["total"], mem["avail"], load, int(time.Since(startTime).Seconds()))
+	})
+	mux.HandleFunc("/api/toggles", func(w http.ResponseWriter, r *http.Request) {
+		t, err := resolve()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if err != nil {
+			w.WriteHeader(500)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		// Stable order: emit in registry order.
+		var sb strings.Builder
+		sb.WriteByte('{')
+		for i, s := range registry {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			v, _ := json.Marshal(t[s.name])
+			fmt.Fprintf(&sb, "%q:%s", s.name, v)
+		}
+		sb.WriteByte('}')
+		w.Write([]byte(sb.String()))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		rel := strings.TrimPrefix(r.URL.Path, "/")
+		if rel == "" {
+			rel = "preview.html"
+		}
+		if strings.Contains(rel, "..") || strings.Contains(rel, "\\") || strings.Count(rel, "/") > 1 {
+			http.Error(w, "forbidden", 403)
+			return
+		}
+		file := filepath.Join(root, rel)
+		if strings.HasPrefix(rel, "assets/") {
+			file = filepath.Join(root, "..", rel)
+		}
+		b, ok := cached(rel, file)
+		if !ok {
+			http.Error(w, "not found", 404)
+			return
+		}
+		w.Header().Set("Content-Type", mime(rel)+"; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+		w.Write(b)
+	})
+	fmt.Printf("Grandgetta panel (Go) v%s on http://0.0.0.0:%d root=%s\n", version, port, root)
+	return http.ListenAndServe(fmt.Sprintf(":%d", port), mux)
+}
+
+func main() {
+	args := os.Args[1:]
+	cmd := "serve"
+	if len(args) > 0 {
+		cmd = args[0]
+	}
+	switch cmd {
+	case "version":
+		fmt.Println(version)
+	case "toggles":
+		t, err := resolve()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		for _, s := range registry {
+			fmt.Printf("%s=%v\n", s.name, t[s.name])
+		}
+	case "serve":
+		port, root := 8787, "ui"
+		for i := 1; i+1 < len(args); i++ {
+			if args[i] == "--port" {
+				port, _ = strconv.Atoi(args[i+1])
+			}
+			if args[i] == "--root" {
+				root = args[i+1]
+			}
+		}
+		if err := serve(port, root); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	default:
+		fmt.Fprintln(os.Stderr, "usage: grandgetta-go [serve|toggles|version]")
+		os.Exit(2)
+	}
+}

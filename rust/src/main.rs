@@ -23,6 +23,22 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+/// Exact live stats from /proc: process RSS, CPU ticks, system memory, load.
+fn system_json() -> String {
+    let rss_kb = std::fs::read_to_string("/proc/self/status").ok()
+        .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:"))
+            .and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok())))
+        .unwrap_or(0);
+    let mem = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let kb = |key: &str| mem.lines().find(|l| l.starts_with(key))
+        .and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok())).unwrap_or(0);
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let load1 = load.split_whitespace().next().unwrap_or("0");
+    let up = START.get_or_init(Instant::now).elapsed().as_secs();
+    format!("{{\"ok\":true,\"core\":\"rust\",\"version\":\"{VERSION}\",\"rss_kb\":{rss_kb},\"rss_mb\":{:.2},\"mem_total_kb\":{},\"mem_available_kb\":{},\"load1\":{load1},\"uptime_s\":{up}}}",
+        rss_kb as f64 / 1024.0, kb("MemTotal:"), kb("MemAvailable:"))
+}
 
 // ---------- toggles (mirror of scripts/toggles.py) ----------
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -241,6 +257,7 @@ fn tcp_check(target: &str) -> String {
 // ---------- panel HTTP server (std only, fixed pool + static cache) ----------
 type Cache = Arc<Mutex<HashMap<String, Arc<Vec<u8>>>>>;
 fn serve(port: u16, root: PathBuf) -> std::io::Result<()> {
+    let _ = START.get_or_init(Instant::now);
     let listener = TcpListener::bind(("0.0.0.0", port))?;
     println!("Grandgetta panel (Rust) v{VERSION} on http://0.0.0.0:{port} root={}", root.display());
     let root = Arc::new(root);
@@ -284,6 +301,8 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache) -> std::io::Result<()> 
                 ("500 Internal Server Error", "application/json", Arc::new(m.into_bytes()), "no-store")
             }
         }
+    } else if path == "/api/system" {
+        ("200 OK", "application/json", Arc::new(system_json().into_bytes()), "no-store")
     } else if path == "/api/health" {
         ("200 OK", "application/json",
          Arc::new(format!("{{\"ok\":true,\"core\":\"rust\",\"version\":\"{VERSION}\"}}").into_bytes()), "no-store")

@@ -1,0 +1,38 @@
+# Grandgetta — optimized low-RAM Tor client (multilayer / ultra layer 2)
+# One instance per exit country; change SocksPort/DataDirectory/ExitNodes.
+# Wired to toggles: GAK_ULTRA=tor|auto, GAK_PROTO_TOR_EXIT=1,
+# GAK_ULTRA_FAIL_CLOSED=1, GAK_ULTRA_HEALTHCHECK=1.
+SocksPort 127.0.0.1:19050
+DataDirectory /var/lib/grandgetta/tor-us
+Log notice file /var/log/grandgetta/tor-us.log
+# Exit country (per-country instance): {us} {de} {nl} {ca} {gb} {fr} {se}
+ExitNodes {us}
+StrictNodes 1
+# Circuit tuning: fast failover, fresh circuits, no long-lived idle paths
+CircuitBuildTimeout 20
+LearnCircuitBuildTimeout 0
+MaxCircuitDirtiness 600
+NewCircuitPeriod 30
+MaxClientCircuitsPending 16
+# Guard stability (fewer guard rotations = less fingerprinting churn)
+UseEntryGuards 1
+NumEntryGuards 3
+GuardLifetime 60 days
+# Low RAM / low disk
+DisableDebuggerAttachment 1
+AvoidDiskWrites 1
+HardwareAccel 1
+NumCPUs 1
+MaxMemInQueues 64 MB
+# Privacy: no exit relay, no directory cache serving, client only
+ClientOnly 1
+ExitRelay 0
+DirCache 0
+PublishServerDescriptor 0
+# Bridges (uncomment when Tor itself is filtered; get fresh bridges from
+# bridges.torproject.org — never hardcode stale public bridge lists):
+#UseBridges 1
+#ClientTransportPlugin obfs4 exec /usr/bin/obfs4proxy
+#Bridge obfs4 IP:PORT FINGERPRINT cert=... iat-mode=0
+#ClientTransportPlugin snowflake exec /usr/bin/snowflake-client
+#Bridge snowflake 192.0.2.3:80 FINGERPRINT

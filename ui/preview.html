@@ -1,181 +1,306 @@
 <!DOCTYPE html>
 <html lang="fa" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Grandgetta v1 — پنل</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800;900&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..700,0..1,-50..200&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="gak-theme.css"><style>
-.material-symbols-rounded{font-family:"Material Symbols Rounded";font-weight:normal;font-style:normal;font-size:24px;line-height:1;letter-spacing:normal;text-transform:none;display:inline-block;white-space:nowrap;direction:ltr;-webkit-font-smoothing:antialiased;font-variation-settings:"FILL" 0,"wght" 500,"GRAD" 0,"opsz" 24;vertical-align:middle}
-
-*{box-sizing:border-box}body{font-family:"Vazirmatn",system-ui,sans-serif}
-.wrap{max-width:1080px;margin:0 auto;padding:22px 16px 140px}
-.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
-.brandrow{display:flex;align-items:center;gap:14px}
-.logo{width:58px;height:58px;border-radius:19px;display:grid;place-items:center;color:#fff;background:linear-gradient(135deg,#0a84ff,#bf5af2 55%,#ff375f);box-shadow:0 14px 34px rgba(120,80,255,.45),inset 0 1px 0 rgba(255,255,255,.5)}
-.logo .material-symbols-rounded{font-size:32px}
-.brand{font-size:31px;font-weight:900;letter-spacing:-.02em;line-height:1.1}
-.tagline{color:var(--gak-muted);font-size:13.5px}
-.hero{margin:20px 0;padding:26px}
-.hero h1{margin:0 0 6px;font-size:27px;font-weight:900}
-.hero p{margin:0;color:var(--gak-muted);line-height:2}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
-.stat{padding:20px;transition:transform .25s cubic-bezier(.34,1.4,.4,1)}
-.stat:hover{transform:translateY(-3px)}
-.stat .ic{width:44px;height:44px;border-radius:15px;display:grid;place-items:center;color:#fff;margin-bottom:12px;box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 10px 22px rgba(0,0,0,.25)}
-.stat h3{margin:0;color:var(--gak-muted);font-size:13.5px;font-weight:600}
-.big{font-size:34px;font-weight:900;letter-spacing:-.02em;line-height:1.25}
-.muted{color:var(--gak-muted)}.on{color:var(--gak-green)}
-.bar{height:9px;border-radius:99px;background:rgba(120,130,165,.3);overflow:hidden;margin-top:12px}
-.bar i{display:block;height:100%;background:linear-gradient(90deg,#22d3ee,#a78bfa,#f472b6);border-radius:99px}
-.card{padding:8px 20px}
-.row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:15px 2px;border-bottom:1px solid var(--gak-border);flex-wrap:wrap}
-.row:last-child{border-bottom:none}
-.btn{display:inline-flex;align-items:center;gap:7px;padding:12px 22px;border-radius:16px;border:1px solid var(--gak-border);background:var(--gak-surface-2);color:var(--gak-text);font-weight:700;cursor:pointer;min-height:46px;font-family:inherit;transition:transform .18s,filter .18s}
-.btn:hover{transform:translateY(-1px)}.btn:active{transform:scale(.96)}
-.btn.primary{background:linear-gradient(120deg,#0a84ff,#bf5af2);border:none;color:#fff;box-shadow:0 10px 28px rgba(110,90,255,.45)}
-.btn.danger{background:linear-gradient(120deg,#ff453a,#ff6961);border:none;color:#fff}
-.tag{border-radius:999px;padding:3px 12px;font-size:12.5px;font-weight:700}
-.tag.g{background:rgba(48,209,88,.16);color:var(--gak-green)}.tag.b{background:rgba(10,132,255,.16);color:var(--gak-blue)}
-.tag.o{background:rgba(255,159,10,.16);color:var(--gak-orange)}.tag.p{background:rgba(191,90,242,.16);color:var(--gak-purple)}
-input,select{width:100%;padding:13px 16px;margin:8px 0;border-radius:15px;border:1px solid var(--gak-border);background:var(--gak-surface);color:var(--gak-text);font-size:16px;font-family:inherit}
-input:focus,select:focus{outline:none;border-color:var(--gak-blue);box-shadow:0 0 0 3px rgba(10,132,255,.25)}
-table{width:100%;border-collapse:collapse}th,td{padding:13px 8px;text-align:start;border-bottom:1px solid var(--gak-border)}
-th{color:var(--gak-muted);font-size:13px}
-.switch{position:relative;width:52px;height:32px;border-radius:99px;background:rgba(120,130,165,.45);border:none;cursor:pointer;flex:none;transition:background .25s}
-.switch::after{content:"";position:absolute;top:2px;inset-inline-start:2px;width:28px;height:28px;border-radius:99px;background:#fff;box-shadow:0 3px 9px rgba(0,0,0,.35);transition:inset-inline-start .28s cubic-bezier(.34,1.4,.4,1)}
-.switch[aria-checked="true"]{background:var(--gak-green)}
-.switch[aria-checked="true"]::after{inset-inline-start:22px}
-.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:18px 0 14px;padding:6px;width:fit-content;max-width:100%}
-.tabs button{padding:9px 18px;border-radius:999px;border:none;background:transparent;color:var(--gak-muted);font-weight:700;cursor:pointer;min-height:42px;font-family:inherit;display:inline-flex;gap:6px;align-items:center;transition:.25s}
-.tabs button.active{background:linear-gradient(120deg,#0a84ff,#bf5af2);color:#fff;box-shadow:0 8px 22px rgba(110,90,255,.4)}
-.alert{border-radius:18px;padding:15px 18px;margin:14px 0;display:flex;gap:9px;align-items:center}
-.alert.info{background:rgba(10,132,255,.14);border:1px solid rgba(10,132,255,.3)}
-.alert.warn{background:rgba(255,159,10,.14);border:1px solid rgba(255,159,10,.35)}
-.section{display:none}.section.show{display:block;animation:rise .38s cubic-bezier(.22,1,.36,1)}
-@keyframes rise{from{opacity:0;transform:translateY(10px) scale(.995)}to{opacity:1;transform:none}}
-pre{direction:ltr;text-align:left;font-size:12.5px;line-height:1.9;overflow:auto}
-.login{max-width:400px;margin:24px auto;padding:30px;text-align:center}
-h2{font-size:23px;font-weight:900;margin:26px 0 12px}
-@media(max-width:560px){.brand{font-size:26px}.hero h1{font-size:22px}.tabs{width:100%;overflow-x:auto;flex-wrap:nowrap}.tabs button{white-space:nowrap}}
-</style></head><body>
-<div class="wrap">
- <div class="top">
-  <div class="brandrow"><div class="logo"><span class="material-symbols-rounded " aria-hidden="true">shield</span></div>
-   <div><div class="brand">Grandgetta</div><div class="tagline">پنل هوشمند پروکسی/VPN · v1 · کاملاً رایگان</div></div></div>
-  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-   <span class="gak-pill"><span class="dot"></span><span data-gak-i18n="online">آنلاین</span></span>
-   <span class="gak-pill"><span class="material-symbols-rounded sm" aria-hidden="true">public</span> Tor-US</span>
-   <span class="gak-lang-switch" role="group" aria-label="Language">
-    <button data-lang="fa" onclick="GakI18n.set('fa')">فا</button><button data-lang="en" onclick="GakI18n.set('en')">EN</button>
-    <button data-lang="ru" onclick="GakI18n.set('ru')">RU</button><button data-lang="ar" onclick="GakI18n.set('ar')">ع</button>
-    <button data-lang="tr" onclick="GakI18n.set('tr')">TR</button><button data-lang="zh" onclick="GakI18n.set('zh')">中</button></span>
-   <button class="btn" onclick="toggleTheme()" aria-label="Theme"><span class="material-symbols-rounded " aria-hidden="true">contrast</span></button>
-  </div></div>
-
- <section class="hero gak-glass"><h1>سلام، همه‌چیز سالمه</h1>
-  <p>سرور آنلاین است، کانفیگ‌ها فعال‌اند و حریم خصوصی زیر نظر توست. صاحب سرور در حالت فوق‌امن فقط IP ورودی را می‌بیند.</p></section>
-
- <nav class="tabs gak-glass" id="tabs">
-  <button class="active" data-sec="dash"><span class="material-symbols-rounded sm" aria-hidden="true">home</span><span data-gak-i18n="dashboard">داشبورد</span></button>
-  <button data-sec="inb"><span class="material-symbols-rounded sm" aria-hidden="true">vpn_key</span><span data-gak-i18n="inbounds">کانفیگ‌ها</span></button>
-  <button data-sec="clients"><span class="material-symbols-rounded sm" aria-hidden="true">group</span><span data-gak-i18n="clients">کاربرها</span></button>
-  <button data-sec="settings"><span class="material-symbols-rounded sm" aria-hidden="true">settings</span><span data-gak-i18n="settings">تنظیمات</span></button>
-  <button data-sec="logs"><span class="material-symbols-rounded sm" aria-hidden="true">terminal</span><span data-gak-i18n="logs">لاگ‌ها</span></button>
-  <button data-sec="login"><span class="material-symbols-rounded sm" aria-hidden="true">login</span><span data-gak-i18n="login">ورود</span></button>
- </nav>
-
- <section class="section show" id="sec-dash"><div class="grid">
-  <div class="stat gak-glass"><div class="ic" style="background:linear-gradient(135deg,#0a84ff,#64d2ff)"><span class="material-symbols-rounded " aria-hidden="true">group</span></div><h3 data-gak-i18n="usersOnline">کاربر آنلاین</h3><div class="big">12</div><div class="muted">از 48 کاربر</div></div>
-  <div class="stat gak-glass"><div class="ic" style="background:linear-gradient(135deg,#bf5af2,#ff375f)"><span class="material-symbols-rounded " aria-hidden="true">data_usage</span></div><h3 data-gak-i18n="todayUsage">مصرف امروز</h3><div class="big">8.4 GB</div><div class="bar"><i style="width:42%"></i></div></div>
-  <div class="stat gak-glass"><div class="ic" style="background:linear-gradient(135deg,#30d158,#64d2ff)"><span class="material-symbols-rounded " aria-hidden="true">speed</span></div><h3><span data-gak-i18n="ping">پینگ</span> Reality</h3><div class="big">86 ms</div><div class="muted">Los Angeles</div></div>
-  <div class="stat gak-glass"><div class="ic" style="background:linear-gradient(135deg,#ff9f0a,#ffd60a)"><span class="material-symbols-rounded " aria-hidden="true">public</span></div><h3 data-gak-i18n="usExit">خروجی آمریکا (Tor)</h3><div class="big on" data-gak-i18n="active">فعال</div><div class="muted">Tor · US exit</div></div>
- </div>
- <div class="alert info"><span class="material-symbols-rounded " aria-hidden="true">check_circle</span><span><span data-gak-i18n="status">وضعیت</span>: Xray · Tor · MTProto · CDN — همه سالم</span></div>
- <p style="display:flex;gap:9px;flex-wrap:wrap"><button class="btn primary"><span class="material-symbols-rounded sm" aria-hidden="true">person_add</span><span data-gak-i18n="addUser">ساخت کاربر</span></button>
- <button class="btn"><span class="material-symbols-rounded sm" aria-hidden="true">link</span><span data-gak-i18n="subscription">لینک اشتراک</span></button>
- <button class="btn"><span class="material-symbols-rounded sm" aria-hidden="true">refresh</span><span data-gak-i18n="newTorIp">IP جدید Tor</span></button></p></section>
-
- <section class="section" id="sec-inb"><div class="card gak-glass">
-  <div class="row"><b>Gak-Reality</b><span class="muted">VLESS + Reality · 443</span><span class="tag g" data-gak-i18n="fastest">سریع‌ترین</span></div>
-  <div class="row"><b>Gak-XHTTP</b><span class="muted">VLESS + XHTTP + Reality · 8443</span><span class="tag b" data-gak-i18n="backup">پشتیبان</span></div>
-  <div class="row"><b>Gak-CDN</b><span class="muted">VLESS + WS + TLS · Cloudflare</span><span class="tag p">CDN</span></div>
-  <div class="row"><b>Gak-Hysteria2</b><span class="muted">Hysteria2 · UDP 443</span><span class="tag g" data-gak-i18n="active">فعال</span></div>
-  <div class="row"><b>Gak-WireGuard</b><span class="muted">WireGuard · UDP</span><span class="tag b" data-gak-i18n="backup">پشتیبان</span></div>
-  <div class="row"><b>Gak-Tor-US</b><span class="muted">VLESS + Reality · Tor</span><span class="tag o">Tor</span></div>
-  <div class="row"><b>Gak-MTProto</b><span class="muted" data-gak-i18n="telegramProxy">پروکسی تلگرام</span><span class="tag g" data-gak-i18n="active">فعال</span></div>
- </div></section>
-
- <section class="section" id="sec-clients"><div class="card gak-glass" style="overflow-x:auto;padding-top:16px">
-  <input data-gak-i18n-ph="search" placeholder="جستجو">
-  <table><thead><tr><th data-gak-i18n="username">نام کاربری</th><th data-gak-i18n="used">مصرف‌شده</th><th data-gak-i18n="remaining">باقی‌مانده</th><th data-gak-i18n="expires">انقضا</th><th data-gak-i18n="status">وضعیت</th></tr></thead><tbody>
-  <tr><td>ali</td><td>3.2 GB</td><td>11.8 GB</td><td>24 <span data-gak-i18n="days">روز</span></td><td><span class="tag g" data-gak-i18n="active">فعال</span></td></tr>
-  <tr><td>sara</td><td>14.9 GB</td><td>0.1 GB</td><td>2 <span data-gak-i18n="days">روز</span></td><td><span class="tag o"><span class="material-symbols-rounded sm" aria-hidden="true">warning</span></span></td></tr>
-  <tr><td>reza</td><td>0 GB</td><td data-gak-i18n="unlimited">نامحدود</td><td>—</td><td><span class="tag g" data-gak-i18n="active">فعال</span></td></tr>
-  </tbody></table></div></section>
-
- <section class="section" id="sec-settings">
-  <h2><span class="material-symbols-rounded " aria-hidden="true">shield</span> حریم خصوصی و فوق‌امن</h2><div class="card gak-glass">
-   <div class="row"><span data-gak-i18n="privacy">حریم خصوصی</span><button class="switch" role="switch" aria-checked="true" data-toggle="privacy" onclick="flip(this)"></button></div>
-   <div class="row"><span data-gak-i18n="ultraTor">فوق‌امن Tor</span><button class="switch" role="switch" aria-checked="false" data-toggle="ultra_tor" onclick="flip(this)"></button></div>
-   <div class="row"><span data-gak-i18n="ultraTwo">فوق‌امن دو سرور</span><button class="switch" role="switch" aria-checked="false" data-toggle="ultra_two" onclick="flip(this)"></button></div>
-   <div class="row"><span data-gak-i18n="failClosed">قطع امن</span><button class="switch" role="switch" aria-checked="true" data-toggle="ultra_fail_closed" onclick="flip(this)"></button></div>
-   <div class="row"><span data-gak-i18n="blockHttp">بلاک HTTP ساده</span><button class="switch" role="switch" aria-checked="true" data-toggle="block_http" onclick="flip(this)"></button></div>
-   <div class="row"><span data-gak-i18n="dnsOnly">DNS فقط رمزنگاری‌شده</span><button class="switch" role="switch" aria-checked="true" data-toggle="dns_encrypted_only" onclick="flip(this)"></button></div>
-   <div class="row"><span data-gak-i18n="noLog">بدون لاگ</span><button class="switch" role="switch" aria-checked="true" data-toggle="no_log" onclick="flip(this)"></button></div>
-  </div>
-  <h2><span class="material-symbols-rounded " aria-hidden="true">tune</span> <span data-gak-i18n="toggles">سوییچ‌ها</span></h2><div class="card gak-glass">
-   <div class="row"><span>Tor</span><button class="switch" role="switch" aria-checked="true" onclick="flip(this)"></button></div>
-   <div class="row"><span>WARP</span><button class="switch" role="switch" aria-checked="false" onclick="flip(this)"></button></div>
-   <div class="row"><span>CDN (Cloudflare)</span><button class="switch" role="switch" aria-checked="true" onclick="flip(this)"></button></div>
-   <div class="row"><span data-gak-i18n="telegramProxy">پروکسی تلگرام</span><button class="switch" role="switch" aria-checked="true" onclick="flip(this)"></button></div>
-   <div class="row"><span data-gak-i18n="padding">پدینگ ترافیک</span><button class="switch" role="switch" aria-checked="false" data-toggle="padding" onclick="flip(this)"></button></div>
-   <div class="row"><span data-gak-i18n="sniRotation">چرخش SNI</span><button class="switch" role="switch" aria-checked="false" data-toggle="sni_rotation" onclick="flip(this)"></button></div>
-   <div class="row"><span data-gak-i18n="leakTest">تست نشت</span><button class="switch" role="switch" aria-checked="true" data-toggle="leak_test" onclick="flip(this)"></button></div>
-   <div class="row"><span data-gak-i18n="killSwitch">قطع اضطراری</span><button class="switch" role="switch" aria-checked="true" data-toggle="kill_switch" onclick="flip(this)"></button></div>
-   <div class="row"><span data-gak-i18n="perUserCap">سقف حجم کاربر</span><button class="switch" role="switch" aria-checked="true" data-toggle="per_user_cap" onclick="flip(this)"></button></div>
-   <div class="row"><span data-gak-i18n="rateLimit">محدودیت نرخ</span><button class="switch" role="switch" aria-checked="true" data-toggle="rate_limit" onclick="flip(this)"></button></div>
-   <label class="muted" data-gak-i18n="language">زبان</label>
-   <select onchange="GakI18n.set(this.value)"><option value="fa">فارسی</option><option value="en">English</option><option value="ru">Русский</option><option value="ar">العربية</option><option value="tr">Türkçe</option><option value="zh">中文</option></select>
-   <p style="display:flex;gap:9px;flex-wrap:wrap"><button class="btn primary" data-gak-i18n="save">ذخیره</button>
-   <button class="btn" data-gak-i18n="cancel">لغو</button><button class="btn danger" data-gak-i18n="delete">حذف</button></p>
-  </div>
-  <div class="alert warn"><span class="material-symbols-rounded " aria-hidden="true">warning</span><span>NAT / no-UDP: Hysteria2 + WireGuard <span data-gak-i18n="disabled">غیرفعال</span></span></div>
- </section>
-
- <section class="section" id="sec-logs"><div class="card gak-glass"><pre>[OK] x-ui active · xray core running
-[OK] tor bootstrap 100% · exit US
-[OK] mtg (MTProto FakeTLS) listening
-[OK] subscription HTTP 200</pre></div></section>
-
- <section class="section" id="sec-login"><div class="login gak-glass">
-  <div class="logo" style="margin:0 auto 14px"><span class="material-symbols-rounded " aria-hidden="true">shield</span></div>
-  <div class="brand" style="font-size:27px;margin-bottom:16px">Grandgetta</div>
-  <input data-gak-i18n-ph="username" placeholder="نام کاربری" autocomplete="username">
-  <input type="password" data-gak-i18n-ph="password" placeholder="رمز عبور" autocomplete="current-password">
-  <button class="btn primary" style="width:100%;justify-content:center;margin-top:10px" data-gak-i18n="login">ورود</button>
- </div></section>
- <p class="muted" style="text-align:center;margin-top:28px">Grandgetta v1 · Material Symbols · Vazirmatn · fa/en/ru/ar/tr/zh</p>
-</div>
-
-<nav class="gak-dock" aria-label="Dock"><span class="gak-dock-pill" id="dockPill"></span>
- <button class="active" data-sec="dash" onclick="show('dash',this)"><span class="material-symbols-rounded " aria-hidden="true">home</span><span data-gak-i18n="dashboard">داشبورد</span></button>
- <button data-sec="inb" onclick="show('inb',this)"><span class="material-symbols-rounded " aria-hidden="true">vpn_key</span><span data-gak-i18n="inbounds">کانفیگ‌ها</span></button>
- <button data-sec="clients" onclick="show('clients',this)"><span class="material-symbols-rounded " aria-hidden="true">group</span><span data-gak-i18n="clients">کاربرها</span></button>
- <button data-sec="settings" onclick="show('settings',this)"><span class="material-symbols-rounded " aria-hidden="true">settings</span><span data-gak-i18n="settings">تنظیمات</span></button>
-</nav>
-<script src="gak-i18n.js"></script><script>
-function movePill(){var a=document.querySelector('.gak-dock button.active'),p=document.getElementById('dockPill');
- if(a&&p){p.style.left=a.offsetLeft+'px';p.style.width=a.offsetWidth+'px'}}
-function show(id,btn){document.querySelectorAll('.section').forEach(s=>s.classList.remove('show'));
- document.getElementById('sec-'+id).classList.add('show');
- document.querySelectorAll('#tabs button,.gak-dock button').forEach(b=>b.classList.toggle('active',b.dataset.sec===id));
- movePill();window.scrollTo({top:0,behavior:'smooth'})}
-document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>show(b.dataset.sec,b));
-function flip(el){var on=el.getAttribute('aria-checked')!=='true';el.setAttribute('aria-checked',on);
- if(el.dataset.toggle){try{localStorage.setItem('gak-toggle-'+el.dataset.toggle,on?'1':'0')}catch(e){}}}
-document.querySelectorAll('[data-toggle]').forEach(el=>{try{var v=localStorage.getItem('gak-toggle-'+el.dataset.toggle);
- if(v!==null)el.setAttribute('aria-checked',v==='1')}catch(e){}});
-function toggleTheme(){var h=document.documentElement;h.dataset.theme=h.dataset.theme==='light'?'dark':'light';
- try{localStorage.setItem('gak-theme',h.dataset.theme)}catch(e){}}
-try{if(localStorage.getItem('gak-theme')==='light')document.documentElement.dataset.theme='light'}catch(e){}
-addEventListener('resize',movePill);requestAnimationFrame(movePill);
-</script><img src="../assets/grandgetta.webp" alt="Grandgetta" style="width:120px;border-radius:24px;display:block;margin:18px auto"></body></html>
+<title>Grandgetta v1.0.1 — Panel</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800;900&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..700,0..1,-50..200&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="gak-theme.css">
+<style>
+:root{--bg:#eef2ea;--card:#fff;--ink:#17231a;--mut:#68766b;--line:#e2e8de;--grn:#4c9a2a;--grn2:#2f6b1a;--deep:#12241a;--deep2:#1a3324;--amb:#e8a13a;--red:#d64541;--blu:#2b7cd3;--r:16px;--sh:0 1px 2px rgba(20,40,25,.05),0 8px 24px -12px rgba(20,40,25,.14)}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;font-family:"Vazirmatn",Tahoma,system-ui,sans-serif;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.65}
+a{color:var(--grn2);text-decoration:none}button{font:inherit;cursor:pointer}
+.ms{font-family:"Material Symbols Rounded";font-weight:normal;font-style:normal;font-size:20px;line-height:1;display:inline-block;vertical-align:-4px}
+.layout{display:flex;min-height:100vh}
+/* sidebar */
+.side{width:232px;flex:none;background:linear-gradient(180deg,var(--deep),var(--deep2));color:#cfe0d2;display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+.brand{display:flex;align-items:center;gap:11px;padding:18px 18px 14px}
+.brand img{width:44px;height:44px;border-radius:12px;object-fit:cover;border:2px solid rgba(255,255,255,.25)}
+.brand b{color:#fff;font-size:17px;display:block;line-height:1.2}.brand small{color:#9db8a4;font-size:11px}
+.side nav{padding:6px 10px;overflow:auto}
+.side nav button{display:flex;align-items:center;gap:11px;width:100%;padding:10px 12px;margin:2px 0;background:none;border:0;border-radius:10px;color:inherit;text-align:start;transition:.15s}
+.side nav button:hover{background:rgba(255,255,255,.07);color:#fff}
+.side nav button.active{background:var(--grn);color:#fff;font-weight:700;box-shadow:0 6px 16px -6px rgba(76,154,42,.8)}
+.side .foot{margin-top:auto;padding:14px 18px;font-size:12px;color:#9db8a4;border-top:1px solid rgba(255,255,255,.1)}
+/* main */
+.main{flex:1;min-width:0}
+.topbar{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.88);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px;padding:10px 22px;flex-wrap:wrap}
+.topbar h1{font-size:18px;margin:0;font-weight:800}.sp{flex:1}
+.pill{display:inline-flex;align-items:center;gap:7px;background:#eaf5e2;color:var(--grn2);border:1px solid #cfe6bd;padding:4px 12px;border-radius:999px;font-size:12.5px;font-weight:600}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--grn);box-shadow:0 0 0 3px rgba(76,154,42,.2)}
+.seg{display:inline-flex;background:#e7ede2;border-radius:999px;padding:3px}
+.seg button{border:0;background:none;padding:5px 14px;border-radius:999px;color:var(--mut);font-weight:600}
+.seg button.active{background:#fff;color:var(--ink);box-shadow:0 1px 4px rgba(0,0,0,.12)}
+.lang button{border:1px solid var(--line);background:#fff;padding:5px 11px}
+.lang button:first-child{border-radius:9px 0 0 9px}.lang button:last-child{border-radius:0 9px 9px 0}
+.lang button.active{background:var(--deep);color:#fff}
+.content{padding:22px;max-width:1180px;margin:0 auto}
+.section{display:none;animation:fade .25s}.section.show{display:block}
+@keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1}}
+body[data-mode="simple"] .pro{display:none!important}
+body[data-mode="simple"] .side nav button.pro{display:none!important}
+/* cards */
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px;margin-bottom:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:18px;box-shadow:var(--sh)}
+.card h3{margin:0 0 4px;font-size:13px;color:var(--mut);font-weight:600;display:flex;gap:7px;align-items:center}
+.card h3 .ms{font-size:18px;color:var(--grn)}
+.num{font-size:30px;font-weight:900;line-height:1.25}.num small{font-size:14px;color:var(--mut);font-weight:600}
+.sub{color:var(--mut);font-size:12.5px}.up{color:var(--grn2);font-weight:700}.down{color:var(--red);font-weight:700}
+.bar{height:8px;background:#edf1ea;border-radius:99px;margin-top:12px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--grn),#7cc24f)}
+.bar i.amb{background:linear-gradient(90deg,var(--amb),#f2c063)}.bar i.red{background:var(--red)}
+.grid2{display:grid;grid-template-columns:1.6fr 1fr;gap:16px;margin-bottom:16px}
+@media(max-width:900px){.grid2{grid-template-columns:1fr}}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--sh);margin-bottom:16px;overflow:hidden}
+.panel>h2{font-size:15.5px;margin:0;padding:15px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:9px}
+.panel>h2 .ms{color:var(--grn)}.panel .body{padding:16px 18px}
+table{width:100%;border-collapse:collapse}th,td{padding:11px 16px;text-align:start;border-bottom:1px solid #f0f3ec;vertical-align:middle}
+th{color:var(--mut);font-weight:600;font-size:12.5px;background:#f8faf6}tr:last-child td{border-bottom:0}
+tbody tr:hover{background:#f8fbf5}td small{display:block;color:var(--mut)}
+.tag{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid}
+.tag.g{color:var(--grn2);border-color:#c4e3ae;background:#f0f8e8}.tag.b{color:#1c5fa8;border-color:#bcd9f5;background:#eef6fd}
+.tag.o{color:#9a5b08;border-color:#f3d9ab;background:#fdf6e9}.tag.r{color:#b3261e;border-color:#f3c1bd;background:#fdf0ef}
+.tag.n{color:var(--mut);border-color:var(--line);background:#f6f8f4}
+.btn{display:inline-flex;align-items:center;gap:7px;padding:8px 16px;border:1px solid var(--line);border-radius:11px;background:#fff;color:var(--ink);font-weight:600;transition:.15s}
+.btn:hover{border-color:#c9d6c2;transform:translateY(-1px)}
+.btn.primary{background:var(--grn);border-color:var(--grn);color:#fff;box-shadow:0 8px 18px -8px rgba(76,154,42,.9)}
+.btn.danger{color:var(--red);border-color:#f0c4c1}.btn.sm{padding:5px 11px;font-size:13px;border-radius:9px}
+.btn .ms{font-size:17px}.actions{display:flex;gap:8px;flex-wrap:wrap}
+.row{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:13px 18px;border-bottom:1px solid #f0f3ec}
+.row:last-child{border-bottom:0}.row small{display:block;color:var(--mut);font-size:12.5px}
+.row .env{direction:ltr;font-family:ui-monospace,Consolas,monospace;font-size:11px;color:#9aa79c}
+.switch{position:relative;width:46px;height:26px;border-radius:99px;background:#ccd6c8;border:0;flex:none;transition:.18s}
+.switch::after{content:"";position:absolute;top:3px;inset-inline-start:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:.18s}
+.switch[aria-checked="true"]{background:var(--grn)}.switch[aria-checked="true"]::after{inset-inline-start:23px}
+input,select{padding:9px 13px;border:1px solid var(--line);border-radius:11px;font:inherit;background:#fff;color:var(--ink)}
+input:focus,select:focus{outline:2px solid rgba(76,154,42,.35);border-color:var(--grn)}
+.search{margin:14px 18px 6px;width:300px;max-width:calc(100% - 36px)}
+.alert{padding:13px 16px;border-radius:13px;margin-bottom:16px;border:1px solid;display:flex;gap:10px;align-items:flex-start}
+.alert.ok{background:#f0f8e8;border-color:#c4e3ae}.alert.warn{background:#fdf6e9;border-color:#f3d9ab}
+.alert .ms{margin-top:2px}
+pre{direction:ltr;text-align:left;margin:0;padding:16px 18px;font-size:12.5px;line-height:1.9;overflow:auto;background:#101c13;color:#cfe6c8;font-family:ui-monospace,Consolas,monospace}
+pre .w{color:#f2c063}pre .e{color:#ff9d97}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px;color:var(--mut);margin-top:10px}
+.legend i{width:10px;height:10px;border-radius:3px;display:inline-block;margin-inline-end:6px}
+.donutwrap{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0}
+.kv .row{border-bottom:1px solid #f0f3ec}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
+.step{background:#f8fbf5;border:1px solid var(--line);border-radius:14px;padding:16px}
+.step b.n{display:inline-flex;width:28px;height:28px;border-radius:50%;background:var(--grn);color:#fff;align-items:center;justify-content:center;margin-bottom:8px}
+.toast{position:fixed;bottom:96px;inset-inline-start:50%;transform:translateX(50%) translateY(20px);background:var(--deep);color:#fff;padding:11px 20px;border-radius:999px;opacity:0;pointer-events:none;transition:.25s;z-index:60;box-shadow:0 12px 30px -10px rgba(0,0,0,.4);font-weight:600}
+[dir="ltr"] .toast{transform:translateX(-50%) translateY(20px)}
+.toast.show{opacity:1;transform:translateX(50%)}
+[dir="ltr"] .toast.show{transform:translateX(-50%)}
+.dock{display:none}
+@media(max-width:820px){
+ .side{display:none}.content{padding:14px 14px 96px}.topbar{padding:10px 14px}
+ .dock{display:flex;position:fixed;bottom:calc(10px + env(safe-area-inset-bottom));inset-inline:12px;z-index:50;background:rgba(18,36,26,.94);backdrop-filter:blur(12px);border-radius:20px;padding:7px;box-shadow:0 16px 36px -12px rgba(0,0,0,.45)}
+ .dock button{flex:1;background:none;border:0;color:#b9cfbc;border-radius:14px;padding:7px 2px;font-size:10.5px;display:flex;flex-direction:column;align-items:center;gap:2px}
+ .dock button.active{background:var(--grn);color:#fff;font-weight:700}
+ table{display:block;overflow-x:auto;white-space:nowrap}
+}
+</style></head><body data-mode="simple">
+<div class="layout">
+<aside class="side">
+ <div class="brand"><img src="../assets/grandgetta.webp" alt="Grandgetta">
+  <div><b>Grandgetta</b><small>v1.0.1 · by Gak</small></div></div>
+ <nav id="nav"></nav>
+ <div class="foot" data-t="free"></div>
+</aside>
+<div class="main">
+ <header class="topbar"><h1 id="pageTitle"></h1>
+  <span class="pill"><span class="dot"></span><span data-t="online"></span></span><span class="sp"></span>
+  <span class="seg" id="modeSeg"><button data-mode="simple" class="active"></button><button data-mode="pro"></button></span>
+  <span class="lang gak-lang-switch"><button data-lang="fa">فارسی</button><button data-lang="en">English</button><button data-lang="ru">Русский</button></span>
+ </header>
+ <div class="content" id="content"></div>
+</div></div>
+<nav class="dock" id="dock"></nav>
+<div class="toast" id="toast"></div>
+<script src="gak-i18n.js"></script>
+<script>
+"use strict";
+var L={
+fa:{dir:"rtl",free:"کاملاً رایگان برای همه",online:"آنلاین",simple:"ساده",pro:"حرفه‌ای",
+dash:"داشبورد",inb:"کانفیگ‌ها",clients:"کاربرها",privacy:"حریم خصوصی",ultra:"فوق‌امن چندلایه",ip:"سپر IP",settings:"تنظیمات",logs:"لاگ‌ها",system:"سیستم",
+usersOnline:"کاربر آنلاین",today:"مصرف امروز",ping:"پینگ Reality",exit:"خروجی آمریکا (Tor)",active:"فعال",of:"از",users:"کاربر",
+traffic:"ترافیک ۷ روز گذشته",protoShare:"سهم پروتکل‌ها",download:"دانلود",upload:"آپلود",
+health:"وضعیت سرویس‌ها",running:"در حال اجرا",addUser:"ساخت کاربر",copySub:"کپی لینک اشتراک",newIp:"IP جدید Tor",copied:"کپی شد",done:"انجام شد",
+startTitle:"شروع سریع",s1:"لینک اشتراک را کپی کن",s1d:"یک لینک برای همه کانفیگ‌ها.",s2:"در برنامه وارد کن",s2d:"v2rayNG، Streisand یا Hiddify.",s3:"وصل شو",s3d:"سریع‌ترین کانفیگ خودکار انتخاب می‌شود.",
+name:"نام",status:"وضعیت",port:"پورت",actions:"عملیات",copy:"کپی",edit:"ویرایش",del:"حذف",qr:"QR",fastest:"سریع‌ترین",backup:"پشتیبان",
+used:"مصرف‌شده",remain:"باقی‌مانده",expires:"انقضا",days:"روز",unlimited:"نامحدود",search:"جستجو…",low:"کم‌حجم",
+privDesc:"فقط ورودی رمزنگاری‌شده، HTTP و DNS ساده بلاک، بدون لاگ. صاحب سرور محتوای HTTPS را نمی‌بیند.",
+ultraDesc:"لایه دوم از Tor یا سرور دیگر. صاحب سرور فقط IP ورودی و داده رمزنگاری‌شده را می‌بیند. اگر لایه دوم قطع شود، اتصال قطع می‌شود (fail-closed).",
+ipDesc:"IP اصلی پشت CDN کلادفلر مخفی می‌شود تا بلاک نشود. کانفیگ‌های CDN اول اشتراک می‌آیند.",
+allToggles:"همه سوییچ‌ها",save:"ذخیره تنظیمات",reset:"بازنشانی",natWarn:"روی NAT بدون UDP، پروتکل‌های Hysteria2 و WireGuard کار نمی‌کنند.",
+sysInfo:"مشخصات سیستم",core:"هسته",ram:"رم مصرفی پنل",uptime:"آپتایم",version:"نسخه",restart:"راه‌اندازی مجدد هسته",backupBtn:"بکاپ رمزنگاری‌شده",
+g_privacy:"حریم خصوصی",g_ultra:"فوق‌امن",g_core:"هسته و هوشمند",g_guard:"محافظ‌ها",g_ip:"سپر IP",g_proto:"پروتکل‌ها",
+simpleHint:"حالت ساده: فقط چیزهای لازم. برای کنترل کامل، حالت حرفه‌ای را بزن.",
+proHint:"حالت حرفه‌ای: همه ۳۸ سوییچ و بخش‌های پیشرفته فعال‌اند.",countries:"خروجی‌ها",latency:"تأخیر"},
+en:{dir:"ltr",free:"Fully free for everyone",online:"Online",simple:"Simple",pro:"Pro",
+dash:"Dashboard",inb:"Configs",clients:"Clients",privacy:"Privacy",ultra:"Ultra multilayer",ip:"IP shield",settings:"Settings",logs:"Logs",system:"System",
+usersOnline:"Users online",today:"Usage today",ping:"Reality ping",exit:"US exit (Tor)",active:"Active",of:"of",users:"users",
+traffic:"Traffic, last 7 days",protoShare:"Protocol share",download:"Download",upload:"Upload",
+health:"Service status",running:"running",addUser:"Add user",copySub:"Copy subscription link",newIp:"New Tor IP",copied:"Copied",done:"Done",
+startTitle:"Quick start",s1:"Copy the subscription link",s1d:"One link for every config.",s2:"Import it in your app",s2d:"v2rayNG, Streisand or Hiddify.",s3:"Connect",s3d:"The fastest config is picked automatically.",
+name:"Name",status:"Status",port:"Port",actions:"Actions",copy:"Copy",edit:"Edit",del:"Delete",qr:"QR",fastest:"Fastest",backup:"Backup",
+used:"Used",remain:"Remaining",expires:"Expires",days:"days",unlimited:"Unlimited",search:"Search…",low:"Low data",
+privDesc:"Encrypted inbounds only, plain HTTP and plain DNS blocked, no-log. The server owner cannot read HTTPS content.",
+ultraDesc:"Second layer over Tor or another server. The owner sees only the incoming IP and encrypted data. If layer 2 drops, the connection drops (fail-closed).",
+ipDesc:"The origin IP hides behind Cloudflare CDN so it does not get blocked. CDN configs come first in the subscription.",
+allToggles:"All toggles",save:"Save settings",reset:"Reset",natWarn:"On NAT without UDP, Hysteria2 and WireGuard cannot work.",
+sysInfo:"System info",core:"Core",ram:"Panel RAM",uptime:"Uptime",version:"Version",restart:"Restart core",backupBtn:"Encrypted backup",
+g_privacy:"Privacy",g_ultra:"Ultra",g_core:"Core & smart",g_guard:"Guards",g_ip:"IP shield",g_proto:"Protocols",
+simpleHint:"Simple mode: only what you need. Switch to Pro for full control.",
+proHint:"Pro mode: all 38 toggles and advanced sections are available.",countries:"Exits",latency:"Latency"},
+ru:{dir:"ltr",free:"Полностью бесплатно для всех",online:"Онлайн",simple:"Простой",pro:"Про",
+dash:"Обзор",inb:"Конфиги",clients:"Клиенты",privacy:"Приватность",ultra:"Сверхбезопасно",ip:"Защита IP",settings:"Настройки",logs:"Журналы",system:"Система",
+usersOnline:"Пользователей онлайн",today:"Трафик сегодня",ping:"Пинг Reality",exit:"Выход США (Tor)",active:"Активно",of:"из",users:"пользователей",
+traffic:"Трафик за 7 дней",protoShare:"Доля протоколов",download:"Загрузка",upload:"Отдача",
+health:"Состояние служб",running:"работает",addUser:"Добавить пользователя",copySub:"Копировать подписку",newIp:"Новый IP Tor",copied:"Скопировано",done:"Готово",
+startTitle:"Быстрый старт",s1:"Скопируйте ссылку подписки",s1d:"Одна ссылка для всех конфигов.",s2:"Импортируйте в приложение",s2d:"v2rayNG, Streisand или Hiddify.",s3:"Подключитесь",s3d:"Самый быстрый конфиг выберется сам.",
+name:"Имя",status:"Статус",port:"Порт",actions:"Действия",copy:"Копировать",edit:"Изменить",del:"Удалить",qr:"QR",fastest:"Самый быстрый",backup:"Резервный",
+used:"Использовано",remain:"Осталось",expires:"Истекает",days:"дней",unlimited:"Безлимит",search:"Поиск…",low:"Мало трафика",
+privDesc:"Только шифрованные входы, обычный HTTP и DNS заблокированы, без логов.",
+ultraDesc:"Второй слой через Tor или другой сервер. Владелец видит только входящий IP и шифрованные данные.",
+ipDesc:"IP скрыт за CDN Cloudflare, чтобы его не заблокировали.",
+allToggles:"Все переключатели",save:"Сохранить",reset:"Сбросить",natWarn:"На NAT без UDP Hysteria2 и WireGuard не работают.",
+sysInfo:"Система",core:"Ядро",ram:"RAM панели",uptime:"Аптайм",version:"Версия",restart:"Перезапуск ядра",backupBtn:"Шифрованный бэкап",
+g_privacy:"Приватность",g_ultra:"Сверхбезопасно",g_core:"Ядро",g_guard:"Защита",g_ip:"Защита IP",g_proto:"Протоколы",
+simpleHint:"Простой режим: только нужное. Включите Про для полного контроля.",
+proHint:"Режим Про: все 38 переключателей доступны.",countries:"Выходы",latency:"Задержка"}};
+var lang="fa", mode="simple", sec="dash";
+try{lang=localStorage.getItem("gak-lang")||"fa";mode=localStorage.getItem("gak-mode")||"simple";}catch(e){}
+if(!L[lang])lang="fa";
+function t(k){return L[lang][k]||L.en[k]||k}
+var NAV=[["dash","dashboard",0],["inb","key",0],["clients","group",0],["privacy","shield",1],["ultra","lock",1],["ip","cloud",1],["settings","tune",0],["logs","terminal",1],["system","monitor_heart",1]];
+var TOGGLES=[["privacy", "پروفایل حریم خصوصی", "Privacy profile", 0, "privacy"], ["block_http", "بلاک HTTP ساده", "Block plain HTTP", 1, "privacy"], ["dns_encrypted_only", "DNS فقط رمزنگاری‌شده", "Encrypted DNS only", 1, "privacy"], ["no_log", "بدون لاگ", "No-log", 1, "privacy"], ["ultra", "فوق‌امن چندلایه", "Ultra multi-layer", "off", "ultra"], ["ultra_fail_closed", "قطع امن هنگام خرابی", "Fail-closed", 1, "ultra"], ["ultra_healthcheck", "چک سلامت و جابه‌جایی خودکار", "Health check + failover", 1, "ultra"], ["core", "هسته", "Core", "auto", "core"], ["smart", "حالت هوشمند", "Smart mode", 1, "core"], ["padding", "پدینگ ترافیک", "Traffic padding", 0, "guard"], ["sni_rotation", "چرخش SNI", "SNI rotation", 0, "guard"], ["fingerprint_random", "اثر انگشت تصادفی", "Random fingerprint", 0, "guard"], ["leak_test", "تست نشت", "Leak self-test", 1, "guard"], ["integrity_hash", "هش سلامت کانفیگ", "Config integrity hash", 1, "guard"], ["kill_switch", "کلید قطع اضطراری", "Panic kill-switch", 1, "guard"], ["per_user_cap", "سقف حجم هر کاربر", "Per-user cap", 1, "guard"], ["rate_limit", "محدودیت نرخ", "Rate limit", 1, "guard"], ["encrypted_backup", "بکاپ رمزنگاری‌شده", "Encrypted backup", 1, "guard"], ["update_rollback", "بازگشت خودکار آپدیت", "Update auto-rollback", 1, "guard"], ["cdn_fronting", "مخفی‌کردن IP پشت CDN", "Hide IP behind CDN", 1, "ip"], ["clean_ip_scan", "اسکن IP تمیز", "Clean-IP scan", 1, "ip"], ["fragment", "فرگمنت ضدفیلتر", "Anti-filter fragment", 0, "ip"], ["backup_failover", "جابه‌جایی به پشتیبان", "Backup failover", 1, "ip"], ["ip_rotation", "چرخش IP و دامنه", "IP/domain rotation", 0, "ip"], ["proto_reality", "Reality", "Reality", 1, "proto"], ["proto_xhttp", "XHTTP", "XHTTP", 1, "proto"], ["proto_grpc", "gRPC", "gRPC", 1, "proto"], ["proto_trojan", "Trojan", "Trojan", 1, "proto"], ["proto_ss2022", "Shadowsocks 2022", "Shadowsocks 2022", 1, "proto"], ["proto_hysteria2", "Hysteria2", "Hysteria2", 1, "proto"], ["proto_wireguard", "WireGuard", "WireGuard", 1, "proto"], ["proto_tuic", "TUIC", "TUIC", 1, "proto"], ["proto_mtproto", "MTProto", "MTProto", 1, "proto"], ["proto_socks", "SOCKS5", "SOCKS5", 1, "proto"], ["proto_http_proxy", "HTTP proxy", "HTTP proxy", 1, "proto"], ["proto_cdn", "CDN", "CDN", 1, "proto"], ["proto_warp", "WARP", "WARP", 1, "proto"], ["proto_tor_exit", "Tor exit", "Tor exit", 1, "proto"]];
+var INB=[["Gak-CDN-443","VLESS + WS + TLS · Cloudflare","443","cdn"],["Gak-Reality","VLESS + Reality","443","fast"],["Gak-XHTTP","VLESS + XHTTP + Reality","8443","bak"],["Gak-gRPC","VLESS + gRPC + Reality","2053","bak"],["Gak-Trojan","Trojan + TLS","2083","bak"],["Gak-SS2022","Shadowsocks 2022","8388","bak"],["Gak-WireGuard","WireGuard · UDP","51820","bak"],["Gak-TUIC","TUIC · UDP","8443","bak"],["Gak-Tor-US","VLESS + Reality · Tor exit US","443","tor"],["Gak-MTProto","Telegram MTProto proxy","8446","tg"]];
+var USERS=[["ali",3.2,15,24,"g"],["sara",14.9,15,2,"o"],["reza",0,0,0,"g"],["mina",7.4,15,18,"g"],["omid",11.1,15,9,"g"]];
+function icon(n){return '<span class="ms">'+n+'</span>'}
+function toast(m){var e=document.getElementById("toast");e.textContent=m;e.classList.add("show");setTimeout(function(){e.classList.remove("show")},2200)}
+function copyTxt(s){if(navigator.clipboard)navigator.clipboard.writeText(s);toast(t("copied"))}
+function chart(){var d=[42,58,51,73,66,89,84],u=[12,18,15,22,19,27,24],W=560,H=170,mx=100;
+ function pts(a){return a.map(function(v,i){return (i*(W/6)).toFixed(0)+","+(H-v/mx*H).toFixed(0)}).join(" ")}
+ return '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto" dir="ltr">'
+ +[0,1,2,3].map(function(i){var y=H/3*i;return '<line x1="0" y1="'+y+'" x2="'+W+'" y2="'+y+'" stroke="#edf1ea"/>'}).join("")
+ +'<polygon points="0,'+H+' '+pts(d)+' '+W+','+H+'" fill="rgba(76,154,42,.13)"/>'
+ +'<polyline points="'+pts(d)+'" fill="none" stroke="#4c9a2a" stroke-width="3" stroke-linecap="round"/>'
+ +'<polyline points="'+pts(u)+'" fill="none" stroke="#e8a13a" stroke-width="3" stroke-linecap="round"/></svg>'
+ +'<div class="legend"><span><i style="background:#4c9a2a"></i>'+t("download")+'</span><span><i style="background:#e8a13a"></i>'+t("upload")+'</span></div>'}
+function donut(){var seg=[[46,"#4c9a2a","Reality"],[22,"#2b7cd3","CDN"],[14,"#e8a13a","Tor"],[18,"#c9d6c2","XHTTP/gRPC"]],a=-90,out="";
+ seg.forEach(function(s){var sw=s[0]/100*360,a1=a+sw,r=64,cx=80,cy=80;
+  function p(ang){return (cx+r*Math.cos(ang*Math.PI/180)).toFixed(1)+" "+(cy+r*Math.sin(ang*Math.PI/180)).toFixed(1)}
+  out+='<path d="M'+p(a)+' A'+r+' '+r+' 0 '+(sw>180?1:0)+' 1 '+p(a1)+'" fill="none" stroke="'+s[1]+'" stroke-width="22"/>';a=a1});
+ return '<div class="donutwrap"><svg viewBox="0 0 160 160" style="width:150px" dir="ltr">'+out
+ +'<text x="80" y="76" text-anchor="middle" font-size="22" font-weight="800" fill="#17231a">10</text>'
+ +'<text x="80" y="96" text-anchor="middle" font-size="11" fill="#68766b">configs</text></svg>'
+ +'<div class="legend" style="flex-direction:column;gap:8px">'+seg.map(function(s){return '<span><i style="background:'+s[1]+'"></i>'+s[2]+" · "+s[0]+"%</span>"}).join("")+"</div></div>"}
+function sw(name,on){return '<button class="switch" role="switch" aria-checked="'+!!on+'" data-toggle="'+name+'" onclick="flip(this)"></button>'}
+function flip(el){var on=el.getAttribute("aria-checked")!=="true";el.setAttribute("aria-checked",on);
+ try{localStorage.setItem("gak-toggle-"+el.dataset.toggle,on?"1":"0")}catch(e){}}
+function toggleRows(group){return TOGGLES.filter(function(x){return x[4]===group}).map(function(x){
+ var label=lang==="fa"?x[1]:x[2];
+ if(x[0]==="ultra")return '<div class="row"><span>'+label+'<small class="env">GAK_ULTRA</small></span><select data-toggle="ultra"><option>off</option><option>tor</option><option>two-server</option><option>auto</option></select></div>';
+ if(x[0]==="core")return '<div class="row"><span>'+label+'<small class="env">GAK_CORE</small></span><select data-toggle="core"><option>auto</option><option>sing-box</option><option>xray</option></select></div>';
+ return '<div class="row tg-row" data-label="'+label.toLowerCase()+' '+x[0]+'"><span>'+label+'<small class="env">'+x[0]+'</small></span>'+sw(x[0],x[3])+'</div>'}).join("")}
+function panel(title,ic,body,cls){return '<div class="panel '+(cls||"")+'"><h2>'+icon(ic)+title+'</h2>'+body+"</div>"}
+function render(){
+ document.documentElement.lang=lang;document.documentElement.dir=L[lang].dir;
+ document.body.dataset.mode=mode;
+ document.querySelectorAll("[data-t]").forEach(function(e){e.textContent=t(e.dataset.t)});
+ document.querySelectorAll("#modeSeg button").forEach(function(b){b.textContent=t(b.dataset.mode);b.classList.toggle("active",b.dataset.mode===mode)});
+ document.querySelectorAll(".gak-lang-switch button").forEach(function(b){b.classList.toggle("active",b.dataset.lang===lang)});
+ var nav=NAV.map(function(n){return '<button data-sec="'+n[0]+'" class="'+(n[2]?"pro ":"")+(sec===n[0]?"active":"")+'">'+icon(n[1])+"<span>"+t(n[0])+"</span></button>"}).join("");
+ document.getElementById("nav").innerHTML=nav;
+ document.getElementById("dock").innerHTML=NAV.slice(0,5).map(function(n){return '<button data-sec="'+n[0]+'" class="'+(sec===n[0]?"active":"")+'">'+icon(n[1])+"<span>"+t(n[0])+"</span></button>"}).join("");
+ document.querySelectorAll("#nav button,#dock button").forEach(function(b){b.onclick=function(){sec=b.dataset.sec;render();window.scrollTo(0,0)}});
+ document.getElementById("pageTitle").textContent=t(sec);
+ var c=document.getElementById("content"),h="";
+ if(sec==="dash"){
+  h+='<div class="alert '+(mode==="simple"?"ok":"warn")+'">'+icon(mode==="simple"?"eco":"tune")+"<span>"+t(mode==="simple"?"simpleHint":"proHint")+"</span></div>";
+  h+='<div class="cards">'
+   +'<div class="card"><h3>'+icon("group")+t("usersOnline")+'</h3><div class="num">12 <small>'+t("of")+' 48</small></div><div class="bar"><i style="width:25%"></i></div></div>'
+   +'<div class="card"><h3>'+icon("data_usage")+t("today")+'</h3><div class="num">8.4 <small>GB</small></div><div class="sub"><span class="up">+12%</span></div><div class="bar"><i style="width:42%"></i></div></div>'
+   +'<div class="card"><h3>'+icon("speed")+t("ping")+'</h3><div class="num">86 <small>ms</small></div><div class="sub">Los Angeles</div></div>'
+   +'<div class="card"><h3>'+icon("memory")+"RAM"+'</h3><div class="num" id="ramNum">—</div><div class="sub" id="ramSub">/api/system</div><div class="bar"><i id="ramBar" style="width:0%"></i></div></div>'
+   +'<div class="card"><h3>'+icon("public")+t("exit")+'</h3><div class="num" style="color:var(--grn2)">'+t("active")+'</div><div class="sub">Tor · US</div></div></div>';
+  h+='<div class="actions" style="margin-bottom:16px"><button class="btn primary" onclick="toast(t(\'done\'))">'+icon("person_add")+t("addUser")+'</button>'
+   +'<button class="btn" onclick="copyTxt(\'https://example.com/sub\')">'+icon("link")+t("copySub")+'</button>'
+   +'<button class="btn pro" onclick="toast(t(\'done\'))">'+icon("refresh")+t("newIp")+"</button></div>";
+  if(mode==="simple")h+=panel(t("startTitle"),"rocket_launch",'<div class="body"><div class="steps">'
+   +[["s1","s1d"],["s2","s2d"],["s3","s3d"]].map(function(s,i){return '<div class="step"><b class="n">'+(i+1)+"</b><div><b>"+t(s[0])+"</b></div><div class='sub'>"+t(s[1])+"</div></div>"}).join("")+"</div></div>");
+  h+='<div class="grid2">'+panel(t("traffic"),"show_chart",'<div class="body">'+chart()+"</div>")
+   +panel(t("protoShare"),"donut_large",'<div class="body">'+donut()+"</div>")+"</div>";
+  h+=panel(t("health"),"monitor_heart",'<div class="kv">'
+   +[["Xray core","86 ms"],["Tor","100%"],["MTProto","8446"],["CDN relay","200"],["DNS (DoH)","200"],["Panel (Rust)","2.4 MB"]].map(function(s){
+     return '<div class="row"><span><span class="dot"></span> '+s[0]+'</span><span class="tag g">'+t("running")+" · "+s[1]+"</span></div>"}).join("")+"</div>","pro");
+  h+=panel(t("countries"),"public",'<table><thead><tr><th>'+t("name")+"</th><th>"+t("latency")+"</th><th>"+t("status")+"</th></tr></thead><tbody>"
+   +[["United States",86],["Germany",142],["Netherlands",151],["Canada",118],["United Kingdom",160]].map(function(x){
+     return "<tr><td>"+x[0]+"</td><td>"+x[1]+" ms</td><td><span class='tag g'>"+t("active")+"</span></td></tr>"}).join("")+"</tbody></table>","pro");
+ }
+ if(sec==="inb"){
+  h+=panel(t("inb"),"key",'<input class="search" placeholder="'+t("search")+'" oninput="filterRows(this)">'
+   +'<table><thead><tr><th>'+t("name")+"</th><th>"+t("port")+"</th><th>"+t("status")+"</th><th>"+t("actions")+"</th></tr></thead><tbody>"
+   +INB.map(function(x){var tag=x[3]==="fast"?'<span class="tag g">'+t("fastest")+"</span>":x[3]==="cdn"?'<span class="tag b">CDN</span>':x[3]==="tor"?'<span class="tag o">Tor</span>':x[3]==="tg"?'<span class="tag g">'+t("active")+"</span>":'<span class="tag n">'+t("backup")+"</span>";
+     return '<tr class="f-row"><td><b>'+x[0]+"</b><small>"+x[1]+"</small></td><td>"+x[2]+"</td><td>"+tag+'</td><td><div class="actions">'
+     +'<button class="btn sm" onclick="copyTxt(\''+x[0]+'\')">'+icon("content_copy")+t("copy")+"</button>"
+     +'<button class="btn sm pro" onclick="toast(t(\'done\'))">'+icon("qr_code_2")+t("qr")+"</button>"
+     +'<button class="btn sm pro" onclick="toast(t(\'done\'))">'+icon("edit")+t("edit")+"</button>"
+     +'<button class="btn sm danger pro" onclick="toast(t(\'done\'))">'+icon("delete")+t("del")+"</button></div></td></tr>"}).join("")
+   +"</tbody></table>");
+ }
+ if(sec==="clients"){
+  h+='<div class="actions" style="margin-bottom:16px"><button class="btn primary" onclick="toast(t(\'done\'))">'+icon("person_add")+t("addUser")+"</button></div>";
+  h+=panel(t("clients"),"group",'<input class="search" placeholder="'+t("search")+'" oninput="filterRows(this)">'
+   +'<table><thead><tr><th>'+t("name")+"</th><th>"+t("used")+"</th><th>"+t("remain")+"</th><th>"+t("expires")+"</th><th>"+t("status")+"</th><th class='pro'>"+t("actions")+"</th></tr></thead><tbody>"
+   +USERS.map(function(u){var pct=u[2]?Math.round(u[1]/u[2]*100):0;
+     return '<tr class="f-row"><td><b>'+u[0]+"</b></td><td>"+u[1]+" GB<div class='bar' style='width:110px'><i class='"+(pct>85?"red":pct>60?"amb":"")+"' style='width:"+pct+"%'></i></div></td><td>"
+     +(u[2]?(u[2]-u[1]).toFixed(1)+" GB":t("unlimited"))+"</td><td>"+(u[3]?u[3]+" "+t("days"):"—")+"</td><td>"
+     +(u[4]==="o"?'<span class="tag o">'+t("low")+"</span>":'<span class="tag g">'+t("active")+"</span>")
+     +'</td><td class="pro"><div class="actions"><button class="btn sm" onclick="toast(t(\'done\'))">'+icon("edit")+t("edit")+'</button><button class="btn sm danger" onclick="toast(t(\'done\'))">'+icon("delete")+t("del")+"</button></div></td></tr>"}).join("")
+   +"</tbody></table>");
+ }
+ if(sec==="privacy")h+='<div class="alert ok">'+icon("shield")+"<span>"+t("privDesc")+"</span></div>"+panel(t("privacy"),"shield",toggleRows("privacy"));
+ if(sec==="ultra")h+='<div class="alert warn">'+icon("lock")+"<span>"+t("ultraDesc")+"</span></div>"+panel(t("ultra"),"lock",toggleRows("ultra"));
+ if(sec==="ip")h+='<div class="alert ok">'+icon("cloud")+"<span>"+t("ipDesc")+"</span></div>"+panel(t("ip"),"cloud",toggleRows("ip"));
+ if(sec==="settings"){
+  if(mode==="simple"){
+   h+=panel(t("settings"),"tune",toggleRows("privacy")+toggleRows("core"));
+  }else{
+   h+='<input class="search" style="margin:0 0 14px;background:#fff" placeholder="'+t("search")+'" oninput="filterRows(this)">';
+   ["privacy","ultra","core","guard","ip","proto"].forEach(function(g){h+=panel(t("g_"+g),"tune",toggleRows(g))});
+  }
+  h+='<div class="alert warn pro">'+icon("warning")+"<span>"+t("natWarn")+"</span></div>";
+  h+='<div class="actions"><button class="btn primary" onclick="toast(t(\'done\'))">'+icon("save")+t("save")+'</button><button class="btn" onclick="render()">'+icon("restart_alt")+t("reset")+"</button></div>";
+ }
+ if(sec==="logs")h+=panel(t("logs"),"terminal","<pre>[OK] xray core running · Reality 443\n[OK] tor bootstrap 100% · exit US\n[OK] mtproto listening · 8446\n[OK] cdn relay health 200\n<span class='w'>[WARN]</span> clean-IP scan: 3 IPs rotated\n[OK] subscription HTTP 200 · 10 configs\n[OK] leak self-test passed · DNS encrypted\n<span class='w'>[WARN]</span> user sara at 99% of cap</pre>");
+ if(sec==="system"){
+  h+=panel(t("sysInfo"),"monitor_heart",'<div class="kv">'
+   +[[t("version"),"1.0.1"],[t("core"),"Rust (Go optional)"],[t("ram"),"~2.4 MB"],[t("uptime"),"22 h"],[t("users"),"48"],["CPU","1 core"],["Disk","25 GB"],["OS","Ubuntu 24.04"]].map(function(x){
+     return '<div class="row"><span class="sub">'+x[0]+"</span><b>"+x[1]+"</b></div>"}).join("")+"</div>");
+  h+='<div class="actions"><button class="btn" onclick="toast(t(\'done\'))">'+icon("restart_alt")+t("restart")+'</button><button class="btn" onclick="toast(t(\'done\'))">'+icon("backup")+t("backupBtn")+"</button></div>";
+ }
+ c.innerHTML=h;
+ document.querySelectorAll("[data-toggle]").forEach(function(el){
+  try{var v=localStorage.getItem("gak-toggle-"+el.dataset.toggle);
+   if(v!==null&&el.classList.contains("switch"))el.setAttribute("aria-checked",v==="1")}catch(e){}});
+}
+function filterRows(inp){var q=inp.value.toLowerCase();
+ document.querySelectorAll(".f-row,.tg-row").forEach(function(r){r.style.display=r.textContent.toLowerCase().indexOf(q)>-1?"":"none"})}
+document.querySelectorAll("#modeSeg button").forEach(function(b){b.onclick=function(){mode=b.dataset.mode;
+ try{localStorage.setItem("gak-mode",mode)}catch(e){}
+ if(mode==="simple"&&["privacy","ultra","ip","logs","system"].indexOf(sec)>-1)sec="dash";render()}});
+document.querySelectorAll(".gak-lang-switch button").forEach(function(b){b.onclick=function(){lang=b.dataset.lang;
+ try{localStorage.setItem("gak-lang",lang)}catch(e){}
+ if(window.GakI18n)GakI18n.set(lang);render()}});
+render();
+function pollSystem(){fetch("/api/system").then(function(r){return r.json()}).then(function(d){
+ var n=document.getElementById("ramNum");if(!n)return;
+ n.innerHTML=d.rss_mb.toFixed(2)+' <small>MB</small>';
+ document.getElementById("ramSub").textContent=d.core+" · load "+d.load1+" · up "+d.uptime_s+"s";
+ document.getElementById("ramBar").style.width=Math.min(100,d.rss_kb/d.mem_total_kb*100*20)+"%";
+}).catch(function(){})}
+pollSystem();setInterval(pollSystem,3000);
+</script></body></html>

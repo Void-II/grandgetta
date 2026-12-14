@@ -2,7 +2,7 @@
 
 # Grandgetta
 
-<img src="assets/grandgetta.svg" alt="Grandgetta" width="220">
+<img src="assets/grandgetta.webp" alt="Grandgetta" width="220">
 
 **A smart, fully free, multilayer proxy/VPN panel — built by Gak**
 
@@ -31,7 +31,11 @@ Grandgetta is a smart, agent-friendly proxy/VPN panel built on the Sanaei 3x-ui 
 - **Protocols**: Reality, XHTTP, gRPC, Trojan, Shadowsocks 2022, Hysteria2, WireGuard, TUIC v5 (client export), MTProto, SOCKS5+HTTP proxy, encrypted DNS.
 - **Safe apply**: modular idempotent probe → plan → apply → verify → rollback, dry-run by default, snapshot before apply, auto-rollback on verify failure, irreversible steps need explicit confirmation, secrets never in plans/logs.
 - **Self-healing**: real checker + autoheal (DNS, SNI rotation, failover, load shedding), encrypted backup + one-command migration.
-- **Glass iPhone-style UI**: fa/en/ru/ar/tr/zh, RTL/LTR, dark/light.
+- **Plain admin panel (3x-ui style: sidebar, tables, SVG icons)**: fa/en/ru/ar/tr/zh, RTL/LTR, dark/light.
+
+## Documentation
+
+Categorized docs: [docs/README.md](docs/README.md) — install, panel, profiles, protocols, privacy, multilayer, IP shield, toggles, free servers, troubleshooting, agent guide.
 
 ## Install
 

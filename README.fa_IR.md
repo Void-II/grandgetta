@@ -2,7 +2,7 @@
 
 # Grandgetta
 
-<img src="assets/grandgetta.svg" alt="Grandgetta" width="220">
+<img src="assets/grandgetta.webp" alt="Grandgetta" width="220">
 
 **پنل هوشمند، کاملاً رایگان و چندلایهٔ پروکسی/VPN — ساختهٔ Gak**
 

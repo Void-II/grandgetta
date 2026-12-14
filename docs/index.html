@@ -1,77 +1,53 @@
 <!DOCTYPE html>
-<html lang="en" dir="ltr">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Grandgetta — smart, fully free proxy/VPN panel</title>
-<meta name="description" content="Grandgetta v1.0.1 — smart, fully free, multilayer proxy/VPN panel by Gak. Privacy, ultra multilayer, IP shield, glass iPhone-style UI, Rust core.">
+<html lang="en" dir="ltr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Grandgetta — free proxy/VPN panel</title>
+<meta name="description" content="Grandgetta v1.0.1 — fully free, multilayer proxy/VPN panel by Gak. Privacy, ultra multilayer, IP shield, Rust core.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800;900&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..700,0..1,-50..200&display=swap" rel="stylesheet"><style>.material-symbols-rounded{font-family:"Material Symbols Rounded";font-size:24px;line-height:1;display:inline-block;direction:ltr;vertical-align:middle;font-variation-settings:"FILL" 0,"wght" 500,"GRAD" 0,"opsz" 24}body{font-family:"Vazirmatn",system-ui,sans-serif}
-:root{--bg:#0b1020;--card:rgba(255,255,255,.08);--border:rgba(255,255,255,.18);--text:#f5f7ff;--muted:#b9c2e0;--accent:#ffd60a;--blue:#0a84ff}
-*{box-sizing:border-box}body{margin:0;font-family:"Vazirmatn",system-ui,Tahoma,sans-serif;background:radial-gradient(900px 600px at 80% -10%,#27407c,transparent),radial-gradient(800px 500px at 10% 110%,#4a2a6b,transparent),var(--bg);color:var(--text);min-height:100vh}
-.wrap{max-width:960px;margin:0 auto;padding:32px 18px 120px}
-.hero{text-align:center;padding:36px 18px;border-radius:28px;background:var(--card);border:1px solid var(--border);backdrop-filter:blur(26px) saturate(165%);-webkit-backdrop-filter:blur(26px) saturate(165%);box-shadow:0 24px 60px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.25)}
-.hero img{width:160px;height:160px;object-fit:cover;border-radius:36px;box-shadow:0 16px 40px rgba(0,0,0,.4)}
-h1{font-size:44px;margin:14px 0 6px}.sub{color:var(--muted);font-size:18px;line-height:1.9}
-.btn{display:inline-block;margin:8px 4px;padding:13px 24px;border-radius:999px;text-decoration:none;font-weight:700;transition:transform .15s}
-.btn:active{transform:scale(.96)}
-.star{background:var(--accent);color:#1a1a00}.gh{background:var(--blue);color:#fff}.ghost{background:var(--card);color:var(--text);border:1px solid var(--border)}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-top:18px}
-.card{padding:20px;border-radius:22px;background:var(--card);border:1px solid var(--border);backdrop-filter:blur(22px) saturate(160%);-webkit-backdrop-filter:blur(22px) saturate(160%)}
-.card h3{margin:0 0 8px}.card p{color:var(--muted);line-height:1.9;margin:0}
-code{direction:ltr;display:block;text-align:left;background:rgba(0,0,0,.35);padding:14px;border-radius:14px;overflow:auto;line-height:1.8}
-.dock{position:fixed;bottom:calc(14px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;gap:6px;padding:8px;border-radius:999px;background:rgba(20,26,48,.55);border:1px solid var(--border);backdrop-filter:blur(26px) saturate(170%);-webkit-backdrop-filter:blur(26px) saturate(170%);box-shadow:0 18px 44px rgba(0,0,0,.4)}
-.dock a{color:var(--text);text-decoration:none;padding:9px 16px;border-radius:999px;font-size:14px}
-.dock a:hover{background:rgba(255,255,255,.14)}
-footer{text-align:center;color:var(--muted);margin-top:26px;line-height:2}
-@media (prefers-reduced-motion:reduce){*{transition:none!important}}
-</style>
-</head>
-<body>
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700&display=swap" rel="stylesheet"><style>
+*{box-sizing:border-box}body{margin:0;font-family:"Vazirmatn",system-ui,sans-serif;background:#eef2ea;color:#17231a;font-size:15px;line-height:1.7}
+.top{border-bottom:1px solid #e3e6ea}.top .in{max-width:960px;margin:0 auto;padding:12px 20px;display:flex;align-items:center;gap:10px}
+.top img{width:34px;height:34px;border-radius:6px;object-fit:cover}.top b{font-size:17px}
+.top nav{margin-left:auto;display:flex;gap:18px}.top a{color:#1f2328;text-decoration:none}
+.wrap{max-width:960px;margin:0 auto;padding:40px 20px 64px}
+.hero{display:flex;gap:32px;align-items:center;flex-wrap:wrap}
+.hero img{width:180px;height:180px;object-fit:cover;border-radius:12px;border:1px solid #e3e6ea}
+h1{font-size:36px;margin:0 0 8px}.sub{color:#656d76;font-size:17px;margin:0 0 20px}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:8px 16px;border:1px solid #d9d9d9;border-radius:6px;text-decoration:none;color:#1f2328;margin-right:8px}
+.btn.primary{background:#4c9a2a;border-color:#4c9a2a;color:#fff}.btn svg{width:16px;height:16px}
+h2{font-size:22px;margin:44px 0 12px;padding-bottom:8px;border-bottom:1px solid #e3e6ea}
+table{width:100%;border-collapse:collapse}th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #f0f0f0;vertical-align:top}
+th{background:#fafafa;color:#656d76;font-weight:500}
+code{display:block;background:#f6f8fa;border:1px solid #e3e6ea;border-radius:6px;padding:14px 16px;font-size:13px;line-height:1.9;overflow:auto;white-space:pre}
+footer{color:#656d76;border-top:1px solid #e3e6ea;padding-top:16px;margin-top:48px;font-size:13px}
+</style></head><body>
+<header class="top"><div class="in"><img src="../assets/grandgetta.webp" alt="Grandgetta" onerror="this.onerror=null;this.src='https://github.com/tastk90.png'"><b>Grandgetta</b>
+<nav><a href="https://github.com/tastk90/grandgetta">GitHub</a><a href="https://github.com/tastk90/grandgetta/blob/main/README.fa_IR.md">فارسی</a><a href="https://github.com/tastk90/grandgetta/blob/main/docs/AI-GUIDE.md">Agent guide</a></nav></div></header>
 <div class="wrap">
-<div style="text-align:center;margin-bottom:14px"><button class="btn ghost" id="langBtn" onclick="toggleLang()">Persian</button></div>
-<script>
-let fa=false;
-function toggleLang(){fa=!fa;document.documentElement.lang=fa?'fa':'en';document.documentElement.dir=fa?'rtl':'ltr';
-
-if(fa){location.href='https://github.com/tastk90/grandgetta/blob/main/README.fa_IR.md';}}
-</script>
-
-  <section class="hero">
-    <img src="../assets/grandgetta.webp" alt="Grandgetta" onerror="this.onerror=null;this.src='https://github.com/tastk90.png'">
-    <h1>Grandgetta</h1>
-    <p class="sub">A smart, <b>fully free</b>, multilayer proxy/VPN panel — built by Gak<br>Personal and commercial, no paid tier · version 1.0.1</p>
-    <a class="btn star" href="https://github.com/tastk90/grandgetta"><span class="material-symbols-rounded" aria-hidden="true">star</span> Star on GitHub</a>
-    <a class="btn gh" href="https://github.com/tastk90/grandgetta">View project</a>
-    <a class="btn ghost" href="https://github.com/tastk90/grandgetta/archive/refs/heads/main.zip"><span class="material-symbols-rounded" aria-hidden="true">download</span> Download ZIP</a>
-  </section>
-
-  <div class="grid">
-    <div class="card"><h3><span class="material-symbols-rounded" aria-hidden="true">psychology</span> Smart</h3><p>Automatic profile from budget, country, carrier and risk; auto core selection (sing-box or Xray), Rust core ~2.2 MB RAM.</p></div>
-    <div class="card"><h3><span class="material-symbols-rounded" aria-hidden="true">lock</span> Privacy</h3><p>Encrypted inbounds only, plain HTTP/DNS blocked, real no-log, signed config hash.</p></div>
-    <div class="card"><h3><span class="material-symbols-rounded" aria-hidden="true">shield</span> Ultra multilayer</h3><p>The server owner sees only your incoming IP and encrypted data; layer 2 is Tor or a second server, fail-closed.</p></div>
-    <div class="card"><h3><span class="material-symbols-rounded" aria-hidden="true">cloud</span> IP shield</h3><p>Hide the origin IP behind Cloudflare CDN with several clean IPs; rotate without reinstalling.</p></div>
-    <div class="card"><h3><span class="material-symbols-rounded" aria-hidden="true">tune</span> Everything has a switch</h3><p>38 separate switches for every feature and protocol, Reality to WireGuard and TUIC.</p></div>
-    <div class="card"><h3><span class="material-symbols-rounded" aria-hidden="true">smartphone</span> iPhone-style UI</h3><p>Glass UI with floating dock, light/dark, English/Persian/Russian, RTL support.</p></div>
-  </div>
-
-  <section class="card" style="margin-top:18px">
-    <h3>Quick install</h3>
-    <code>git clone https://github.com/tastk90/grandgetta.git<br>cd grandgetta<br>bash install.sh --dry-run<br>sudo bash install.sh</code>
-    <p>Exact step-by-step guide for simple language models and beginners:
-    <a href="https://github.com/tastk90/grandgetta/blob/main/docs/AI-GUIDE.md" style="color:var(--accent)">docs/AI-GUIDE.md</a></p>
-  </section>
-
-  <footer>
-    <span class="material-symbols-rounded" aria-hidden="true">star</span> If it helps you, do not forget the star <span class="material-symbols-rounded" aria-hidden="true">star</span><br>
-    Powered by Grandgetta · Gak · Fully free for everyone
-  </footer>
-</div>
-<nav class="dock">
-  <a href="https://github.com/tastk90/grandgetta"><span class="material-symbols-rounded" aria-hidden="true">star</span> Star</a>
-  <a href="https://github.com/tastk90/grandgetta/blob/main/docs/AI-GUIDE.md">Guide</a>
-  <a href="https://github.com/tastk90/grandgetta/blob/main/README.en.md">EN</a>
-  <a href="https://github.com/tastk90/grandgetta/blob/main/README.ru_RU.md">RU</a>
-</nav>
-</body>
-</html>
+ <section class="hero"><img src="../assets/grandgetta.webp" alt="Grandgetta" onerror="this.onerror=null;this.src='https://github.com/tastk90.png'">
+  <div><h1>Grandgetta</h1>
+  <p class="sub">A fully free, multilayer proxy/VPN panel by Gak.<br>Personal and commercial use, no paid tier. Version 1.0.1.</p>
+  <a class="btn primary" href="https://github.com/tastk90/grandgetta"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z"/></svg>Star on GitHub</a>
+  <a class="btn" href="https://github.com/tastk90/grandgetta/archive/refs/heads/main.zip">Download ZIP</a></div>
+ </section>
+ <h2>What it does</h2>
+ <table><tr><th>Area</th><th>Description</th></tr>
+ <tr><td>Smart setup</td><td>Answers about budget, country, carrier and risk pick a profile and core (sing-box or Xray) automatically.</td></tr>
+ <tr><td>Privacy</td><td>Encrypted inbounds only, plain HTTP and plain DNS blocked, no-log, signed config hash.</td></tr>
+ <tr><td>Ultra multilayer</td><td>Second layer over Tor or another server. The server owner sees only the incoming IP and encrypted data. Fail-closed.</td></tr>
+ <tr><td>IP shield</td><td>Cloudflare CDN fronting with several clean IPs, so the origin IP stays hidden.</td></tr>
+ <tr><td>Switches</td><td>38 separate switches, one per feature and protocol: Reality, XHTTP, Hysteria2, WireGuard, TUIC and more.</td></tr>
+ <tr><td>Panel</td><td>Plain admin panel in the style of 3x-ui: sidebar, tables, English / Persian / Russian.</td></tr>
+ <tr><td>Core</td><td>Rust core, about 2.4 MB RAM. Python fallback included.</td></tr></table>
+ <h2>Simple or Pro</h2><table><tr><th>Mode</th><th>For whom</th><th>Guide</th></tr><tr><td>Simple</td><td>Beginners: copy link, import, connect. Safe defaults.</td><td><a href="https://github.com/tastk90/grandgetta/blob/main/docs/en/simple.md">Simple guide</a></td></tr><tr><td>Pro</td><td>Professionals: all 38 toggles, privacy, ultra multilayer, IP shield, logs, system.</td><td><a href="https://github.com/tastk90/grandgetta/blob/main/docs/en/pro.md">Pro guide</a></td></tr></table><h2>Install</h2>
+ <code>git clone https://github.com/tastk90/grandgetta.git
+cd grandgetta
+bash install.sh --dry-run
+sudo bash install.sh</code>
+ <h2>Documentation</h2>
+ <table><tr><th>Topic</th><th>Link</th></tr>
+ <tr><td>Agent guide (exact steps)</td><td><a href="https://github.com/tastk90/grandgetta/blob/main/docs/AI-GUIDE.md">docs/AI-GUIDE.md</a></td></tr>
+ <tr><td>Full categorized docs</td><td><a href="https://github.com/tastk90/grandgetta/blob/main/docs/README.md">docs/README.md</a></td></tr>
+ <tr><td>Persian</td><td><a href="https://github.com/tastk90/grandgetta/blob/main/README.fa_IR.md">README.fa_IR.md</a></td></tr></table>
+ <footer>Grandgetta v1.0.1 · by Gak · fully free for everyone</footer>
+</div></body></html>
