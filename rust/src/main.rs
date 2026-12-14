@@ -408,7 +408,7 @@ fn main() {
         other => match helpers::run(other, &args) {
             Some(code) => code,
             None => {
-                println!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | intake | intake-full | smart | probe | privacy | multilayer | ip-shield | plan | cdn | check | checker | gen | bootstrap [--plan] | agent | apply | backup | guard cap|rate|padding|sni|fingerprint|kill-switch|leak | fingerprint | serve | version");
+                println!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | intake | intake-full | smart | probe | privacy | multilayer | ip-shield | plan | cdn | check | checker | gen | bootstrap [--plan] | agent | apply | backup | configs15 | guard cap|rate|padding|sni|fingerprint|kill-switch|leak | fingerprint | serve | version");
                 0
             }
         }

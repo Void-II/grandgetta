@@ -8,6 +8,7 @@ Categorized docs. English here, [Persian](../README.fa_IR.md) separate.
 | Panel | [en/panel.md](en/panel.md) |
 | Profiles | [en/profiles.md](en/profiles.md) |
 | Protocols | [en/protocols.md](en/protocols.md) |
+| Exact 15 Configs | [en/configs-15.md](en/configs-15.md) |
 | Privacy | [en/privacy.md](en/privacy.md) |
 | Multilayer (Ultra) | [en/multilayer.md](en/multilayer.md) |
 | IP Shield | [en/ip-shield.md](en/ip-shield.md) |

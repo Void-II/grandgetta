@@ -18,3 +18,5 @@
 | راهنمای ساده | [fa/simple.md](fa/simple.md) |
 | راهنمای حرفه‌ای | [fa/pro.md](fa/pro.md) |
 | Rust یا Go | [fa/rust-vs-go.md](fa/rust-vs-go.md) |
+
+- [دقیقاً همان ۱۵ کانفیگ](fa/configs-15.md)

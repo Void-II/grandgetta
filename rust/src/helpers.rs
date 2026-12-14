@@ -2391,6 +2391,84 @@ pub fn agent_run(args: &[String]) -> i32 {
     }
 }
 
+
+// ---------- exact 15-config quality profile ----------
+// Kasra's exact list: Canada 1, America 3, Germany 3, Sweden 1, Japan 1,
+// France 1, Finland 1, Italy 1, Britain 1, Turkey 2 (gaming, low ping).
+// No operator/carrier names anywhere in names or docs for this profile.
+pub struct Cfg15 { pub id:&'static str, pub country:&'static str, pub city:&'static str,
+    pub name_fa:&'static str, pub role:&'static str, pub protocol:&'static str,
+    pub transport:&'static str, pub security:&'static str, pub port:u16,
+    pub flow:&'static str, pub gaming:bool }
+pub const CONFIGS15: &[Cfg15] = &[
+    Cfg15{id:"ca-toronto-01",country:"Canada",city:"Toronto",name_fa:"کانادا · تورنتو 01",role:"main",protocol:"vless",transport:"tcp",security:"reality",port:443,flow:"xtls-rprx-vision",gaming:false},
+    Cfg15{id:"us-newyork-01",country:"America",city:"New York",name_fa:"آمریکا · نیویورک 01",role:"main",protocol:"vless",transport:"tcp",security:"reality",port:443,flow:"xtls-rprx-vision",gaming:false},
+    Cfg15{id:"us-losangeles-02",country:"America",city:"Los Angeles",name_fa:"آمریکا · لس‌آنجلس 02",role:"heavy-filter-backup",protocol:"vless",transport:"xhttp",security:"reality",port:443,flow:"",gaming:false},
+    Cfg15{id:"us-chicago-03",country:"America",city:"Chicago",name_fa:"آمریکا · شیکاگو 03",role:"fast-udp",protocol:"hysteria2",transport:"quic-udp",security:"tls",port:443,flow:"",gaming:false},
+    Cfg15{id:"de-frankfurt-01",country:"Germany",city:"Frankfurt",name_fa:"آلمان · فرانکفورت 01",role:"main",protocol:"vless",transport:"tcp",security:"reality",port:443,flow:"xtls-rprx-vision",gaming:false},
+    Cfg15{id:"de-frankfurt-02",country:"Germany",city:"Frankfurt",name_fa:"آلمان · فرانکفورت 02",role:"heavy-filter-backup",protocol:"vless",transport:"xhttp",security:"reality",port:443,flow:"",gaming:false},
+    Cfg15{id:"de-berlin-03",country:"Germany",city:"Berlin",name_fa:"آلمان · برلین 03",role:"cdn-ready",protocol:"vless",transport:"ws",security:"tls",port:443,flow:"",gaming:false},
+    Cfg15{id:"se-stockholm-01",country:"Sweden",city:"Stockholm",name_fa:"سوئد · استکهلم 01",role:"main",protocol:"vless",transport:"tcp",security:"reality",port:443,flow:"xtls-rprx-vision",gaming:false},
+    Cfg15{id:"jp-tokyo-01",country:"Japan",city:"Tokyo",name_fa:"ژاپن · توکیو 01",role:"heavy-filter-backup",protocol:"vless",transport:"xhttp",security:"reality",port:443,flow:"",gaming:false},
+    Cfg15{id:"fr-paris-01",country:"France",city:"Paris",name_fa:"فرانسه · پاریس 01",role:"main",protocol:"vless",transport:"tcp",security:"reality",port:443,flow:"xtls-rprx-vision",gaming:false},
+    Cfg15{id:"fi-helsinki-01",country:"Finland",city:"Helsinki",name_fa:"فنلاند · هلسینکی 01",role:"fast-udp",protocol:"hysteria2",transport:"quic-udp",security:"tls",port:443,flow:"",gaming:false},
+    Cfg15{id:"it-milan-01",country:"Italy",city:"Milan",name_fa:"ایتالیا · میلان 01",role:"tls-fallback",protocol:"trojan",transport:"tcp",security:"tls",port:443,flow:"",gaming:false},
+    Cfg15{id:"gb-london-01",country:"Britain",city:"London",name_fa:"انگلیس · لندن 01",role:"main",protocol:"vless",transport:"tcp",security:"reality",port:443,flow:"xtls-rprx-vision",gaming:false},
+    Cfg15{id:"tr-istanbul-01",country:"Turkey",city:"Istanbul",name_fa:"ترکیه · استانبول 01",role:"gaming-low-ping",protocol:"vless",transport:"tcp",security:"reality",port:443,flow:"xtls-rprx-vision",gaming:true},
+    Cfg15{id:"tr-istanbul-02",country:"Turkey",city:"Istanbul",name_fa:"ترکیه · استانبول 02",role:"gaming-low-ping",protocol:"hysteria2",transport:"quic-udp",security:"tls",port:443,flow:"",gaming:true},
+];
+pub fn configs15_json() -> J {
+    let configs: Vec<J> = CONFIGS15.iter().map(|c| {
+        // Gaming: no fragment, no mux, no padding — every added delay hurts ping.
+        // Others: TLS-hello fragment against DPI, light padding only on xhttp/ws.
+        let fragment = if c.gaming { obj(vec![("enabled",J::Bool(false)),("why",J::s("gaming: fragment adds latency"))]) }
+            else { obj(vec![("enabled",J::Bool(true)),("packets",J::s("tlshello")),("length",J::s("10-20")),("interval",J::s("10-20"))]) };
+        obj(vec![
+            ("id",J::s(c.id)),("country",J::s(c.country)),("city",J::s(c.city)),
+            ("name_fa",J::s(c.name_fa)),("role",J::s(c.role)),
+            ("protocol",J::s(c.protocol)),("transport",J::s(c.transport)),
+            ("security",J::s(c.security)),("port",J::Num(c.port as f64)),
+            ("flow",J::s(c.flow)),("gaming",J::Bool(c.gaming)),
+            ("fingerprint",J::s("chrome")),("alpn",arr_str(&["h2","http/1.1"])),
+            ("fragment",fragment),
+            ("mux",obj(vec![("enabled",J::Bool(false)),("why",J::s("off: vision/hysteria/gaming are faster without mux"))])),
+            ("udp_relay",J::Bool(true)),
+            ("tcp_fast_open",J::Bool(true)),("tcp_nodelay",J::Bool(true)),
+            ("congestion",J::s(if c.protocol=="hysteria2" {"bbr"} else {"bbr (server sysctl)"})),
+            ("healthcheck",obj(vec![("url",J::s("https://www.gstatic.com/generate_204")),
+                ("interval",J::s(if c.gaming {"30s"} else {"1m"})),
+                ("tolerance_ms",J::Num(if c.gaming {50.0} else {150.0}))])),
+        ])
+    }).collect();
+    obj(vec![
+        ("profile",J::s("configs15")),("count",J::Num(CONFIGS15.len() as f64)),
+        ("exact_list",J::s("Canada 1, America 3, Germany 3, Sweden 1, Japan 1, France 1, Finland 1, Italy 1, Britain 1, Turkey 2 gaming")),
+        ("configs",J::Arr(configs)),
+        ("dns",obj(vec![("mode",J::s("fake-ip")),("remote",J::s("DoH inside tunnel (https://1.1.1.1/dns-query)")),
+            ("fallback",J::s("DoT inside tunnel")),("plain_53",J::s("blocked")),
+            ("cache",J::Bool(true)),("ipv6",J::s("prefer-ipv4 unless exit has native IPv6"))])),
+        ("routing",obj(vec![
+            ("private_lan",J::s("direct")),("ads_trackers",J::s("block")),
+            ("gaming_udp",J::s("via Turkey gaming configs, never Tor/multilayer")),
+            ("default",J::s("proxy")),("kill_switch",J::Bool(true)),
+            ("sniffing",J::s("tls/http/quic, route-only"))])),
+        ("failover",obj(vec![
+            ("groups",arr_str(&["auto-main (Reality TCP)","auto-backup (XHTTP/WS/Trojan)","auto-fast (Hysteria2)","auto-gaming (Turkey x2)"])),
+            ("urltest",J::s("generate_204, tolerance 150ms (50ms gaming), interrupt_exist_connections=false")),
+            ("order",J::s("Reality main -> XHTTP backup -> CDN-WS -> Hysteria2 (UDP permitting)"))])),
+        ("quality_rules",arr_str(&[
+            "Reality+Vision on TCP 443 is the main config in every country that has one",
+            "XHTTP+Reality is the heavy-filtering backup, WS+TLS is CDN-ready",
+            "Hysteria2 only where UDP is forwarded; on NAT without UDP it cannot work",
+            "Turkey gaming: no fragment/mux/padding/Tor — lowest ping first",
+            "SNI from a real high-traffic site, rotated on block; fingerprint chrome",
+            "BBR + tcp_fastopen + nodelay on server; MTU auto, no forced small MTU"])),
+        ("honest",obj(vec![
+            ("en",J::s("Quality settings cannot beat physics: ping depends on distance and the user's route. Turkey is lowest-ping from Iran; America/Japan are for content, not gaming.")),
+            ("fa",J::s("تنظیمات کیفیت فیزیک را شکست نمی‌دهد: پینگ به فاصله و مسیر کاربر بستگی دارد. ترکیه از ایران کم‌پینگ‌ترین است؛ آمریکا و ژاپن برای محتوا هستند نه گیم."))])),
+    ])
+}
+
 // ---------- dispatch ----------
 pub fn run(cmd: &str, args: &[String]) -> Option<i32> {
     Some(match cmd {
@@ -2446,6 +2524,7 @@ pub fn run(cmd: &str, args: &[String]) -> Option<i32> {
             Ok(v) => { println!("{}", v.render()); 0 }
             Err(e) => { eprintln!("{e}"); 1 }
         },
+        "configs15" | "configs-15" => { println!("{}", configs15_json().render()); 0 }
         "checker" => checker_run(args),
         "gen" => gen_run(args),
         "apply" => apply_run(args),
@@ -2545,6 +2624,18 @@ mod tests {
         assert_eq!(g.get("max_bytes").unwrap().as_f64(), 1024.0);
         assert_eq!(protocol_order(&["irancell".into()], true, true, false)[0], "CDN-WS");
         assert!(!protocol_order(&[], false, false, false).contains(&"Hysteria2".to_string()));
+    }
+    #[test] fn configs15_exact() {
+        assert_eq!(CONFIGS15.len(), 15);
+        let n = |c:&str| CONFIGS15.iter().filter(|x| x.country==c).count();
+        assert_eq!((n("Canada"),n("America"),n("Germany"),n("Sweden"),n("Japan"),n("France"),n("Finland"),n("Italy"),n("Britain"),n("Turkey")),(1,3,3,1,1,1,1,1,1,2));
+        assert!(CONFIGS15.iter().filter(|x| x.country=="Turkey").all(|x| x.gaming));
+        assert_eq!(CONFIGS15.iter().filter(|x| x.gaming).count(), 2);
+        let j = configs15_json().render();
+        assert!(j.contains("\"count\":15") && j.contains("gaming-low-ping"));
+        for bad in ["Hamrah","Mokhaberat","Aparat","Irancell","Rightel","همراه اول","مخابرات","آپارات"] {
+            assert!(!j.contains(bad), "operator name leaked: {bad}");
+        }
     }
     #[test] fn probe_profile() {
         assert_eq!(profile_for(256, 5000), "ultra-nano");

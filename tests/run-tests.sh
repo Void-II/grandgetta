@@ -42,6 +42,9 @@ if [ -n "$BIN" ]; then
     && [ -s /tmp/gak-gen-out/gak-dns-doh.mobileconfig ] && grep -q 'tg://proxy' /tmp/gak-gen.log \
     && pass "gen e2e (sing-box/clash/ios-dns/tg links)" \
     || { fail "gen e2e"; cat /tmp/gak-gen.log; }
+  "$BIN" configs15 >/tmp/gak-c15.json 2>&1 \
+    && grep -q '"count":15' /tmp/gak-c15.json && grep -q 'gaming-low-ping' /tmp/gak-c15.json \
+    && pass "configs15 exact 15 + Turkey gaming" || { fail "configs15"; cat /tmp/gak-c15.json; }
   GAK_DOMAIN=panel.example.com GAK_WARP=1 "$BIN" bootstrap --plan >/tmp/gak-plan.json 2>&1 \
     && grep -q '"inbounds"' /tmp/gak-plan.json \
     && pass "bootstrap --plan JSON" || { fail "bootstrap --plan"; cat /tmp/gak-plan.json; }
