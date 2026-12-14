@@ -1,6 +1,6 @@
 # Contributing to Grandgetta
 
-⭐ Star first: https://github.com/tastk90/grandgetta
+ Star first: https://github.com/tastk90/grandgetta
 
 - Issues and pull requests are welcome (fa/en/ru).
 - Run tests before a PR: `bash tests/run-tests.sh` — must print `ALL TESTS PASSED`.

@@ -388,3 +388,13 @@ pre{background:rgba(5,8,18,.6)!important;border:1px solid var(--gak-border);
   body{background:#fff!important;color:#000!important}
   .ant-card{box-shadow:none!important;border:1px solid #ddd!important}
 }
+
+/* ===== Grandgetta premium glass layer (v1) ===== */
+:root{--gak-font:"Vazirmatn",-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Tahoma,sans-serif}
+.gak-icon{width:22px;height:22px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.gak-icon.sm{width:17px;height:17px}.gak-icon.lg{width:28px;height:28px}
+.gak-glass{background:linear-gradient(145deg,rgba(255,255,255,.14),rgba(255,255,255,.05));border:1px solid rgba(255,255,255,.22);border-radius:26px;backdrop-filter:blur(28px) saturate(175%);-webkit-backdrop-filter:blur(28px) saturate(175%);box-shadow:0 24px 60px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.35)}
+html[data-theme="light"] .gak-glass{background:linear-gradient(145deg,rgba(255,255,255,.75),rgba(255,255,255,.45));border-color:rgba(20,28,60,.14);box-shadow:0 24px 50px rgba(40,60,140,.16),inset 0 1px 0 #fff}
+.gak-dock{max-width:520px;margin-inline:auto}
+.gak-dock button{position:relative;z-index:1;background:none;border:none;color:var(--gak-muted);font-family:inherit;font-size:11px;font-weight:700;cursor:pointer;padding:8px 4px;border-radius:18px;transition:color .25s,transform .2s cubic-bezier(.34,1.56,.64,1)}
+.gak-dock-pill{background:linear-gradient(145deg,rgba(255,255,255,.28),rgba(255,255,255,.12));box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 8px 22px rgba(0,0,0,.25);transition:left .45s cubic-bezier(.34,1.35,.4,1),width .45s cubic-bezier(.34,1.35,.4,1)}

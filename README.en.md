@@ -1,8 +1,8 @@
 # Grandgetta — complete proxy/VPN panel (v1)
 
-![Gak](assets/gak.png)
+![Gak](https://github.com/tastk90.png)
 
-> ### ⭐ If Grandgetta helps you, please **Star** this project ⭐
+> ###  If Grandgetta helps you, please **Star** this project 
 > **https://github.com/tastk90/grandgetta** — click **Star** at the top right.
 > Exact step-by-step guide for simple language models / beginners: [docs/AI-GUIDE.md](docs/AI-GUIDE.md)
 > Intro site: https://tastk90.github.io/grandgetta/
@@ -73,4 +73,4 @@ rollback) via env/flag/UI switch — full table in
 
 ---
 
-⭐ **Star Grandgetta:** https://github.com/tastk90/grandgetta
+ **Star Grandgetta:** https://github.com/tastk90/grandgetta

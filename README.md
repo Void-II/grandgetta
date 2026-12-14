@@ -2,7 +2,7 @@
 
 # Grandgetta
 
-<img src="assets/gak.png" alt="Gak" width="180">
+<img src="https://github.com/tastk90.png" alt="Gak" width="180">
 
 **پنل هوشمند، کاملاً رایگان و چندلایهٔ پروکسی/VPN — ساختهٔ Gak**
 
@@ -11,12 +11,12 @@
 [![Stars](https://img.shields.io/github/stars/tastk90/grandgetta?style=social)](https://github.com/tastk90/grandgetta/stargazers)
 [![Languages](https://img.shields.io/badge/fa%20%7C%20en%20%7C%20ru-3%20languages-orange)](README.en.md)
 
-### ⭐ اگه Grandgetta به کارت اومد، همین حالا بالای صفحه روی **Star** بزن ⭐
-### ⭐ If Grandgetta helps you, please **Star** this project ⭐
-### ⭐ Если Grandgetta помог, поставьте проекту **Star** ⭐
+###  اگه Grandgetta به کارت اومد، همین حالا بالای صفحه روی **Star** بزن 
+###  If Grandgetta helps you, please **Star** this project 
+###  Если Grandgetta помог, поставьте проекту **Star** 
 
-**[⭐ Star در GitHub](https://github.com/tastk90/grandgetta)** ·
-[🌐 سایت معرفی](https://tastk90.github.io/grandgetta/) ·
+**[ Star در GitHub](https://github.com/tastk90/grandgetta)** ·
+[ سایت معرفی](https://tastk90.github.io/grandgetta/) ·
 [English](README.en.md) · [Русский](README.ru.md)
 
 </div>
@@ -73,7 +73,7 @@ python3 scripts/intake.py
 | پروفایل | برای کی؟ |
 |---|---|
 | economic | ارزان‌ترین حالت، سرور ضعیف/رایگان |
-| balanced | استفادهٔ معمولی خانواده/دوستان ⭐ |
+| balanced | استفادهٔ معمولی خانواده/دوستان  |
 | antifilter | سخت‌ترین فیلترینگ، Xray + Reality/XHTTP |
 | selling | فروش، سقف حجم و محدودیت ضدسوءاستفاده |
 | privacy | حریم خصوصی حداکثری، No-Log، بلاک HTTP/DNS ساده |
@@ -144,7 +144,7 @@ bash tests/run-tests.sh   # باید ALL TESTS PASSED بدهد
 
 ---
 
-### ⭐ ستاره یادت نره — Star Grandgetta ⭐
+###  ستاره یادت نره — Star Grandgetta 
 **https://github.com/tastk90/grandgetta**
 
 ---
@@ -153,7 +153,7 @@ bash tests/run-tests.sh   # باید ALL TESTS PASSED بدهد
 
 # Grandgetta — پنل جامع پروکسی/VPN (فورک ثنایی 3x-ui)
 
-![Gak](assets/gak.png)
+![Gak](https://github.com/tastk90.png)
 
 **Grandgetta v1** — ساختهٔ Gak. نسخه فقط v1 است؛ هر آپدیتی هم v1 می‌مونه.
 شروع هوشمند: `python3 scripts/intake.py` (بودجه/تیپ رو می‌پرسه و پروفایل پیشنهاد می‌ده) · خطرها و راه‌حل‌ها: `docs/RISKS-FA.md` · لایسنس: **کاملاً رایگان برای همه** — شخصی و تجاری، بدون نسخهٔ پولی (`LICENSE.md`).
@@ -237,19 +237,19 @@ Your mode is your weakest relevant axis. Degrade one mode on failure, say so, co
 
 ---
 
-## 1. Question phase — ask ALL before building (user's language, ⭐ = recommendation)
+## 1. Question phase — ask ALL before building (user's language,  = recommendation)
 
-**Q1 — Server?** «سرور (VPS) داری؟» Yes → collect IP, SSH port, OS (Ubuntu 22.04/24.04 ⭐),
+**Q1 — Server?** «سرور (VPS) داری؟» Yes → collect IP, SSH port, OS (Ubuntu 22.04/24.04 ),
 location, RAM/CPU/disk, and **port situation**: full public IP, or NAT with few forwarded
 TCP ports (which ports? UDP forwarded?). Root access?
 No → §1.1 helps them pick; user creates/pays themselves.
 
-**Q2 — Purpose?** «۱) فقط تلگرام ۲) همه‌ی اپ‌ها ۳) هر دو ⭐»
+**Q2 — Purpose?** «۱) فقط تلگرام ۲) همه‌ی اپ‌ها ۳) هر دو »
 
 **Q3 — Who uses it?** «فقط خودت، خانواده/دوستا، یا فروش؟» → default package (GB / days / devices).
 
 **Q4 — Exits / locations?** Explain honestly: «سرورت یه IP داره. خروجی اضافه این‌هاست:»
-- ⭐ **Tor exit — USA** (free, auto-installed by §3): «IP آمریکایی می‌گیری، ولی کنده.»
+-  **Tor exit — USA** (free, auto-installed by §3): «IP آمریکایی می‌گیری، ولی کنده.»
   Country is configurable (`GAK_TOR_COUNTRY=us|de|nl|...`).
 - **WARP exit** (free): IP عوض می‌شه، کشور دست تو نیست.
 - **Second server** (paid): only real chosen-country full-speed option.
@@ -281,12 +281,12 @@ demands what the user won't give, drop it and move to the next option.
 | Piece | What | How |
 |---|---|---|
 | Panel | 3x-ui (Sanaei fork) + Gak theme | official installer, non-interactive |
-| Main config | VLESS + Reality (TCP 443) ⭐ | panel API |
+| Main config | VLESS + Reality (TCP 443)  | panel API |
 | Fallbacks | VLESS+XHTTP+Reality, Trojan+Reality, Shadowsocks-2022 | panel API |
 | CDN escape | VLESS+WS+TLS and gRPC+TLS behind Cloudflare (needs domain) | panel API |
 | Speed (if UDP) | Hysteria2 (opt-in, needs cert) | panel API |
 | Telegram | MTProto FakeTLS (mtg) | systemd service |
-| US exit ⭐ | Tor client, `ExitNodes {us}`, routing applied via API | auto, §6.1 |
+| US exit  | Tor client, `ExitNodes {us}`, routing applied via API | auto, §6.1 |
 | IP-change exit | Cloudflare WARP (optional), routing applied via API | §6.2 |
 | Users | volume / expiry / device limit + subscription link + iOS sub page | panel + `ui/subscription.html` |
 | UI | iOS glass theme, ALL panel screens, fa/en/ru/ar/tr/zh, dark/light, RTL/LTR | `ui/` §7 |
@@ -311,7 +311,7 @@ GAK_BRAND=Gak GAK_TOR_COUNTRY=us GAK_WARP=1 GAK_MTPROTO=1 GAK_DOMAIN= GAK_REPO=<
 ```
 
 Preview first, change nothing: `GAK_DRY_RUN=1 bash install.sh` prints the
-full plan (detected OS/arch/RAM/UDP + every step). Supported: Ubuntu/Debian ⭐,
+full plan (detected OS/arch/RAM/UDP + every step). Supported: Ubuntu/Debian ,
 RHEL-family (dnf), Alpine (best-effort); NAT/no-UDP servers detected and
 reported, UDP protocols skipped honestly.
 
@@ -357,7 +357,7 @@ Set timezone, subscription remark template = brand, enable Xray access log + rot
 (device counting), enable subscription service.
 
 ### 4.2 Default inbounds (create only what Q2/Q4 selected)
-- **VLESS+Reality** ⭐ main: TCP 443, flow `xtls-rprx-vision`, camouflage dest/SNI = a real
+- **VLESS+Reality**  main: TCP 443, flow `xtls-rprx-vision`, camouflage dest/SNI = a real
   fast TLS1.3+HTTP/2 site, tested from the server before committing; fresh x25519 keys + short IDs.
 - **Fallback**: Trojan+Reality or VLESS+XHTTP+Reality, different SNI — one fingerprint block
   must not kill everything.
@@ -402,7 +402,7 @@ pros/cons → user registers with their own clicks (agent narrates screen-by-scr
 | **GitHub Student Pack** | free `.me` domain (Namecheap) if student | user claims; agent then uses Cloudflare DNS API |
 | **Cloudflare** (free plan) | DNS + CDN for a domain you own | API token → agent manages records + CDN config (§6.3) |
 
-⚠️ Freenom is dead — never suggest it. Any "free domain" asking for a card = drop it.
+ Freenom is dead — never suggest it. Any "free domain" asking for a card = drop it.
 DNS records: `panel`/`sub` A → server IP, proxy OFF (grey) for panel/Reality,
 ON (orange) only for the CDN config. Verify resolution before issuing certs.
 
@@ -413,7 +413,7 @@ ON (orange) only for the CDN config. Verify resolution before issuing certs.
 Explain first: «کانفیگ ورودی روی سرور توئه؛ خروجی می‌تونه عوض بشه. هر خروجی یه کانفیگ
 جدا توی اشتراکه با اسم خودش.» Pattern: duplicate inbound → routing rule → special outbound.
 
-### 6.1 Tor exit — USA by default ⭐ (auto-installed)
+### 6.1 Tor exit — USA by default  (auto-installed)
 Tor **client only** (never a relay/exit node unless the user explicitly wants that and
 understands abuse complaints). `SocksPort 127.0.0.1:9050`, `ExitNodes {us}`,
 `StrictNodes 0` (preference, not a hard pin — hard pinning shrinks the pool and breaks
@@ -554,7 +554,7 @@ circuit, fewer pinned countries, or direct/WARP for that site.
   محلی `127.0.0.1:5353` برای سرور/Xray (بدون DNS leak)؛ با دامنه+گواهی
   **DoH** (`/dns-query`) و **DoT** (پورت ۸۵۳، Private DNS اندروید) عمومی؛
   پروفایل آیفون با `scripts/gen_client_configs.py --dns-domain …`.
-  ⚠️ DNS عمومی UDP/53 فقط با `GAK_DNS_PUBLIC=1` و هشدار open resolver.
+   DNS عمومی UDP/53 فقط با `GAK_DNS_PUBLIC=1` و هشدار open resolver.
 - **پروکسی همهٔ اپ‌ها:** SOCKS5 احراز هویت‌شده (۱۰۸۰، TCP+UDP) + HTTP/HTTPS
   proxy (۲۰۸۱) از بوت‌استرپ (`GAK_PROXY=1`)؛ لینک `tg://socks` برای تلگرام؛
   `gakctl.sh links` همهٔ لینک‌ها + QR. پروکسی بدون رمز هرگز.

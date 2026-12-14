@@ -1,217 +1,181 @@
 <!DOCTYPE html>
 <html lang="fa" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Grandgetta v1 — UI Preview</title>
-<link rel="stylesheet" href="gak-theme.css">
-<style>
-.wrap{max-width:1080px;margin:0 auto;padding:26px 16px 130px;position:relative}
-.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:20px}
-.brand{font-size:32px;font-weight:800;background:var(--gak-grad);-webkit-background-clip:text;background-clip:text;color:transparent;letter-spacing:-.02em}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:14px}
-.card{background:var(--gak-surface);border:1px solid var(--gak-border);border-radius:var(--gak-radius-l);
-  padding:20px;backdrop-filter:var(--gak-blur);box-shadow:var(--gak-shadow-s);color:var(--gak-text)}
-.card h3{margin:0 0 6px;color:var(--gak-muted);font-size:14px;font-weight:600}
-.big{font-size:34px;font-weight:800;letter-spacing:-.02em}
+<title>Grandgetta v1 — پنل</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800;900&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..700,0..1,-50..200&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="gak-theme.css"><style>
+.material-symbols-rounded{font-family:"Material Symbols Rounded";font-weight:normal;font-style:normal;font-size:24px;line-height:1;letter-spacing:normal;text-transform:none;display:inline-block;white-space:nowrap;direction:ltr;-webkit-font-smoothing:antialiased;font-variation-settings:"FILL" 0,"wght" 500,"GRAD" 0,"opsz" 24;vertical-align:middle}
+
+*{box-sizing:border-box}body{font-family:"Vazirmatn",system-ui,sans-serif}
+.wrap{max-width:1080px;margin:0 auto;padding:22px 16px 140px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.brandrow{display:flex;align-items:center;gap:14px}
+.logo{width:58px;height:58px;border-radius:19px;display:grid;place-items:center;color:#fff;background:linear-gradient(135deg,#0a84ff,#bf5af2 55%,#ff375f);box-shadow:0 14px 34px rgba(120,80,255,.45),inset 0 1px 0 rgba(255,255,255,.5)}
+.logo .material-symbols-rounded{font-size:32px}
+.brand{font-size:31px;font-weight:900;letter-spacing:-.02em;line-height:1.1}
+.tagline{color:var(--gak-muted);font-size:13.5px}
+.hero{margin:20px 0;padding:26px}
+.hero h1{margin:0 0 6px;font-size:27px;font-weight:900}
+.hero p{margin:0;color:var(--gak-muted);line-height:2}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+.stat{padding:20px;transition:transform .25s cubic-bezier(.34,1.4,.4,1)}
+.stat:hover{transform:translateY(-3px)}
+.stat .ic{width:44px;height:44px;border-radius:15px;display:grid;place-items:center;color:#fff;margin-bottom:12px;box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 10px 22px rgba(0,0,0,.25)}
+.stat h3{margin:0;color:var(--gak-muted);font-size:13.5px;font-weight:600}
+.big{font-size:34px;font-weight:900;letter-spacing:-.02em;line-height:1.25}
+.muted{color:var(--gak-muted)}.on{color:var(--gak-green)}
 .bar{height:9px;border-radius:99px;background:rgba(120,130,165,.3);overflow:hidden;margin-top:12px}
-.bar i{display:block;height:100%;background:var(--gak-grad);border-radius:99px}
-.btn{display:inline-flex;align-items:center;gap:6px;padding:11px 22px;border-radius:14px;
-  border:1px solid var(--gak-border);background:var(--gak-surface-2);color:var(--gak-text);
-  font-weight:700;cursor:pointer;transition:.2s;min-height:44px;font-family:inherit}
-.btn:hover{transform:translateY(-1px)} .btn:active{transform:scale(.97)}
-.btn.primary{background:var(--gak-grad);border:none;color:#fff;box-shadow:0 8px 28px rgba(167,139,250,.45)}
-.btn.danger{background:linear-gradient(120deg,#ff453a,#ff6961);border:none;color:#fff}
-.row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:14px 4px;border-bottom:1px solid var(--gak-border);flex-wrap:wrap}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,#22d3ee,#a78bfa,#f472b6);border-radius:99px}
+.card{padding:8px 20px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:15px 2px;border-bottom:1px solid var(--gak-border);flex-wrap:wrap}
 .row:last-child{border-bottom:none}
-.muted{color:var(--gak-muted)} .on{color:var(--gak-green)} .off{color:var(--gak-red)}
-input,select,textarea{width:100%;box-sizing:border-box;padding:13px 16px;margin:6px 0;border-radius:14px;
-  border:1px solid var(--gak-border);background:var(--gak-surface);color:var(--gak-text);
-  font-size:16px;font-family:inherit}
-input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gak-b);box-shadow:0 0 0 3px rgba(167,139,250,.25)}
-h2{margin:34px 0 14px;font-size:24px;letter-spacing:-.01em}
-.login{max-width:390px;margin:20px auto;text-align:center}
-table{width:100%;border-collapse:collapse} th,td{padding:12px 8px;text-align:start;border-bottom:1px solid var(--gak-border)}
+.btn{display:inline-flex;align-items:center;gap:7px;padding:12px 22px;border-radius:16px;border:1px solid var(--gak-border);background:var(--gak-surface-2);color:var(--gak-text);font-weight:700;cursor:pointer;min-height:46px;font-family:inherit;transition:transform .18s,filter .18s}
+.btn:hover{transform:translateY(-1px)}.btn:active{transform:scale(.96)}
+.btn.primary{background:linear-gradient(120deg,#0a84ff,#bf5af2);border:none;color:#fff;box-shadow:0 10px 28px rgba(110,90,255,.45)}
+.btn.danger{background:linear-gradient(120deg,#ff453a,#ff6961);border:none;color:#fff}
+.tag{border-radius:999px;padding:3px 12px;font-size:12.5px;font-weight:700}
+.tag.g{background:rgba(48,209,88,.16);color:var(--gak-green)}.tag.b{background:rgba(10,132,255,.16);color:var(--gak-blue)}
+.tag.o{background:rgba(255,159,10,.16);color:var(--gak-orange)}.tag.p{background:rgba(191,90,242,.16);color:var(--gak-purple)}
+input,select{width:100%;padding:13px 16px;margin:8px 0;border-radius:15px;border:1px solid var(--gak-border);background:var(--gak-surface);color:var(--gak-text);font-size:16px;font-family:inherit}
+input:focus,select:focus{outline:none;border-color:var(--gak-blue);box-shadow:0 0 0 3px rgba(10,132,255,.25)}
+table{width:100%;border-collapse:collapse}th,td{padding:13px 8px;text-align:start;border-bottom:1px solid var(--gak-border)}
 th{color:var(--gak-muted);font-size:13px}
-.switch{position:relative;width:51px;height:31px;border-radius:99px;background:rgba(120,130,165,.4);
-  border:none;cursor:pointer;flex:none;transition:.25s}
-.switch::after{content:"";position:absolute;top:2px;inset-inline-start:2px;width:27px;height:27px;
-  border-radius:99px;background:#fff;box-shadow:0 3px 8px rgba(0,0,0,.35);transition:.25s}
+.switch{position:relative;width:52px;height:32px;border-radius:99px;background:rgba(120,130,165,.45);border:none;cursor:pointer;flex:none;transition:background .25s}
+.switch::after{content:"";position:absolute;top:2px;inset-inline-start:2px;width:28px;height:28px;border-radius:99px;background:#fff;box-shadow:0 3px 9px rgba(0,0,0,.35);transition:inset-inline-start .28s cubic-bezier(.34,1.4,.4,1)}
 .switch[aria-checked="true"]{background:var(--gak-green)}
 .switch[aria-checked="true"]::after{inset-inline-start:22px}
-.tag{border-radius:999px;padding:2px 12px;font-size:12.5px;font-weight:700}
-.tag.g{background:rgba(48,209,88,.16);color:var(--gak-green)}
-.tag.b{background:rgba(10,132,255,.16);color:var(--gak-blue)}
-.tag.o{background:rgba(255,159,10,.16);color:var(--gak-orange)}
-.tag.p{background:rgba(191,90,242,.16);color:var(--gak-purple)}
-.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
-.tabs button{padding:9px 18px;border-radius:999px;border:1px solid var(--gak-border);
-  background:var(--gak-surface);color:var(--gak-muted);font-weight:700;cursor:pointer;min-height:42px;font-family:inherit}
-.tabs button.active{background:var(--gak-grad);color:#fff;border:none}
-pre{font-size:12.5px;direction:ltr;text-align:left}
-.alert{border-radius:var(--gak-radius);padding:14px 18px;margin:12px 0;border:1px solid var(--gak-border)}
-.alert.info{background:rgba(10,132,255,.14)} .alert.warn{background:rgba(255,159,10,.15)}
-.section{display:none}.section.show{display:block;animation:fade .3s}
-@keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1}}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:18px 0 14px;padding:6px;width:fit-content;max-width:100%}
+.tabs button{padding:9px 18px;border-radius:999px;border:none;background:transparent;color:var(--gak-muted);font-weight:700;cursor:pointer;min-height:42px;font-family:inherit;display:inline-flex;gap:6px;align-items:center;transition:.25s}
+.tabs button.active{background:linear-gradient(120deg,#0a84ff,#bf5af2);color:#fff;box-shadow:0 8px 22px rgba(110,90,255,.4)}
+.alert{border-radius:18px;padding:15px 18px;margin:14px 0;display:flex;gap:9px;align-items:center}
+.alert.info{background:rgba(10,132,255,.14);border:1px solid rgba(10,132,255,.3)}
+.alert.warn{background:rgba(255,159,10,.14);border:1px solid rgba(255,159,10,.35)}
+.section{display:none}.section.show{display:block;animation:rise .38s cubic-bezier(.22,1,.36,1)}
+@keyframes rise{from{opacity:0;transform:translateY(10px) scale(.995)}to{opacity:1;transform:none}}
+pre{direction:ltr;text-align:left;font-size:12.5px;line-height:1.9;overflow:auto}
+.login{max-width:400px;margin:24px auto;padding:30px;text-align:center}
+h2{font-size:23px;font-weight:900;margin:26px 0 12px}
+@media(max-width:560px){.brand{font-size:26px}.hero h1{font-size:22px}.tabs{width:100%;overflow-x:auto;flex-wrap:nowrap}.tabs button{white-space:nowrap}}
 </style></head><body>
 <div class="wrap">
-  <div class="top">
-    <div class="brand">Grandgetta</div>
-    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-      <span class="gak-pill"><span class="dot"></span><span data-gak-i18n="online">آنلاین</span></span>
-      <span class="gak-pill">Tor-US 🇺🇸</span>
-      <span class="gak-lang-switch" role="group" aria-label="Language">
-        <button data-lang="fa" onclick="GakI18n.set('fa')">فا</button>
-        <button data-lang="en" onclick="GakI18n.set('en')">EN</button>
-        <button data-lang="ru" onclick="GakI18n.set('ru')">RU</button>
-        <button data-lang="ar" onclick="GakI18n.set('ar')">ع</button>
-        <button data-lang="tr" onclick="GakI18n.set('tr')">TR</button>
-        <button data-lang="zh" onclick="GakI18n.set('zh')">中</button>
-      </span>
-      <button class="btn" onclick="toggleTheme()" aria-label="Theme">☀️/🌙</button>
-    </div>
+ <div class="top">
+  <div class="brandrow"><div class="logo"><span class="material-symbols-rounded " aria-hidden="true">shield</span></div>
+   <div><div class="brand">Grandgetta</div><div class="tagline">پنل هوشمند پروکسی/VPN · v1 · کاملاً رایگان</div></div></div>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+   <span class="gak-pill"><span class="dot"></span><span data-gak-i18n="online">آنلاین</span></span>
+   <span class="gak-pill"><span class="material-symbols-rounded sm" aria-hidden="true">public</span> Tor-US</span>
+   <span class="gak-lang-switch" role="group" aria-label="Language">
+    <button data-lang="fa" onclick="GakI18n.set('fa')">فا</button><button data-lang="en" onclick="GakI18n.set('en')">EN</button>
+    <button data-lang="ru" onclick="GakI18n.set('ru')">RU</button><button data-lang="ar" onclick="GakI18n.set('ar')">ع</button>
+    <button data-lang="tr" onclick="GakI18n.set('tr')">TR</button><button data-lang="zh" onclick="GakI18n.set('zh')">中</button></span>
+   <button class="btn" onclick="toggleTheme()" aria-label="Theme"><span class="material-symbols-rounded " aria-hidden="true">contrast</span></button>
+  </div></div>
+
+ <section class="hero gak-glass"><h1>سلام، همه‌چیز سالمه</h1>
+  <p>سرور آنلاین است، کانفیگ‌ها فعال‌اند و حریم خصوصی زیر نظر توست. صاحب سرور در حالت فوق‌امن فقط IP ورودی را می‌بیند.</p></section>
+
+ <nav class="tabs gak-glass" id="tabs">
+  <button class="active" data-sec="dash"><span class="material-symbols-rounded sm" aria-hidden="true">home</span><span data-gak-i18n="dashboard">داشبورد</span></button>
+  <button data-sec="inb"><span class="material-symbols-rounded sm" aria-hidden="true">vpn_key</span><span data-gak-i18n="inbounds">کانفیگ‌ها</span></button>
+  <button data-sec="clients"><span class="material-symbols-rounded sm" aria-hidden="true">group</span><span data-gak-i18n="clients">کاربرها</span></button>
+  <button data-sec="settings"><span class="material-symbols-rounded sm" aria-hidden="true">settings</span><span data-gak-i18n="settings">تنظیمات</span></button>
+  <button data-sec="logs"><span class="material-symbols-rounded sm" aria-hidden="true">terminal</span><span data-gak-i18n="logs">لاگ‌ها</span></button>
+  <button data-sec="login"><span class="material-symbols-rounded sm" aria-hidden="true">login</span><span data-gak-i18n="login">ورود</span></button>
+ </nav>
+
+ <section class="section show" id="sec-dash"><div class="grid">
+  <div class="stat gak-glass"><div class="ic" style="background:linear-gradient(135deg,#0a84ff,#64d2ff)"><span class="material-symbols-rounded " aria-hidden="true">group</span></div><h3 data-gak-i18n="usersOnline">کاربر آنلاین</h3><div class="big">12</div><div class="muted">از 48 کاربر</div></div>
+  <div class="stat gak-glass"><div class="ic" style="background:linear-gradient(135deg,#bf5af2,#ff375f)"><span class="material-symbols-rounded " aria-hidden="true">data_usage</span></div><h3 data-gak-i18n="todayUsage">مصرف امروز</h3><div class="big">8.4 GB</div><div class="bar"><i style="width:42%"></i></div></div>
+  <div class="stat gak-glass"><div class="ic" style="background:linear-gradient(135deg,#30d158,#64d2ff)"><span class="material-symbols-rounded " aria-hidden="true">speed</span></div><h3><span data-gak-i18n="ping">پینگ</span> Reality</h3><div class="big">86 ms</div><div class="muted">Los Angeles</div></div>
+  <div class="stat gak-glass"><div class="ic" style="background:linear-gradient(135deg,#ff9f0a,#ffd60a)"><span class="material-symbols-rounded " aria-hidden="true">public</span></div><h3 data-gak-i18n="usExit">خروجی آمریکا (Tor)</h3><div class="big on" data-gak-i18n="active">فعال</div><div class="muted">Tor · US exit</div></div>
+ </div>
+ <div class="alert info"><span class="material-symbols-rounded " aria-hidden="true">check_circle</span><span><span data-gak-i18n="status">وضعیت</span>: Xray · Tor · MTProto · CDN — همه سالم</span></div>
+ <p style="display:flex;gap:9px;flex-wrap:wrap"><button class="btn primary"><span class="material-symbols-rounded sm" aria-hidden="true">person_add</span><span data-gak-i18n="addUser">ساخت کاربر</span></button>
+ <button class="btn"><span class="material-symbols-rounded sm" aria-hidden="true">link</span><span data-gak-i18n="subscription">لینک اشتراک</span></button>
+ <button class="btn"><span class="material-symbols-rounded sm" aria-hidden="true">refresh</span><span data-gak-i18n="newTorIp">IP جدید Tor</span></button></p></section>
+
+ <section class="section" id="sec-inb"><div class="card gak-glass">
+  <div class="row"><b>Gak-Reality</b><span class="muted">VLESS + Reality · 443</span><span class="tag g" data-gak-i18n="fastest">سریع‌ترین</span></div>
+  <div class="row"><b>Gak-XHTTP</b><span class="muted">VLESS + XHTTP + Reality · 8443</span><span class="tag b" data-gak-i18n="backup">پشتیبان</span></div>
+  <div class="row"><b>Gak-CDN</b><span class="muted">VLESS + WS + TLS · Cloudflare</span><span class="tag p">CDN</span></div>
+  <div class="row"><b>Gak-Hysteria2</b><span class="muted">Hysteria2 · UDP 443</span><span class="tag g" data-gak-i18n="active">فعال</span></div>
+  <div class="row"><b>Gak-WireGuard</b><span class="muted">WireGuard · UDP</span><span class="tag b" data-gak-i18n="backup">پشتیبان</span></div>
+  <div class="row"><b>Gak-Tor-US</b><span class="muted">VLESS + Reality · Tor</span><span class="tag o">Tor</span></div>
+  <div class="row"><b>Gak-MTProto</b><span class="muted" data-gak-i18n="telegramProxy">پروکسی تلگرام</span><span class="tag g" data-gak-i18n="active">فعال</span></div>
+ </div></section>
+
+ <section class="section" id="sec-clients"><div class="card gak-glass" style="overflow-x:auto;padding-top:16px">
+  <input data-gak-i18n-ph="search" placeholder="جستجو">
+  <table><thead><tr><th data-gak-i18n="username">نام کاربری</th><th data-gak-i18n="used">مصرف‌شده</th><th data-gak-i18n="remaining">باقی‌مانده</th><th data-gak-i18n="expires">انقضا</th><th data-gak-i18n="status">وضعیت</th></tr></thead><tbody>
+  <tr><td>ali</td><td>3.2 GB</td><td>11.8 GB</td><td>24 <span data-gak-i18n="days">روز</span></td><td><span class="tag g" data-gak-i18n="active">فعال</span></td></tr>
+  <tr><td>sara</td><td>14.9 GB</td><td>0.1 GB</td><td>2 <span data-gak-i18n="days">روز</span></td><td><span class="tag o"><span class="material-symbols-rounded sm" aria-hidden="true">warning</span></span></td></tr>
+  <tr><td>reza</td><td>0 GB</td><td data-gak-i18n="unlimited">نامحدود</td><td>—</td><td><span class="tag g" data-gak-i18n="active">فعال</span></td></tr>
+  </tbody></table></div></section>
+
+ <section class="section" id="sec-settings">
+  <h2><span class="material-symbols-rounded " aria-hidden="true">shield</span> حریم خصوصی و فوق‌امن</h2><div class="card gak-glass">
+   <div class="row"><span data-gak-i18n="privacy">حریم خصوصی</span><button class="switch" role="switch" aria-checked="true" data-toggle="privacy" onclick="flip(this)"></button></div>
+   <div class="row"><span data-gak-i18n="ultraTor">فوق‌امن Tor</span><button class="switch" role="switch" aria-checked="false" data-toggle="ultra_tor" onclick="flip(this)"></button></div>
+   <div class="row"><span data-gak-i18n="ultraTwo">فوق‌امن دو سرور</span><button class="switch" role="switch" aria-checked="false" data-toggle="ultra_two" onclick="flip(this)"></button></div>
+   <div class="row"><span data-gak-i18n="failClosed">قطع امن</span><button class="switch" role="switch" aria-checked="true" data-toggle="ultra_fail_closed" onclick="flip(this)"></button></div>
+   <div class="row"><span data-gak-i18n="blockHttp">بلاک HTTP ساده</span><button class="switch" role="switch" aria-checked="true" data-toggle="block_http" onclick="flip(this)"></button></div>
+   <div class="row"><span data-gak-i18n="dnsOnly">DNS فقط رمزنگاری‌شده</span><button class="switch" role="switch" aria-checked="true" data-toggle="dns_encrypted_only" onclick="flip(this)"></button></div>
+   <div class="row"><span data-gak-i18n="noLog">بدون لاگ</span><button class="switch" role="switch" aria-checked="true" data-toggle="no_log" onclick="flip(this)"></button></div>
   </div>
+  <h2><span class="material-symbols-rounded " aria-hidden="true">tune</span> <span data-gak-i18n="toggles">سوییچ‌ها</span></h2><div class="card gak-glass">
+   <div class="row"><span>Tor</span><button class="switch" role="switch" aria-checked="true" onclick="flip(this)"></button></div>
+   <div class="row"><span>WARP</span><button class="switch" role="switch" aria-checked="false" onclick="flip(this)"></button></div>
+   <div class="row"><span>CDN (Cloudflare)</span><button class="switch" role="switch" aria-checked="true" onclick="flip(this)"></button></div>
+   <div class="row"><span data-gak-i18n="telegramProxy">پروکسی تلگرام</span><button class="switch" role="switch" aria-checked="true" onclick="flip(this)"></button></div>
+   <div class="row"><span data-gak-i18n="padding">پدینگ ترافیک</span><button class="switch" role="switch" aria-checked="false" data-toggle="padding" onclick="flip(this)"></button></div>
+   <div class="row"><span data-gak-i18n="sniRotation">چرخش SNI</span><button class="switch" role="switch" aria-checked="false" data-toggle="sni_rotation" onclick="flip(this)"></button></div>
+   <div class="row"><span data-gak-i18n="leakTest">تست نشت</span><button class="switch" role="switch" aria-checked="true" data-toggle="leak_test" onclick="flip(this)"></button></div>
+   <div class="row"><span data-gak-i18n="killSwitch">قطع اضطراری</span><button class="switch" role="switch" aria-checked="true" data-toggle="kill_switch" onclick="flip(this)"></button></div>
+   <div class="row"><span data-gak-i18n="perUserCap">سقف حجم کاربر</span><button class="switch" role="switch" aria-checked="true" data-toggle="per_user_cap" onclick="flip(this)"></button></div>
+   <div class="row"><span data-gak-i18n="rateLimit">محدودیت نرخ</span><button class="switch" role="switch" aria-checked="true" data-toggle="rate_limit" onclick="flip(this)"></button></div>
+   <label class="muted" data-gak-i18n="language">زبان</label>
+   <select onchange="GakI18n.set(this.value)"><option value="fa">فارسی</option><option value="en">English</option><option value="ru">Русский</option><option value="ar">العربية</option><option value="tr">Türkçe</option><option value="zh">中文</option></select>
+   <p style="display:flex;gap:9px;flex-wrap:wrap"><button class="btn primary" data-gak-i18n="save">ذخیره</button>
+   <button class="btn" data-gak-i18n="cancel">لغو</button><button class="btn danger" data-gak-i18n="delete">حذف</button></p>
+  </div>
+  <div class="alert warn"><span class="material-symbols-rounded " aria-hidden="true">warning</span><span>NAT / no-UDP: Hysteria2 + WireGuard <span data-gak-i18n="disabled">غیرفعال</span></span></div>
+ </section>
 
-  <nav class="tabs" id="tabs">
-    <button class="active" data-sec="dash" data-gak-i18n="dashboard">داشبورد</button>
-    <button data-sec="inb" data-gak-i18n="inbounds">کانفیگ‌ها</button>
-    <button data-sec="clients" data-gak-i18n="clients">کاربرها</button>
-    <button data-sec="settings" data-gak-i18n="settings">تنظیمات</button>
-    <button data-sec="logs" data-gak-i18n="logs">لاگ‌ها</button>
-    <button data-sec="login" data-gak-i18n="login">ورود</button>
-  </nav>
-
-  <!-- Dashboard -->
-  <section class="section show" id="sec-dash">
-    <div class="grid">
-      <div class="card"><h3 data-gak-i18n="usersOnline">کاربر آنلاین</h3><div class="big">12</div><div class="muted">/ 48</div></div>
-      <div class="card"><h3 data-gak-i18n="todayUsage">مصرف امروز</h3><div class="big">8.4 GB</div><div class="bar"><i style="width:42%"></i></div></div>
-      <div class="card"><h3><span data-gak-i18n="ping">پینگ</span> Reality</h3><div class="big">86 ms</div><div class="muted">Los Angeles</div></div>
-      <div class="card"><h3 data-gak-i18n="usExit">خروجی آمریکا (Tor)</h3><div class="big">🇺🇸 <span class="on" data-gak-i18n="active">فعال</span></div><div class="muted">IP ↻</div></div>
-    </div>
-    <div class="alert info">ℹ️ <span data-gak-i18n="status">وضعیت</span>: Xray ✓ · Tor ✓ · MTProto ✓ · CDN ✓</div>
-    <p><button class="btn primary">+ <span data-gak-i18n="addUser">ساخت کاربر</span></button>
-    <button class="btn" data-gak-i18n="subscription">لینک اشتراک</button>
-    <button class="btn" data-gak-i18n="newTorIp">IP جدید Tor</button></p>
-  </section>
-
-  <!-- Inbounds: every protocol family -->
-  <section class="section" id="sec-inb">
-    <div class="card">
-      <div class="row"><b>Gak-Reality</b><span class="muted">VLESS + Reality · 443</span><span class="tag g" data-gak-i18n="fastest">سریع‌ترین</span></div>
-      <div class="row"><b>Gak-XHTTP</b><span class="muted">VLESS + XHTTP + Reality · 8443</span><span class="tag b" data-gak-i18n="backup">پشتیبان</span></div>
-      <div class="row"><b>Gak-Trojan</b><span class="muted">Trojan + Reality · 2053</span><span class="tag b" data-gak-i18n="backup">پشتیبان</span></div>
-      <div class="row"><b>Gak-CDN</b><span class="muted">VLESS + WS + TLS ← Cloudflare</span><span class="tag p">CDN</span></div>
-      <div class="row"><b>Gak-Hysteria2</b><span class="muted">Hysteria2 · UDP 443</span><span class="tag g" data-gak-i18n="active">فعال</span></div>
-      <div class="row"><b>Gak-SS2022</b><span class="muted">Shadowsocks-2022</span><span class="tag b" data-gak-i18n="backup">پشتیبان</span></div>
-      <div class="row"><b>Gak-Tor-US</b><span class="muted">VLESS + Reality ← Tor 🇺🇸</span><span class="tag o">Tor</span></div>
-      <div class="row"><b>Gak-WARP</b><span class="muted">VLESS + Reality ← WARP</span><span class="tag o">WARP</span></div>
-      <div class="row"><b>Gak-MTProto</b><span class="muted" data-gak-i18n="telegramProxy">پروکسی تلگرام</span><span class="tag g" data-gak-i18n="active">فعال</span></div>
-    </div>
-  </section>
-
-  <!-- Clients table -->
-  <section class="section" id="sec-clients">
-    <div class="card" style="overflow-x:auto">
-      <input data-gak-i18n-ph="search" placeholder="جستجو">
-      <table><thead><tr><th data-gak-i18n="username">نام کاربری</th><th data-gak-i18n="used">مصرف‌شده</th>
-        <th data-gak-i18n="remaining">باقی‌مانده</th><th data-gak-i18n="expires">انقضا</th><th data-gak-i18n="status">وضعیت</th></tr></thead>
-      <tbody>
-        <tr><td>ali</td><td>3.2 GB</td><td>11.8 GB</td><td>24 <span data-gak-i18n="days">روز</span></td><td><span class="tag g" data-gak-i18n="active">فعال</span></td></tr>
-        <tr><td>sara</td><td>14.9 GB</td><td>0.1 GB</td><td>2 <span data-gak-i18n="days">روز</span></td><td><span class="tag o">⚠️</span></td></tr>
-        <tr><td>reza</td><td>0 GB</td><td data-gak-i18n="unlimited">نامحدود</td><td>—</td><td><span class="tag g" data-gak-i18n="active">فعال</span></td></tr>
-      </tbody></table>
-    </div>
-  </section>
-
-  <!-- Settings form: switches, selects, sliders (rarely-used controls) -->
-  <section class="section" id="sec-settings">
-    <div class="card">
-      <div class="row"><span>Tor 🇺🇸</span><button class="switch" role="switch" aria-checked="true" onclick="flip(this)"></button></div>
-      <div class="row"><span>WARP</span><button class="switch" role="switch" aria-checked="false" onclick="flip(this)"></button></div>
-      <div class="row"><span>CDN (Cloudflare)</span><button class="switch" role="switch" aria-checked="true" onclick="flip(this)"></button></div>
-      <div class="row"><span data-gak-i18n="telegramProxy">پروکسی تلگرام</span><button class="switch" role="switch" aria-checked="true" onclick="flip(this)"></button></div>
-      <div class="row"><b data-gak-i18n="toggles">سوییچ‌ها</b><span class="muted" data-gak-i18n="ownerSeesIpOnly">صاحب سرور فقط IP ورودی را می‌بیند</span></div>
-      <div class="row"><span data-gak-i18n="privacy">حریم خصوصی</span><button class="switch" role="switch" aria-checked="false" data-toggle="privacy" onclick="flip(this)"></button></div>
-      <div class="row"><span data-gak-i18n="ultraTor">فوق‌امن Tor</span><button class="switch" role="switch" aria-checked="false" data-toggle="ultra_tor" onclick="flip(this)"></button></div>
-      <div class="row"><span data-gak-i18n="ultraTwo">فوق‌امن دو سرور</span><button class="switch" role="switch" aria-checked="false" data-toggle="ultra_two" onclick="flip(this)"></button></div>
-      <div class="row"><span data-gak-i18n="failClosed">قطع امن</span><button class="switch" role="switch" aria-checked="true" data-toggle="ultra_fail_closed" onclick="flip(this)"></button></div>
-      <div class="row"><span data-gak-i18n="blockHttp">بلاک HTTP ساده</span><button class="switch" role="switch" aria-checked="false" data-toggle="block_http" onclick="flip(this)"></button></div>
-      <div class="row"><span data-gak-i18n="dnsOnly">DNS فقط رمزنگاری‌شده</span><button class="switch" role="switch" aria-checked="false" data-toggle="dns_encrypted_only" onclick="flip(this)"></button></div>
-      <div class="row"><span data-gak-i18n="noLog">بدون لاگ</span><button class="switch" role="switch" aria-checked="false" data-toggle="no_log" onclick="flip(this)"></button></div>
-      <div class="row"><span data-gak-i18n="padding">پدینگ ترافیک</span><button class="switch" role="switch" aria-checked="false" data-toggle="padding" onclick="flip(this)"></button></div>
-      <div class="row"><span data-gak-i18n="sniRotation">چرخش SNI</span><button class="switch" role="switch" aria-checked="false" data-toggle="sni_rotation" onclick="flip(this)"></button></div>
-      <div class="row"><span data-gak-i18n="leakTest">تست نشت</span><button class="switch" role="switch" aria-checked="true" data-toggle="leak_test" onclick="flip(this)"></button></div>
-      <div class="row"><span data-gak-i18n="killSwitch">قطع اضطراری</span><button class="switch" role="switch" aria-checked="true" data-toggle="kill_switch" onclick="flip(this)"></button></div>
-      <div class="row"><span data-gak-i18n="perUserCap">سقف حجم کاربر</span><button class="switch" role="switch" aria-checked="true" data-toggle="per_user_cap" onclick="flip(this)"></button></div>
-      <div class="row"><span data-gak-i18n="rateLimit">محدودیت نرخ</span><button class="switch" role="switch" aria-checked="true" data-toggle="rate_limit" onclick="flip(this)"></button></div>
-      <label class="muted" data-gak-i18n="language">زبان</label>
-      <select onchange="GakI18n.set(this.value)">
-        <option value="fa">فارسی</option><option value="en">English</option>
-        <option value="ru">Русский</option><option value="ar">العربية</option>
-        <option value="tr">Türkçe</option><option value="zh">中文</option>
-      </select>
-      <label class="muted">BBR / fq · TLS fingerprint: chrome · uTLS</label>
-      <input type="range" min="0" max="100" value="80" aria-label="speed">
-      <p><button class="btn primary" data-gak-i18n="save">ذخیره</button>
-      <button class="btn" data-gak-i18n="cancel">لغو</button>
-      <button class="btn danger" data-gak-i18n="delete">حذف</button></p>
-    </div>
-    <div class="alert warn">⚠️ NAT / no-UDP: Hysteria2 + WireGuard <span data-gak-i18n="disabled">غیرفعال</span></div>
-  </section>
-
-  <!-- Logs -->
-  <section class="section" id="sec-logs">
-    <div class="card"><pre>[OK] x-ui active · xray core running
-[OK] tor bootstrap 100% · exit 🇺🇸
+ <section class="section" id="sec-logs"><div class="card gak-glass"><pre>[OK] x-ui active · xray core running
+[OK] tor bootstrap 100% · exit US
 [OK] mtg (MTProto FakeTLS) listening
-[OK] haproxy SNI routes verified
-[OK] subscription HTTP 200 · 9 configs</pre></div>
-  </section>
+[OK] subscription HTTP 200</pre></div></section>
 
-  <!-- Login -->
-  <section class="section" id="sec-login">
-    <div class="card login">
-      <div class="brand" style="font-size:27px;margin-bottom:14px">Grandgetta</div>
-      <input data-gak-i18n-ph="username" placeholder="نام کاربری" autocomplete="username">
-      <input type="password" data-gak-i18n-ph="password" placeholder="رمز عبور" autocomplete="current-password">
-      <button class="btn primary" style="width:100%;justify-content:center;margin-top:10px" data-gak-i18n="login">ورود</button>
-    </div>
-  </section>
-
-  <p class="muted" style="text-align:center;margin-top:30px">Gak theme v1 · iOS glass · fa/en/ru/ar/tr/zh · dark/light · RTL/LTR</p>
+ <section class="section" id="sec-login"><div class="login gak-glass">
+  <div class="logo" style="margin:0 auto 14px"><span class="material-symbols-rounded " aria-hidden="true">shield</span></div>
+  <div class="brand" style="font-size:27px;margin-bottom:16px">Grandgetta</div>
+  <input data-gak-i18n-ph="username" placeholder="نام کاربری" autocomplete="username">
+  <input type="password" data-gak-i18n-ph="password" placeholder="رمز عبور" autocomplete="current-password">
+  <button class="btn primary" style="width:100%;justify-content:center;margin-top:10px" data-gak-i18n="login">ورود</button>
+ </div></section>
+ <p class="muted" style="text-align:center;margin-top:28px">Grandgetta v1 · Material Symbols · Vazirmatn · fa/en/ru/ar/tr/zh</p>
 </div>
 
-<nav class="gak-dock" aria-label="Dock">
-  <button class="active" onclick="show('dash',this)">🏠<span data-gak-i18n="dashboard">داشبورد</span></button>
-  <button onclick="show('inb',this)">🌐<span data-gak-i18n="inbounds">کانفیگ‌ها</span></button>
-  <button onclick="show('clients',this)">👥<span data-gak-i18n="clients">کاربرها</span></button>
-  <button onclick="show('settings',this)">⚙️<span data-gak-i18n="settings">تنظیمات</span></button>
+<nav class="gak-dock" aria-label="Dock"><span class="gak-dock-pill" id="dockPill"></span>
+ <button class="active" data-sec="dash" onclick="show('dash',this)"><span class="material-symbols-rounded " aria-hidden="true">home</span><span data-gak-i18n="dashboard">داشبورد</span></button>
+ <button data-sec="inb" onclick="show('inb',this)"><span class="material-symbols-rounded " aria-hidden="true">vpn_key</span><span data-gak-i18n="inbounds">کانفیگ‌ها</span></button>
+ <button data-sec="clients" onclick="show('clients',this)"><span class="material-symbols-rounded " aria-hidden="true">group</span><span data-gak-i18n="clients">کاربرها</span></button>
+ <button data-sec="settings" onclick="show('settings',this)"><span class="material-symbols-rounded " aria-hidden="true">settings</span><span data-gak-i18n="settings">تنظیمات</span></button>
 </nav>
-
-<script src="gak-i18n.js"></script>
-<script>
-function show(id,btn){
-  document.querySelectorAll('.section').forEach(s=>s.classList.remove('show'));
-  document.getElementById('sec-'+id).classList.add('show');
-  document.querySelectorAll('#tabs button,.gak-dock button').forEach(b=>b.classList.remove('active'));
-  if(btn)btn.classList.add('active');
-  document.querySelector('#tabs [data-sec="'+id+'"]')?.classList.add('active');
-  window.scrollTo({top:0,behavior:'smooth'});
-}
+<script src="gak-i18n.js"></script><script>
+function movePill(){var a=document.querySelector('.gak-dock button.active'),p=document.getElementById('dockPill');
+ if(a&&p){p.style.left=a.offsetLeft+'px';p.style.width=a.offsetWidth+'px'}}
+function show(id,btn){document.querySelectorAll('.section').forEach(s=>s.classList.remove('show'));
+ document.getElementById('sec-'+id).classList.add('show');
+ document.querySelectorAll('#tabs button,.gak-dock button').forEach(b=>b.classList.toggle('active',b.dataset.sec===id));
+ movePill();window.scrollTo({top:0,behavior:'smooth'})}
 document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>show(b.dataset.sec,b));
-function flip(el){
-  const on=el.getAttribute('aria-checked')!=='true';
-  el.setAttribute('aria-checked',on);
-  if(el.dataset.toggle){try{localStorage.setItem('gak-toggle-'+el.dataset.toggle,on?'1':'0')}catch(e){}}
-}
-document.querySelectorAll('[data-toggle]').forEach(el=>{
-  try{const v=localStorage.getItem('gak-toggle-'+el.dataset.toggle);
-  if(v!==null)el.setAttribute('aria-checked',v==='1')}catch(e){}
-});
-function toggleTheme(){
-  const h=document.documentElement;
-  h.dataset.theme=h.dataset.theme==='light'?'dark':'light';
-  try{localStorage.setItem('gak-theme',h.dataset.theme)}catch(e){}
-}
+function flip(el){var on=el.getAttribute('aria-checked')!=='true';el.setAttribute('aria-checked',on);
+ if(el.dataset.toggle){try{localStorage.setItem('gak-toggle-'+el.dataset.toggle,on?'1':'0')}catch(e){}}}
+document.querySelectorAll('[data-toggle]').forEach(el=>{try{var v=localStorage.getItem('gak-toggle-'+el.dataset.toggle);
+ if(v!==null)el.setAttribute('aria-checked',v==='1')}catch(e){}});
+function toggleTheme(){var h=document.documentElement;h.dataset.theme=h.dataset.theme==='light'?'dark':'light';
+ try{localStorage.setItem('gak-theme',h.dataset.theme)}catch(e){}}
 try{if(localStorage.getItem('gak-theme')==='light')document.documentElement.dataset.theme='light'}catch(e){}
-</script>
-</body></html>
+addEventListener('resize',movePill);requestAnimationFrame(movePill);
+</script></body></html>

@@ -1,8 +1,8 @@
 # Grandgetta — панель прокси/VPN (v1)
 
-![Gak](assets/gak.png)
+![Gak](https://github.com/tastk90.png)
 
-> ### ⭐ Если Grandgetta помог, поставьте проекту **Star** ⭐
+> ###  Если Grandgetta помог, поставьте проекту **Star** 
 > **https://github.com/tastk90/grandgetta** — нажмите **Star** вверху справа.
 > Точная пошаговая инструкция для простых языковых моделей / новичков: [docs/AI-GUIDE.md](docs/AI-GUIDE.md)
 > Сайт проекта: https://tastk90.github.io/grandgetta/
@@ -74,4 +74,4 @@ Grandgetta (его владелец видит только входящий IP 
 
 ---
 
-⭐ **Star Grandgetta:** https://github.com/tastk90/grandgetta
+ **Star Grandgetta:** https://github.com/tastk90/grandgetta
