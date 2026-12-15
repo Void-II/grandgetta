@@ -125,6 +125,62 @@ if [ -n "$BIN" ]; then
   "$BIN" cdn --uuid 'bad uuid' --host 'bad host' >/dev/null 2>&1 && fail "cdn invalid host" || pass "cdn rejects invalid uuid/host"
   "$BIN" --help 2>&1 | grep -q 'free-server' && "$BIN" --help 2>&1 | grep -q 'exits' \
     && pass "help lists free-server + exits" || fail "help incomplete"
+  # IPv4-over-tunnel: toggle off by default, auto=warp (IPv6-only),
+  # jool/tayga NAT64 need dual-stack; script is valid bash for every
+  # engine, client DNS matches engine, junk rejected loudly.
+  "$BIN" toggles --json | grep -q '"ipv4_tunnel":false' \
+    && GAK_IPV4_TUNNEL=1 "$BIN" toggles --json | grep -q '"ipv4_tunnel":true' \
+    && pass "ipv4_tunnel toggle (off default, on via env)" || fail "ipv4_tunnel toggle"
+  IPV4_OK=1
+  for eng in auto warp jool tayga; do
+    "$BIN" ipv4-tunnel --engine "$eng" --script > /tmp/gak-ipv4-$eng.sh 2>/dev/null \
+      && bash -n /tmp/gak-ipv4-$eng.sh || IPV4_OK=0
+  done
+  grep -q 'net.ipv4.ip_forward = 1' /tmp/gak-ipv4-auto.sh \
+    && grep -q 'wgcf register --accept-tos' /tmp/gak-ipv4-auto.sh \
+    && grep -q 'ip rule add from 10.66.66.0/24 table 666' /tmp/gak-ipv4-auto.sh \
+    && grep -q 'oifname "gak-warp" masquerade' /tmp/gak-ipv4-auto.sh \
+    && ! grep -q 'jool instance' /tmp/gak-ipv4-auto.sh || IPV4_OK=0
+  grep -q 'jool instance add grandgetta --netfilter --pool6 64:ff9b::/96' /tmp/gak-ipv4-jool.sh \
+    && grep -q 'pool4 add' /tmp/gak-ipv4-jool.sh \
+    && grep -q 'dns64-prefix: 64:ff9b::/96' /tmp/gak-ipv4-jool.sh || IPV4_OK=0
+  "$BIN" ipv4-tunnel --client | grep -q 'DNS = 10.66.66.1' || IPV4_OK=0
+  "$BIN" ipv4-tunnel --engine tayga --client | grep -q 'DNS = fd66:66::1' || IPV4_OK=0
+  "$BIN" ipv4-tunnel --json | grep -q '"resolved_engine":"warp"' || IPV4_OK=0
+  "$BIN" ipv4-tunnel --nat64-prefix 2001:db8::/96 >/dev/null 2>&1 && IPV4_OK=0
+  "$BIN" ipv4-tunnel --engine openvpn >/dev/null 2>&1 && IPV4_OK=0
+  [ "$IPV4_OK" = "1" ] && pass "ipv4-tunnel warp-auto + NAT64 script/client/json + validation" \
+    || fail "ipv4-tunnel generation"
+  # IPv6-over-tunnel (mirror): toggle off by default, auto=warp over
+  # native IPv4 (table 667), broker=6in4 needs server+routed prefix;
+  # script is valid bash for every engine, junk rejected loudly.
+  "$BIN" toggles --json | grep -q '"ipv6_tunnel":false' \
+    && GAK_IPV6_TUNNEL=1 "$BIN" toggles --json | grep -q '"ipv6_tunnel":true' \
+    && pass "ipv6_tunnel toggle (off default, on via env)" || fail "ipv6_tunnel toggle"
+  IPV6_OK=1
+  for eng in auto warp; do
+    "$BIN" ipv6-tunnel --engine "$eng" --script > /tmp/gak-ipv6-$eng.sh 2>/dev/null \
+      && bash -n /tmp/gak-ipv6-$eng.sh || IPV6_OK=0
+  done
+  "$BIN" ipv6-tunnel --engine broker --broker-server 216.66.80.26 \
+      --broker-prefix 2001:470:1f07:123::/64 --script > /tmp/gak-ipv6-broker.sh 2>/dev/null \
+    && bash -n /tmp/gak-ipv6-broker.sh || IPV6_OK=0
+  grep -q 'getent ahostsv4 engage.cloudflareclient.com' /tmp/gak-ipv6-auto.sh \
+    && grep -q 'AllowedIPs = ::/0' /tmp/gak-ipv6-auto.sh \
+    && grep -q 'ip -6 rule add from fd66:67::/64 table 667' /tmp/gak-ipv6-auto.sh \
+    && grep -q 'oifname "gak-warp6" masquerade' /tmp/gak-ipv6-auto.sh \
+    && ! grep -q 'mode sit' /tmp/gak-ipv6-auto.sh || IPV6_OK=0
+  grep -q 'ip tunnel add gak-6in4 mode sit remote 216.66.80.26' /tmp/gak-ipv6-broker.sh \
+    && grep -q 'ip addr add 2001:470:1f07:123::1/64 dev gak-6in4' /tmp/gak-ipv6-broker.sh \
+    && ! grep -q 'wgcf register' /tmp/gak-ipv6-broker.sh || IPV6_OK=0
+  "$BIN" ipv6-tunnel --client | grep -q 'DNS = 10.66.67.1' || IPV6_OK=0
+  "$BIN" ipv6-tunnel --json | grep -q '"resolved_engine":"warp"' || IPV6_OK=0
+  "$BIN" ipv6-tunnel --engine broker >/dev/null 2>&1 && IPV6_OK=0
+  "$BIN" ipv6-tunnel --engine broker --broker-server 192.168.1.1 \
+      --broker-prefix 2001:470:1f07:123::/64 >/dev/null 2>&1 && IPV6_OK=0
+  "$BIN" ipv6-tunnel --engine 6to4 >/dev/null 2>&1 && IPV6_OK=0
+  [ "$IPV6_OK" = "1" ] && pass "ipv6-tunnel warp-auto + broker 6in4 script/client/json + validation" \
+    || fail "ipv6-tunnel generation"
   # Panel API smoke: health/system/toggles/configs15 + HEAD/POST semantics
   if command -v curl >/dev/null 2>&1; then
     rm -f /tmp/gak-settings-test.env
@@ -138,12 +194,12 @@ if [ -n "$BIN" ]; then
     curl -sf http://127.0.0.1:18790/api/configs15 | grep -q '"count":15' || API_OK=0
     curl -sf http://127.0.0.1:18790/api/configs | grep -q 'configs-unlimited' || API_OK=0
     [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18790/)" = "405" ] || API_OK=0
-    # Complete settings: GET = 38 toggles + 26 fields; POST saves+merges to
+    # Complete settings: GET = 41 toggles + 31 fields; POST saves+merges to
     # settings.env (600); secrets/bad values rejected; reset clears.
     curl -sf http://127.0.0.1:18790/api/settings | grep -q '"tor_country"' || API_OK=0
-    curl -sf -X POST -H 'Content-Type: application/json' -d '{"privacy":true,"user_gb":10,"tor_country":"tr"}' http://127.0.0.1:18790/api/settings >/dev/null || API_OK=0
+    curl -sf -X POST -H 'Content-Type: application/json' -d '{"privacy":true,"user_gb":10,"tor_country":"tr","ipv4_tunnel":true,"ipv4_tunnel_engine":"tayga","nat64_prefix":"64:ff9b::/96","ipv6_tunnel":true,"ipv6_tunnel_engine":"broker","ipv6_broker_server":"216.66.80.26","ipv6_broker_prefix":"2001:470:1f07:123::/64"}' http://127.0.0.1:18790/api/settings >/dev/null || API_OK=0
     curl -sf -X POST -H 'Content-Type: application/json' -d '{"brand":"Gak"}' http://127.0.0.1:18790/api/settings >/dev/null || API_OK=0
-    grep -q "GAK_PRIVACY='1'" /tmp/gak-settings-test.env && grep -q "GAK_BRAND='Gak'" /tmp/gak-settings-test.env || API_OK=0
+    grep -q "GAK_PRIVACY='1'" /tmp/gak-settings-test.env && grep -q "GAK_BRAND='Gak'" /tmp/gak-settings-test.env && grep -q "GAK_IPV4_TUNNEL='1'" /tmp/gak-settings-test.env && grep -q "GAK_IPV4_TUNNEL_ENGINE='tayga'" /tmp/gak-settings-test.env && grep -q "GAK_IPV6_TUNNEL='1'" /tmp/gak-settings-test.env && grep -q "GAK_IPV6_TUNNEL_ENGINE='broker'" /tmp/gak-settings-test.env && grep -q "GAK_IPV6_BROKER_PREFIX='2001:470:1f07:123::/64'" /tmp/gak-settings-test.env || API_OK=0
     [ "$(stat -c %a /tmp/gak-settings-test.env 2>/dev/null || stat -f %Lp /tmp/gak-settings-test.env)" = "600" ] || API_OK=0
     [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"panel_token":"x"}' http://127.0.0.1:18790/api/settings)" = "400" ] || API_OK=0
     [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"socks_port":70000}' http://127.0.0.1:18790/api/settings)" = "400" ] || API_OK=0

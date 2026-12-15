@@ -36,7 +36,7 @@ All settings use environment variables (env) or command-line flags. Never put se
 
 ## Panel settings page (complete)
 
-The panel settings page covers **everything**: all 38 toggles plus every
+The panel settings page covers **everything**: all 39 toggles plus every
 non-secret field above (profile, brand, domains, support ID, per-user
 defaults, budgets, DNS service/adblock/public, proxy + ports, MTProto
 domain, WireGuard port, WARP, Tor country/strict, Reality destination,
@@ -116,6 +116,14 @@ Every feature has its own switch: env, flag, UI switch, and for ultra even per u
 | `proto_cdn` | `GAK_PROTO_CDN` | True | proto_cdn |
 | `proto_warp` | `GAK_PROTO_WARP` | True | proto_warp |
 | `proto_tor_exit` | `GAK_PROTO_TOR_EXIT` | True | proto_tor_exit |
+| `proto_stealth` | `GAK_PROTO_STEALTH` | False | WireGuard over WSS/443 (WStunnel), opt-in; needs domain + TLS cert, see `grandgetta stealth` |
+| `ipv4_tunnel` | `GAK_IPV4_TUNNEL` | False | IPv4-over-tunnel for IPv6-only nodes: WARP outbound (auto) or NAT64 Jool/Tayga on dual-stack + local Unbound + WireGuard private IPv4 + ip_forward/masquerade, opt-in; needs root, see `grandgetta ipv4-tunnel` and docs/en/ipv4-tunnel.md |
+| `ipv4_tunnel_engine` | `GAK_IPV4_TUNNEL_ENGINE` | auto | IPv4 egress engine: auto (= warp, IPv6-only), warp, jool, tayga (NAT64, dual-stack only) |
+| `nat64_prefix` | `GAK_NAT64_PREFIX` | 64:ff9b::/96 | NAT64/DNS64 prefix (well-known, or a /96 inside local-use 64:ff9b:1::/48) |
+| `ipv6_tunnel` | `GAK_IPV6_TUNNEL` | False | IPv6-over-tunnel for IPv4-only nodes (mirror of ipv4_tunnel): WARP outbound (auto) or 6in4 broker + local Unbound + WireGuard ULA + ip_forward/masquerade, opt-in; needs root, see `grandgetta ipv6-tunnel` and docs/en/ipv6-tunnel.md |
+| `ipv6_tunnel_engine` | `GAK_IPV6_TUNNEL_ENGINE` | auto | IPv6 egress engine: auto (= warp, IPv4-only), warp, broker (6in4, public IPv4 + protocol 41) |
+| `ipv6_broker_server` | `GAK_IPV6_BROKER_SERVER` | | 6in4 server public IPv4 (broker engine) |
+| `ipv6_broker_prefix` | `GAK_IPV6_BROKER_PREFIX` | | Routed global IPv6 prefix /48../64 (broker engine) |
 
 Protocols have separate switches too: `GAK_PROTO_REALITY`, `GAK_PROTO_XHTTP`, `GAK_PROTO_GRPC`, `GAK_PROTO_TROJAN`, `GAK_PROTO_SS2022`, `GAK_PROTO_HYSTERIA2`, `GAK_PROTO_WIREGUARD`, `GAK_PROTO_TUIC`, `GAK_PROTO_MTPROTO`, `GAK_PROTO_SOCKS`, `GAK_PROTO_HTTP_PROXY`, `GAK_PROTO_CDN`, `GAK_PROTO_WARP`, `GAK_PROTO_TOR_EXIT` (default on; plain SOCKS/HTTP default off inside Privacy).
 

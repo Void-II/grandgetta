@@ -2603,7 +2603,10 @@ pub fn build_inbounds(cfg: &BootCfg, privk: &str, pubk: &str, sub_id: &str, tor_
                     ("pass", J::s(&proxy_pass))])]))]),
             tcp_none, "inbound-http-proxy", cfg.privacy));
     }
-    if env_or("GAK_WG", "") == "1" {
+    // Stealth (WireGuard over WSS/443) forwards to this inbound, so
+    // enabling it implies the WireGuard inbound too.
+    if env_or("GAK_WG", "") == "1" || env_or("GAK_PROTO_STEALTH", "") == "1"
+        || env_or("GAK_STEALTH", "") == "1" {
         let wg_port: u16 = env_or("GAK_WG_PORT", "51820").parse().unwrap_or(51820);
         plan.push(inbound_payload(&format!("{}-WireGuard", cfg.brand), wg_port, "wireguard",
             obj(vec![("mtu", J::Num(1420.0)),

@@ -67,6 +67,9 @@ var registry = []spec{
 	{"proto_cdn", "GAK_PROTO_CDN", true, nil},
 	{"proto_warp", "GAK_PROTO_WARP", true, nil},
 	{"proto_tor_exit", "GAK_PROTO_TOR_EXIT", true, nil},
+	{"proto_stealth", "GAK_PROTO_STEALTH", false, nil},
+	{"ipv4_tunnel", "GAK_IPV4_TUNNEL", false, nil},
+	{"ipv6_tunnel", "GAK_IPV6_TUNNEL", false, nil},
 }
 
 func resolve() (map[string]interface{}, error) {

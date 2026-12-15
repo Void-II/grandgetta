@@ -2,12 +2,12 @@
 //! shell agent logic.
 //!
 //! Optimized: static toggle registry (zero allocation to build it),
-//! `&'static str` choices, env read only for the 38 known keys,
+//! `&'static str` choices, env read only for the 41 known keys,
 //! allocation-free parsing, pre-sized JSON buffers, a fixed 4-thread
 //! panel server with a small static-file cache.
 //!
 //! Commands:
-//!   grandgetta toggles [--json]     resolve all 38 toggles from env
+//!   grandgetta toggles [--json]     resolve all 41 toggles from env
 //!   grandgetta intake --budget 0 --users 5 --goal personal [--root] [--domain]
 //!   grandgetta plan [--privacy] [--ultra tor|two-server|auto]
 //!   grandgetta cdn --uuid U --host H   CDN configs (origin IP absent)
@@ -16,7 +16,11 @@
 //!   grandgetta serve [--port 8787] [--root ui]   panel HTTP server
 //!   grandgetta version
 mod carrier;
+mod stealth;
+mod ipv4tunnel;
+mod ipv6tunnel;
 mod helpers;
+mod service;
 mod update;
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -57,7 +61,7 @@ const fn c(name: &'static str, env: &'static str, def: &'static str, choices: &'
     Spec { name, env, def: Some(Val::Choice(def)), choices: Some(choices) }
 }
 /// Static registry: built at compile time, zero runtime allocation.
-static REGISTRY: [Spec; 38] = [
+static REGISTRY: [Spec; 41] = [
     b("privacy", "GAK_PRIVACY", Some(false)),
     b("block_http", "GAK_BLOCK_HTTP", None),
     b("dns_encrypted_only", "GAK_DNS_ENCRYPTED_ONLY", None),
@@ -96,6 +100,9 @@ static REGISTRY: [Spec; 38] = [
     b("proto_cdn", "GAK_PROTO_CDN", Some(true)),
     b("proto_warp", "GAK_PROTO_WARP", Some(true)),
     b("proto_tor_exit", "GAK_PROTO_TOR_EXIT", Some(true)),
+    b("proto_stealth", "GAK_PROTO_STEALTH", Some(false)), // WireGuard over WSS/443, opt-in
+    b("ipv4_tunnel", "GAK_IPV4_TUNNEL", Some(false)), // IPv4 egress for IPv6-only nodes (auto=warp), opt-in
+    b("ipv6_tunnel", "GAK_IPV6_TUNNEL", Some(false)), // IPv6 egress for IPv4-only nodes (auto=warp, broker=6in4), opt-in
 ];
 fn parse(spec: &Spec, raw: &str) -> Result<Val, String> {
     let raw = raw.trim();
@@ -111,7 +118,7 @@ fn parse(spec: &Spec, raw: &str) -> Result<Val, String> {
         Err(format!("{}: not a boolean: {raw:?}", spec.name))
     }
 }
-/// `env` is a lookup so production reads only the 38 known keys
+/// `env` is a lookup so production reads only the 41 known keys
 /// instead of collecting the whole process environment.
 fn resolve(env: &dyn Fn(&str) -> Option<String>, overrides: &HashMap<String, String>)
     -> Result<Vec<(&'static str, Val)>, String> {
@@ -178,7 +185,7 @@ fn toggles_json(t: &[(&'static str, Val)]) -> String {
     s
 }
 
-// ---------- settings (complete: 38 toggles + every non-toggle field) ----------
+// ---------- settings (complete: 41 toggles + every non-toggle field) ----------
 // The UI settings page must cover ALL configuration, not only toggles.
 // Non-secret fields only: secrets (panel token, proxy password, WG key,
 // signing key, backup passphrase) are NEVER accepted or returned here.
@@ -213,6 +220,11 @@ static FIELDS: &[Field] = &[
     f("reality_dest", "GAK_REALITY_DEST", Kind::Text),
     f("panel_port", "GAK_PANEL_PORT", Kind::Port),
     f("workers", "GAK_WORKERS", Kind::Num),
+    f("ipv4_tunnel_engine", "GAK_IPV4_TUNNEL_ENGINE", Kind::Choice(&["", "auto", "warp", "jool", "tayga"])),
+    f("nat64_prefix", "GAK_NAT64_PREFIX", Kind::Text),
+    f("ipv6_tunnel_engine", "GAK_IPV6_TUNNEL_ENGINE", Kind::Choice(&["", "auto", "warp", "broker"])),
+    f("ipv6_broker_server", "GAK_IPV6_BROKER_SERVER", Kind::Text),
+    f("ipv6_broker_prefix", "GAK_IPV6_BROKER_PREFIX", Kind::Text),
 ];
 fn settings_path(root: &Path) -> PathBuf {
     match std::env::var("GAK_SETTINGS_FILE") {
@@ -739,7 +751,11 @@ fn main() {
     let code = match cmd {
         "version" => { println!("grandgetta {VERSION} (rust core)"); 0 }
         "update" => update::run(&args),
+        "service" => service::run(&args, serve),
         "carrier" => carrier::run(&args),
+        "stealth" => stealth::run(&args),
+        "ipv4-tunnel" => ipv4tunnel::run(&args),
+        "ipv6-tunnel" => ipv6tunnel::run(&args),
         "settings" => {
             load_settings_file(Path::new("ui"));
             match settings_json() {
@@ -814,7 +830,7 @@ fn main() {
         other => match helpers::run(other, &args) {
             Some(code) => code,
             None => {
-                let help = format!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | settings | intake | intake-full | smart | probe | free-server | exits | privacy | multilayer | ip-shield | plan | cdn | check | checker | gen | bootstrap [--plan] | agent | apply | backup | configs | configs15 | carrier detect|order|profiles | update [check|apply|auto on|off|status] | shared-hosting [--wsgi] | guard cap|rate|padding|sni|fingerprint|kill-switch|leak | fingerprint | serve [--bind IP] [--port N] [--root DIR] | version");
+                let help = format!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | settings | intake | intake-full | smart | probe | free-server | exits | privacy | multilayer | ip-shield | plan | cdn | check | checker | gen | bootstrap [--plan] | agent | apply | backup | configs | configs15 | carrier detect|order|profiles | stealth [--domain D] | ipv4-tunnel [--engine auto|warp|jool|tayga] [--script|--json|--client] | ipv6-tunnel [--engine auto|warp|broker] [--script|--json|--client] | update [check|apply|auto on|off|status] | shared-hosting [--wsgi] | guard cap|rate|padding|sni|fingerprint|kill-switch|leak | fingerprint | serve [--bind IP] [--port N] [--root DIR] | service [--bind IP] [--port N] [--root DIR] (Windows Service) | version");
                 if ["help", "--help", "-h"].contains(&other) { println!("{help}"); 0 }
                 else { eprintln!("unknown command: {other}\n{help}"); 2 }
             }
@@ -830,9 +846,9 @@ mod tests {
         let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         move |k: &str| map.get(k).cloned()
     }
-    #[test] fn registry_has_38() { assert_eq!(REGISTRY.len(), 38); }
+    #[test] fn registry_has_41() { assert_eq!(REGISTRY.len(), 41); }
     #[test] fn settings_fields_complete_and_secret_free() {
-        assert_eq!(FIELDS.len(), 26);
+        assert_eq!(FIELDS.len(), 31);
         for x in FIELDS {
             assert!(!x.env.contains("TOKEN") && !x.env.contains("PASS")
                 && !x.env.contains("SECRET") && !x.env.contains("KEY"), "{}", x.env);

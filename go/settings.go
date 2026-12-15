@@ -1,7 +1,7 @@
 package main
 
 // Complete settings API, same contract as the Rust core:
-// GET/POST /api/settings (38 toggles + 26 non-secret fields),
+// GET/POST /api/settings (41 toggles + 31 non-secret fields),
 // POST /api/settings/reset. Secrets are never accepted or returned.
 
 import (
@@ -46,6 +46,11 @@ var fields = []fieldSpec{
 	{"reality_dest", "GAK_REALITY_DEST", "text", nil},
 	{"panel_port", "GAK_PANEL_PORT", "port", nil},
 	{"workers", "GAK_WORKERS", "num", nil},
+	{"ipv4_tunnel_engine", "GAK_IPV4_TUNNEL_ENGINE", "choice", []string{"", "auto", "warp", "jool", "tayga"}},
+	{"nat64_prefix", "GAK_NAT64_PREFIX", "text", nil},
+	{"ipv6_tunnel_engine", "GAK_IPV6_TUNNEL_ENGINE", "choice", []string{"", "auto", "warp", "broker"}},
+	{"ipv6_broker_server", "GAK_IPV6_BROKER_SERVER", "text", nil},
+	{"ipv6_broker_prefix", "GAK_IPV6_BROKER_PREFIX", "text", nil},
 }
 
 func settingsPath(root string) string {
