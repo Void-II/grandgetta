@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 # Grandgetta — healthcheck. Prints PASS/FAIL per check; exit code = #failures.
-# Safe to run anytime (read-only). Cron example (alert only on failure):
+# Safe to run anytime (read-only by default). Cron example (alert only):
 #   */15 * * * * bash /usr/local/share/gak-panel/scripts/healthcheck.sh >/tmp/gak-health.txt || cat /tmp/gak-health.txt
+# With --heal it first runs autoheal.sh, which actually restarts dead
+# services (system units + no-root pidfile services), then re-checks.
 set -uo pipefail
+if [ "${1:-}" = "--heal" ]; then
+  bash "$(cd "$(dirname "$0")" && pwd)/autoheal.sh" || true
+fi
 FAIL=0
 pass() { printf 'PASS  %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*"; FAIL=$((FAIL + 1)); }
 skip() { printf 'SKIP  %s\n' "$*"; }
 
 # Services (only those installed)
-for s in x-ui tor gak-mtproto gak-dns haproxy nginx; do
+for s in x-ui sing-box xray grandgetta tor gak-mtproto gak-dns haproxy nginx; do
   if systemctl list-unit-files "$s.service" >/dev/null 2>&1 && \
      systemctl list-unit-files "$s.service" 2>/dev/null | grep -q "$s"; then
     systemctl is-active --quiet "$s" && pass "service $s active" || fail "service $s NOT active"
@@ -49,13 +54,45 @@ DISK_PCT="$(df / | awk 'NR==2 {gsub("%","",$5); print $5}')"
 RAM_PCT="$(free | awk 'NR==2 {printf "%d", $3*100/$2}')"
 [ "${RAM_PCT:-0}" -lt 95 ] && pass "RAM ${RAM_PCT}% used" || fail "RAM ${RAM_PCT}% used"
 
-# Panel DB backup freshness (weekly cron)
-if ls /root/gak-backups/*/x-ui.db >/dev/null 2>&1; then
-  NEWEST="$(ls -t /root/gak-backups/*/x-ui.db | head -1)"
+# No-root pidfile services (panel/singbox/xray/... in ~/.gak-panel):
+# report dead ones; --heal / autoheal restarts them.
+BASE="${GAK_HOME:-$HOME/.gak-panel}"
+if [ -f "$BASE/services.conf" ]; then
+  while IFS='|' read -r name _command; do
+    [ -z "$name" ] && continue
+    case "$name" in \#*) continue ;; esac
+    pidf="$BASE/run/$name.pid"; alive=0
+    if [ -f "$pidf" ]; then
+      read -r pid start < "$pidf" 2>/dev/null || pid=""
+      case "${pid:-}" in ''|*[!0-9]*) pid="" ;; esac
+      if [ -n "$pid" ] && [ -n "${start:-}" ] && kill -0 "$pid" 2>/dev/null; then
+        stat_line="$(cat "/proc/$pid/stat" 2>/dev/null || echo '')"
+        rest="${stat_line##*) }"
+        # shellcheck disable=SC2086
+        set -- $rest
+        [ "${20:-}" = "$start" ] && alive=1
+      fi
+    fi
+    [ "$alive" = 1 ] && pass "no-root service $name running (pid $pid)" \
+      || fail "no-root service $name DEAD (pidfile check) — heal: bash scripts/healthcheck.sh --heal"
+  done <<EOF
+$(grep -vE '^\s*(#|$)' "$BASE/services.conf" 2>/dev/null || true)
+EOF
+fi
+
+# Encrypted backup freshness (weekly cron). Plaintext copies are a FAIL:
+# encrypted_backup is on by default, so a plaintext DB/archive on disk
+# means an old or misconfigured backup path.
+BACKUP_DIR="${GAK_BACKUP_DIR:-/root/gak-backups}"
+for plain in "$BACKUP_DIR"/gak-backup-*.tar.gz "$BACKUP_DIR"/*/x-ui.db; do
+  [ -f "$plain" ] && fail "PLAINTEXT backup on disk: $plain — run gakctl.sh backup (encrypted) and remove the plaintext copy"
+done
+if ls "$BACKUP_DIR"/*.tar.gz.enc >/dev/null 2>&1; then
+  NEWEST="$(ls -t "$BACKUP_DIR"/*.tar.gz.enc | head -1)"
   AGE_D=$(( ( $(date +%s) - $(stat -c %Y "$NEWEST") ) / 86400 ))
-  [ "$AGE_D" -le 8 ] && pass "panel backup ${AGE_D}d old" || fail "panel backup ${AGE_D}d old — backup cron broken?"
+  [ "$AGE_D" -le 8 ] && pass "encrypted panel backup ${AGE_D}d old" || fail "encrypted panel backup ${AGE_D}d old — backup cron broken or passphrase missing in /etc/gak-panel/backup.env?"
 else
-  skip "no panel backup yet (run: gakctl.sh backup)"
+  skip "no encrypted panel backup yet (set passphrase in /etc/gak-panel/backup.env mode 0600, run: gakctl.sh backup)"
 fi
 
 echo "----"

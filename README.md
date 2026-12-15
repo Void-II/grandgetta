@@ -6,7 +6,7 @@
 
 **A smart, fully free, multilayer proxy/VPN panel — built by Gak**
 
-[![Version](https://img.shields.io/badge/version-v1.0.5-blue)](VERSION)
+[![Version](https://img.shields.io/badge/version-v1.0.6-blue)](VERSION)
 [![Free](https://img.shields.io/badge/free-for%20everyone-brightgreen)](LICENSE.md)
 [![Rust](https://img.shields.io/badge/core-Rust-orange)](rust/)
 [![Stars](https://img.shields.io/github/stars/tastk90/grandgetta?style=social)](https://github.com/tastk90/grandgetta/stargazers)
@@ -21,7 +21,7 @@
 
 **Fully free for everyone** — personal and commercial use alike, no paid tier, no per-server fee, no user cap from us. Please keep the Gak credit / “Powered by Grandgetta”.
 
-Grandgetta is a smart, agent-friendly proxy/VPN panel with its own Rust core. The standalone Rust panel includes a Persian subscription page and server dashboard. The optional root installer can set up the GPL-3.0 3x-ui core underneath; see [LICENSE.md](LICENSE.md). Current version: **v1.0.5** (see [CHANGELOG.md](CHANGELOG.md) and [Releases](https://github.com/tastk90/grandgetta/releases)).
+Grandgetta is a smart, lightweight, AI-friendly (rule-based, not autonomous) management layer for proxy/VPN servers — built for weak and no-root servers first. Today it runs its own Rust core panel; the long-term goal is managing other panels (3x-ui, Marzban, Hiddify) from one place instead of only competing as another panel (see ROADMAP.md — that part is future, not current). It is fully free forever, including commercial use: no paid tier, no per-server fee, no user cap with its own Rust core. The standalone Rust panel includes a Persian subscription page and server dashboard. The optional root installer can set up the GPL-3.0 3x-ui core underneath; see [LICENSE.md](LICENSE.md). Current version: **v1.0.6** (see [CHANGELOG.md](CHANGELOG.md) and [Releases](https://github.com/tastk90/grandgetta/releases)).
 
 ## Highlights
 
@@ -54,7 +54,7 @@ Full configuration reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md) · 
 
 ## License
 
-Fully free for everyone. The 3x-ui core is GPL-3.0 (factual attribution in [LICENSE.md](LICENSE.md)).
+Fully free for everyone, personal and commercial alike. Grandgetta is licensed **GPL-3.0-or-later** ([LICENSE](LICENSE)); third-party components (3x-ui, Xray, sing-box, Tor, mtg, dnsproxy) keep their own licenses — see [LICENSE.md](LICENSE.md).
 
 ## Ultra multi-layer + toggles
 With `GAK_ULTRA=tor|two-server|auto` traffic chains user → Grandgetta
@@ -124,3 +124,29 @@ Exact guide for simple language models: [docs/AI-GUIDE.md](docs/AI-GUIDE.md). Na
 - [Intro site](https://tastk90.github.io/grandgetta/) (GitHub Pages, `docs/index.html`)
 - [Changelog](CHANGELOG.md) · [Releases](https://github.com/tastk90/grandgetta/releases)
 - [Contributing](CONTRIBUTING.md) · [License](LICENSE.md)
+
+## Brand story
+
+The name Grandgetta is inspired by Grundgetta, the grumpy guardian
+character from Sesame Street / the Muppets, with the spelling changed.
+Our Grandgetta is a grumpy guardian for your server: suspicious of
+every open port, unimpressed by weak passwords, and happiest when
+everything is encrypted, backed up and boring. The mascot artwork in
+this repository is original and independent. Grandgetta is not
+affiliated with, endorsed by, or connected to Sesame Workshop, the
+Muppets, or any of their owners, and no trademark is claimed over
+their names or characters.
+
+## Contributors
+
+Every contributor is credited here and in release notes. See [CONTRIBUTING.md](CONTRIBUTING.md) to join — code, docs, translations and testing all count.
+
+## Why / Story / Philosophy
+
+Control the chaos. Built for weak servers. Ready for hard networks.
+Grandgetta is the grumpy guardian for your server — guardian,
+strategist, rebel — fully free forever, fail-closed over false
+confidence, honest about what is verified and what is not.
+Full story, seven principles and enemies (Bloat, Fog, Leak, Break,
+Noise): [docs/BRAND.md](docs/BRAND.md). v1.0.6 is "The Stabilization
+Release".

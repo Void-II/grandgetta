@@ -50,8 +50,20 @@ async function request(path) {
   if (response.status === 401) {
     const entered = window.prompt("Panel token (GAK_PANEL_TOKEN):");
     if (entered) {
-      sessionStorage.setItem("grandgetta-token", entered);
-      response = await fetch(path, { cache: "no-store", headers: { "Authorization": "Bearer " + entered }, signal: AbortSignal.timeout(8000) });
+      // Exchange the panel token once for a random per-session token;
+      // only the session token is stored in the browser.
+      const login = await fetch("/api/login", {
+        method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: entered }),
+        signal: AbortSignal.timeout(8000),
+      });
+      const data = login.ok ? await login.json().catch(() => null) : null;
+      const session = data?.session_token;
+      if (session) {
+        sessionStorage.setItem("grandgetta-token", session);
+        response = await fetch(path, { cache: "no-store", headers: { "Authorization": "Bearer " + session }, signal: AbortSignal.timeout(8000) });
+      }
     }
   }
   if (!response.ok) {
@@ -233,11 +245,11 @@ function loadMetrics() {
 async function refreshPage() {
   if (refreshing) return;
   refreshing = true;
-  refresh.setAttribute("aria-disabled", "true");
+  refresh?.setAttribute("aria-disabled", "true");
   try {
     await Promise.all([loadRoutes(), dashboard ? loadMetrics() : undefined]);
   } finally {
-    refresh.removeAttribute("aria-disabled");
+    refresh?.removeAttribute("aria-disabled");
     refreshing = false;
   }
 }
@@ -245,7 +257,7 @@ async function refreshPage() {
 byId("filters")?.addEventListener("submit", (event) => event.preventDefault());
 search?.addEventListener("input", renderRoutes);
 protocol?.addEventListener("change", renderRoutes);
-refresh.addEventListener("click", refreshPage);
+refresh?.addEventListener("click", refreshPage);
 refreshPage();
 if (dashboard) {
   setInterval(() => {

@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability (private)
+    url: https://github.com/tastk90
+    about: Do not report vulnerabilities in public issues. Contact the maintainer (Gak) privately through GitHub, per SECURITY.md.
+  - name: Questions and discussion
+    url: https://github.com/tastk90/grandgetta/discussions
+    about: Usage questions, install help, and design discussion belong in Discussions (Persian, English, and Russian welcome).
+  - name: Open community work list
+    url: https://github.com/tastk90/grandgetta/blob/main/docs/en/community-issues.md
+    about: Scoped open issues after 1.0.6 — testing, architecture, UI, and documentation work that needs contributors.
+  - name: Contributing guide
+    url: https://github.com/tastk90/grandgetta/blob/main/CONTRIBUTING.md
+    about: One-command dev setup, test commands, PR rules, and the sensitive areas that need extra review.

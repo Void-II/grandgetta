@@ -15,8 +15,8 @@ BASE="${GAK_HOME:-$HOME/.gak-panel}"
 CONF="$BASE/services.conf"
 
 init() {
-  mkdir -p "$BASE"/{bin,etc,db,logs,run,backups}
-  chmod 700 "$BASE"
+  ( umask 077; mkdir -p "$BASE"/{bin,etc,db,logs,run,backups} )
+  chmod 700 "$BASE" "$BASE/etc" "$BASE/db" "$BASE/logs" "$BASE/run" "$BASE/backups"
   if [ ! -f "$CONF" ]; then
     cat > "$CONF" <<'EOF'
 # name|command  — uncomment after placing binaries in ~/.gak-panel/bin
@@ -54,13 +54,33 @@ EOF
   fi
 }
 
-arch_name() { # uname -m -> release-asset arch (amd64|arm64|armv7) or empty
+arch_name() { # uname -m -> sing-box asset arch (amd64|arm64|armv7) or empty
   case "$(uname -m)" in
     x86_64|amd64) echo amd64 ;;
     aarch64|arm64) echo arm64 ;;
     armv7l|armv7) echo armv7 ;;
     *) echo "" ;;
   esac
+}
+grandgetta_arch() { # uname -m -> Grandgetta release-asset arch (x86_64|arm64)
+  case "$(uname -m)" in
+    x86_64|amd64) echo x86_64 ;;
+    aarch64|arm64) echo arm64 ;;
+    *) echo "" ;;
+  esac
+}
+# Asset candidates, best first. musl-static is auto-selected when the
+# system has no glibc (Alpine/musl, static-only hosts) or when asked;
+# otherwise the glibc build is tried first and musl is the fallback.
+grandgetta_assets() { # ver arch -> asset names, one per line
+  local ver="$1" arch="$2"
+  if [ "${GAK_PREFER_MUSL:-0}" = 1 ] || ! ldd --version 2>&1 | grep -qi 'glibc\|gnu libc'; then
+    echo "grandgetta-${ver}-linux-${arch}-musl-static"
+    echo "grandgetta-${ver}-linux-${arch}"
+  else
+    echo "grandgetta-${ver}-linux-${arch}"
+    echo "grandgetta-${ver}-linux-${arch}-musl-static"
+  fi
 }
 
 dl() { # url outfile — curl or wget, fail on HTTP error
@@ -84,48 +104,49 @@ fetch_grandgetta() { # src
   if command -v grandgetta >/dev/null 2>&1; then
     cp "$(command -v grandgetta)" "$BASE/bin/grandgetta"; return 0
   fi
-  arch="$(arch_name)"; ver="$(cat "$src/VERSION" 2>/dev/null || echo '')"
+  arch="$(grandgetta_arch)"; ver="$(cat "$src/VERSION" 2>/dev/null || echo '')"
   if [ -n "$arch" ] && [ "${GAK_NO_DOWNLOAD:-0}" != 1 ]; then
-    if [ -n "$ver" ]; then
-      url="https://github.com/${GAK_REPO:-tastk90/grandgetta}/releases/download/v${ver}/grandgetta-${ver}-linux-${arch}"
-    else
-      echo "VERSION file missing — cannot pick a verified release asset" >&2; return 1 #
+    if [ -z "$ver" ]; then
+      echo "VERSION file missing — cannot pick a verified release asset" >&2; return 1
     fi
     tmp="$BASE/bin/.grandgetta.dl"
-    echo "Downloading prebuilt grandgetta (${arch})…"
-    if dl "$url" "$tmp" && is_elf "$tmp"; then
-      # Checksum is mandatory: pinned env wins, else the release
-      # SHA256SUMS.txt must list this asset. No checksum = discard
-      # (override only with GAK_ALLOW_UNVERIFIED=1, at your own risk).
-      _expected="${GAK_BIN_SHA256:-}"
-      if [ -z "$_expected" ]; then
-        _sums="$BASE/bin/.grandgetta.sums"
-        if dl "https://github.com/${GAK_REPO:-tastk90/grandgetta}/releases/download/v${ver}/SHA256SUMS.txt" "$_sums"; then
-          _expected="$(grep -E "[[:space:]]\*?grandgetta-${ver}-linux-${arch}$" "$_sums" | awk '{print $1}' | head -1)"
+    # Mandatory checksum source, fetched once for all candidates.
+    _sums="$BASE/bin/.grandgetta.sums"; rm -f "$_sums"
+    dl "https://github.com/${GAK_REPO:-tastk90/grandgetta}/releases/download/v${ver}/SHA256SUMS.txt" "$_sums" || rm -f "$_sums"
+    while IFS= read -r asset; do
+      url="https://github.com/${GAK_REPO:-tastk90/grandgetta}/releases/download/v${ver}/${asset}"
+      echo "Downloading prebuilt grandgetta (${asset})…"
+      if dl "$url" "$tmp" && is_elf "$tmp"; then
+        _expected="${GAK_BIN_SHA256:-}"
+        if [ -z "$_expected" ] && [ -f "$_sums" ]; then
+          _expected="$(grep -E "[[:space:]]\*?${asset}$" "$_sums" | awk '{print $1}' | head -1)"
         fi
-        rm -f "$_sums"
-      fi
-      if [ -n "$_expected" ]; then
-        echo "${_expected}  $tmp" | sha256sum -c - >/dev/null 2>&1 \
-          || { echo "sha256 mismatch for downloaded grandgetta — discarding" >&2; rm -f "$tmp"; }
-      elif [ "${GAK_ALLOW_UNVERIFIED:-0}" != 1 ]; then
-        echo "No checksum available for grandgetta-${ver}-linux-${arch} — refusing unverified binary (set GAK_ALLOW_UNVERIFIED=1 to override)" >&2
-        rm -f "$tmp"
-      fi
-      if [ -f "$tmp" ]; then
+        if [ -n "$_expected" ]; then
+          echo "${_expected}  $tmp" | sha256sum -c - >/dev/null 2>&1 \
+            || { echo "sha256 mismatch for ${asset} — discarding" >&2; rm -f "$tmp"; continue; }
+        elif [ "${GAK_ALLOW_UNVERIFIED:-0}" != 1 ]; then
+          echo "No checksum available for ${asset} — refusing unverified binary (set GAK_ALLOW_UNVERIFIED=1 to override)" >&2
+          rm -f "$tmp"; continue
+        fi
         chmod +x "$tmp"
-        if "$tmp" version >/dev/null 2>&1; then mv "$tmp" "$BASE/bin/grandgetta"; return 0; fi
+        if "$tmp" version >/dev/null 2>&1; then
+          rm -f "$_sums"; mv "$tmp" "$BASE/bin/grandgetta"; return 0
+        fi
+        echo "${asset} does not run on this system — trying next candidate" >&2
         rm -f "$tmp"
+      else
+        rm -f "$tmp"; echo "No ${asset} asset — trying next candidate…" >&2
       fi
-    else
-      rm -f "$tmp"; echo "No prebuilt release asset yet — trying local build routes…" >&2
-    fi
+    done <<EOF_ASSETS
+$(grandgetta_assets "$ver" "$arch")
+EOF_ASSETS
+    rm -f "$_sums"
   fi
   if [ -f "$src/rust/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
     (cd "$src/rust" && cargo build --release && cp target/release/grandgetta "$BASE/bin/grandgetta") && return 0
   fi
   if [ -f "$src/go/go.mod" ] && command -v go >/dev/null 2>&1; then
-    echo "Building the Go core (no cargo found)…"
+    echo "WARNING: building the Go core (no cargo found) — it is PANEL-ONLY: serve/toggles/version with token+session auth parity, but NO backup/bootstrap/checker/agent helpers. Install the Rust core for the full feature set." >&2
     (cd "$src/go" && CGO_ENABLED=0 go build -o "$BASE/bin/grandgetta" .) && return 0
   fi
   if [ "${GAK_NO_RUSTUP:-0}" != 1 ] && [ -f "$src/rust/Cargo.toml" ]; then
@@ -145,17 +166,25 @@ fetch_grandgetta() { # src
   return 1
 }
 
+remove_service() { # name — drop one services.conf line if present
+  [ -f "$CONF" ] || return 0
+  local tmp="$CONF.tmp"
+  grep -v "^$1|" "$CONF" > "$tmp" 2>/dev/null || true
+  mv "$tmp" "$CONF"; chmod 600 "$CONF"
+}
+
 # Real VPN core without root: official sing-box release binary in
 # $BASE/bin + generated UUID/Reality keypair (no REPLACE_* placeholders)
 # + client link. Idempotent: an existing real config/keys are kept, so
 # reinstalling never changes users' links or disconnects anyone.
 # Download failure only warns — the panel still installs.
-setup_singbox() {
-  [ "${GAK_NO_SINGBOX:-0}" = 1 ] && { echo "sing-box skipped (GAK_NO_SINGBOX=1) — panel only"; return 0; }
-  local arch ver url tmp sb="$BASE/bin/sing-box" cfg="$BASE/etc/sing-box.json"
+setup_singbox() ( umask 077; setup_singbox_inner "$@" )
+setup_singbox_inner() {
+  [ "${GAK_NO_SINGBOX:-0}" = 1 ] && { echo "sing-box skipped (GAK_NO_SINGBOX=1) — panel only"; remove_service singbox; return 0; }
+  local arch ver url tmp quarantined sb="$BASE/bin/sing-box" cfg="$BASE/etc/sing-box.json"
   if [ ! -x "$sb" ]; then
     arch="$(arch_name)"
-    [ -n "$arch" ] || { echo "sing-box: unsupported arch $(uname -m) — panel only" >&2; return 0; }
+    [ -n "$arch" ] || { echo "sing-box: unsupported arch $(uname -m) — panel only" >&2; remove_service singbox; return 0; }
     ver="${GAK_SINGBOX_VERSION:-}"
     if [ -z "$ver" ] && command -v curl >/dev/null 2>&1; then
       ver="$(curl -fsSL --max-time 20 https://api.github.com/repos/SagerNet/sing-box/releases/latest 2>/dev/null \
@@ -172,13 +201,21 @@ setup_singbox() {
     rm -rf "$tmp"
     if [ ! -x "$sb" ] || ! "$sb" version >/dev/null 2>&1; then
       rm -f "$sb"
-      echo "sing-box download failed (no network?) — panel installed, VPN core missing. Re-run install when online." >&2
-      return 0
+      echo "sing-box download failed (no network?) — panel installed, VPN core missing (panel only). Re-run install when online." >&2
+      remove_service singbox; return 0
     fi
   fi
-  if [ -f "$cfg" ] && ! grep -q 'REPLACE_' "$cfg"; then
-    echo "sing-box config already exists — keeping UUID/keys (links unchanged)"
-    return 0
+  # Always validate an existing config on (re)install: a config that
+  # sing-box itself rejects must not be kept just because it exists.
+  if [ -f "$cfg" ]; then
+    if ! grep -q 'REPLACE_' "$cfg" && "$sb" check -c "$cfg" >/dev/null 2>&1; then
+      chmod 600 "$cfg"
+      echo "sing-box config already exists and passes sing-box check — keeping UUID/keys (links unchanged)"
+      return 0
+    fi
+    quarantined="${cfg}.invalid-$(date +%Y%m%d%H%M%S)-$$"
+    mv "$cfg" "$quarantined" && chmod 600 "$quarantined"
+    echo "sing-box existing config is INVALID (failed sing-box check or has REPLACE_ placeholders) — quarantined to $quarantined, regenerating" >&2
   fi
   local uuid keys priv pub sid port="${GAK_REALITY_PORT:-18443}" sni="${GAK_REALITY_SNI:-www.microsoft.com}" host
   uuid="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || "$sb" generate uuid)"
@@ -187,14 +224,19 @@ setup_singbox() {
   pub="$(printf '%s\n' "$keys" | awk -F': ' '/PublicKey/{print $2}')"
   sid="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
   if [ -z "$uuid" ] || [ -z "$priv" ] || [ -z "$pub" ]; then
-    echo "sing-box key generation failed — panel installed, VPN core not configured" >&2; return 0
+    echo "sing-box key generation failed — panel installed, VPN core not configured (panel only)" >&2; remove_service singbox; return 0
   fi
   cat > "$cfg" <<EOF
 {"log":{"level":"warn","timestamp":true},"inbounds":[{"type":"vless","tag":"reality-in","listen":"::","listen_port":${port},"users":[{"uuid":"${uuid}","flow":"xtls-rprx-vision"}],"tls":{"enabled":true,"server_name":"${sni}","reality":{"enabled":true,"handshake":{"server":"${sni}","server_port":443},"private_key":"${priv}","short_id":["${sid}"]}}}],"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}
 EOF
   chmod 600 "$cfg"
   if ! "$sb" check -c "$cfg" >/dev/null 2>&1; then
-    echo "sing-box config check failed — see $cfg" >&2; return 0
+    quarantined="${cfg}.invalid-$(date +%Y%m%d%H%M%S)-$$"
+    mv "$cfg" "$quarantined" && chmod 600 "$quarantined"
+    rm -f "$BASE/etc/client-link.txt"
+    remove_service singbox
+    echo "sing-box generated config FAILED sing-box check — quarantined to $quarantined; panel installed, VPN core NOT configured (panel only). Fix and re-run install." >&2
+    return 0
   fi
   host="${GAK_HOST:-}"
   [ -n "$host" ] || host="$(curl -fsS --max-time 8 https://api.ipify.org 2>/dev/null || echo YOUR_SERVER_IP)"
@@ -241,8 +283,12 @@ install_user() {
     echo "Panel bind $bind: login token saved in $BASE/etc/panel-token (Authorization: Bearer <token>)"
   fi
   set_service panel "GAK_WORKERS=$workers ${token:+GAK_PANEL_TOKEN=$token }$BASE/bin/grandgetta serve --bind $bind --port $port --root $BASE/ui"
-  if [ -x "$BASE/bin/sing-box" ] && [ -f "$BASE/etc/sing-box.json" ]; then
+  if [ -x "$BASE/bin/sing-box" ] && [ -f "$BASE/etc/sing-box.json" ] \
+     && "$BASE/bin/sing-box" check -c "$BASE/etc/sing-box.json" >/dev/null 2>&1; then
     set_service singbox "$BASE/bin/sing-box run -c $BASE/etc/sing-box.json"
+  else
+    remove_service singbox
+    echo "sing-box service NOT registered (no valid config) — panel only" >&2
   fi
   if command -v tor >/dev/null 2>&1; then
     cp -f "$BASE/etc/torrc.example" "$BASE/etc/torrc" 2>/dev/null || true
@@ -254,23 +300,33 @@ install_user() {
     echo "Survival setup skipped (GAK_NO_SURVIVAL=1)"
   elif systemctl --user status >/dev/null 2>&1; then
     mkdir -p "$HOME/.config/systemd/user"
+    # Real supervision, not a fire-and-forget unit: a long-running
+    # supervisor (Type=simple) that pidfile-checks every service and
+    # restarts dead ones; systemd restarts the supervisor itself.
     cat > "$HOME/.config/systemd/user/grandgetta-noroot.service" <<EOF
 [Unit]
-Description=Grandgetta no-root services
+Description=Grandgetta no-root services supervisor
 After=network.target
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+Type=simple
 Environment=GAK_HOME=$BASE
-ExecStart=/bin/bash $src/scripts/gak_user_mode.sh start
-ExecStop=/bin/bash $src/scripts/gak_user_mode.sh stop
+ExecStart=/bin/bash $src/scripts/gak_user_mode.sh supervise
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
 [Install]
 WantedBy=default.target
 EOF
+    chmod 600 "$HOME/.config/systemd/user/grandgetta-noroot.service"
     systemctl --user daemon-reload >/dev/null 2>&1 || true
-    systemctl --user enable grandgetta-noroot.service >/dev/null 2>&1 \
-      && echo "systemd --user unit enabled (grandgetta-noroot)" \
-      || echo "systemd --user unit written but enable failed — run: systemctl --user enable grandgetta-noroot"
+    if systemctl --user enable grandgetta-noroot.service >/dev/null 2>&1; then
+      echo "systemd --user unit enabled (grandgetta-noroot, Restart=on-failure)"
+      systemctl --user restart grandgetta-noroot.service >/dev/null 2>&1 \
+        && echo "systemd --user supervisor started (grandgetta-noroot)" \
+        || echo "supervisor unit enabled but start failed — run: systemctl --user start grandgetta-noroot"
+    else
+      echo "systemd --user unit written but enable failed — run: systemctl --user enable --now grandgetta-noroot"
+    fi
   elif command -v crontab >/dev/null 2>&1; then
     ( crontab -l 2>/dev/null | grep -v 'gak_user_mode.sh start' || true
       echo "@reboot GAK_HOME=$BASE bash $src/scripts/gak_user_mode.sh start # grandgetta no-root"
@@ -348,11 +404,64 @@ stop_one() {
   rm -f "$pidf"
 }
 
+stop_all() {
+  local name command
+  while IFS='|' read -r name command; do
+    [ -n "$name" ] && stop_one "$name"
+  done <<EOF
+$(each_service)
+EOF
+}
+
+# Long-running watchdog: pidfile-check every configured service and
+# restart the dead ones (min 30s between restarts of the same service,
+# so a crash-looping config surfaces in the log instead of storming).
+# Run directly, from cron @reboot, or as the systemd --user unit above
+# (Type=simple, Restart=on-failure). SIGTERM/SIGINT stops all services.
+supervise() {
+  [ -f "$CONF" ] || { echo "run: $0 init first" >&2; return 1; }
+  local interval="${GAK_SUPERVISE_INTERVAL:-10}" name command now
+  declare -A last_restart=() seen_alive=()
+  trap 'echo "supervisor stopping — stopping services"; stop_all; exit 0' TERM INT
+  echo "Grandgetta supervisor: checking services every ${interval}s (pidfile check, restart dead)"
+  while true; do
+    while IFS='|' read -r name command; do
+      [ -z "$name" ] && continue
+      if pid_alive "$BASE/run/$name.pid"; then seen_alive[$name]=1; continue; fi
+      now="$(date +%s)"
+      # A service that was up and then died restarts immediately; the
+      # 30s cooldown only spaces restarts of a crash-looping service
+      # that never stayed up between checks.
+      if [ "${seen_alive[$name]:-0}" != 1 ] && [ $((now - ${last_restart[$name]:-0})) -lt 30 ]; then
+        echo "$(date -Is) $name still down, restarted <30s ago — waiting (check $BASE/logs/$name.log)"
+        continue
+      fi
+      echo "$(date -Is) $name is DEAD (pidfile check) — restarting"
+      seen_alive[$name]=0
+      last_restart[$name]="$now"
+      start_one "$name" "$command" || echo "$(date -Is) $name restart FAILED — see $BASE/logs/$name.log" >&2
+    done <<EOF
+$(each_service)
+EOF
+    sleep "$interval" &
+    wait $! 2>/dev/null || true   # wait so SIGTERM trap fires promptly
+  done
+}
+
 cmd="${1:-status}"; only="${2:-}"
 case "$cmd" in
   init) init ;;
   install) install_user ;;
+  supervise) supervise ;;
   start|stop|restart|status)
+    # Stopping everything must also stop the supervisor unit, or it
+    # would (correctly, by design) restart the services we just stopped.
+    if [ -z "$only" ] && { [ "$cmd" = stop ] || [ "$cmd" = restart ]; } \
+       && systemctl --user is-active --quiet grandgetta-noroot.service 2>/dev/null; then
+      echo "stopping systemd --user supervisor (grandgetta-noroot) first"
+      systemctl --user stop grandgetta-noroot.service 2>/dev/null || true
+      [ "$cmd" = restart ] && echo "note: supervisor stopped; re-enable with: systemctl --user start grandgetta-noroot"
+    fi
     [ -f "$CONF" ] || { echo "run: $0 init first" >&2; exit 1; }
     rc=0; found=0
     while IFS='|' read -r name command; do
@@ -375,5 +484,5 @@ EOF
     [ "$found" = 1 ] || { echo "no services enabled in $CONF (uncomment lines first)" >&2; rc=1; }
     exit $rc ;;
   logs) tail -n 50 "$BASE/logs/${only:-panel}.log" 2>/dev/null || echo "no log yet" ;;
-  *) echo "Usage: $0 {install|init|start|stop|restart|status|logs} [name]" >&2; exit 1 ;;
+  *) echo "Usage: $0 {install|init|start|stop|restart|status|supervise|logs} [name]" >&2; exit 1 ;;
 esac

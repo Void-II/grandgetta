@@ -303,11 +303,11 @@ impl Ipv6TunnelCfg {
                 wg_iface = self.wg_iface)
     }
     pub fn systemd_unit(&self) -> String {
-        format!("[Unit]\nDescription=Grandgetta IPv6-over-tunnel setup\n\
+        "[Unit]\nDescription=Grandgetta IPv6-over-tunnel setup\n\
                  After=network-online.target\nWants=network-online.target\n\n\
                  [Service]\nType=oneshot\nRemainAfterExit=yes\n\
                  ExecStart=/usr/local/lib/grandgetta/ipv6-tunnel-setup.sh\n\n\
-                 [Install]\nWantedBy=multi-user.target\n")
+                 [Install]\nWantedBy=multi-user.target\n".to_string()
     }
     /// WireGuard server snippet: dual private addressing inside the
     /// tunnel, so clients have both stacks whatever the node has.
@@ -418,6 +418,7 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     fn broker_cfg() -> Ipv6TunnelCfg {

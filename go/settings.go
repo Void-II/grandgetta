@@ -337,6 +337,13 @@ func registerSettings(mux *http.ServeMux, root string) {
 			json.NewEncoder(w).Encode(map[string]string{"error": "method not allowed"})
 			return
 		}
+		// Same CSRF guard as POST /api/settings (and the Rust core):
+		// a cross-site form cannot send application/json.
+		if !strings.Contains(r.Header.Get("Content-Type"), "application/json") {
+			w.WriteHeader(415)
+			json.NewEncoder(w).Encode(map[string]string{"error": "send Content-Type: application/json"})
+			return
+		}
 		if err := resetSettings(root); err != nil {
 			w.WriteHeader(500)
 			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})

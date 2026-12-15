@@ -1,5 +1,22 @@
 # Grandgetta — Changelog
 
+## v1.0.6 — 2026-12-15 — "The Stabilization Release"
+
+Security/install/proof release (no new feature sprawl):
+- Installer: arch names aligned end-to-end (x86_64/arm64, musl-static auto-selected on no-glibc hosts); 3x-ui installer pinned to v3.12.0 with baked verified SHA256 — fresh root install needs no extra env, checksum still mandatory.
+- Release workflow builds x86_64, x86_64-musl-static, arm64 and arm64-musl-static, publishes SHA256SUMS and GitHub build-provenance attestations (`gh attestation verify <asset> --repo tastk90/grandgetta`). Auto-update uses the latest stable release (never main), mandatory checksum, attestation verified when `gh` is present (`GAK_REQUIRE_ATTESTATION=1` to require it); opt out with `grandgetta update auto off`.
+- Privacy fails closed: no valid route means block, never direct (sing-box and Clash). Raw sing-box outbounds pass the same privacy policy as links. Aggregate per-user byte counters stay on so volume caps work without destination/access/DNS logging.
+- Protocol toggles take effect in bootstrap (`GAK_PROTO_REALITY/XHTTP/TROJAN/SHADOWSOCKS=0` removes the inbound); WireGuard keys are real native X25519 keygen (RFC 7748), client key written to a 0600 file; settings and users are controllable from the standalone panel UI.
+- Health API is real: panel vs core process, config validity, DNS and outbound TCP reported separately with honest unknown states (no static fake ok).
+- existing_sub_id only reuses a Grandgetta-managed user's subscription id. Restore aborts if the pre-restore safety backup fails. Bootstrap rolls back inbounds it created when a later step fails. Stale Tor/WARP/privacy routing rules are removed when settings change. Xray version/capability checked before XHTTP.
+- Secrets redacted in checker/fetch errors (no subscription URLs/tokens/UUIDs). Generated configs and backup archives are 0600, backup dirs 0700, regardless of umask. Scheduled backups are encrypted by default and refuse plaintext when no passphrase is configured. Country slots are never guessed from leftover links.
+- Resource detection reads cgroup v1/v2 memory limits and profiles by min(host, cgroup). Supervision uses Restart= services/watchdog restart. Go fallback carries the same auth/CSRF guards or warns loudly as degraded. Reinstall revalidates sing-box config and quarantines/repairs an invalid one.
+- Standalone panel users: create/delete/disable, volume cap enforced, expiry, per-user token (shown once, stored hashed), admin vs user API separation. Multi-server/admin roles/history charts remain roadmap, not claimed.
+- Update system: no-Cargo path downloads the verified release binary, copy/rollback errors fail loudly, default ref is the latest stable tag. Backup MAC key derived with PBKDF2 (210k iterations, separate salt; legacy GGMAC1 still verifiable with a warning).
+- Checker: TLS WebSocket probe inside TLS (verified / TLS-ok-unverified / failed), honest wording that 101 does not prove auth/traffic.
+- License aligned to GPL-3.0-or-later everywhere; third-party licenses documented separately.
+- Tests: 75 Rust unit tests, tests/acceptance.sh, tests/benchmark.sh, docs/en+fa benchmark and test-matrix with honest not-run cells (ARM64 hardware, Iran carriers, 24h soak, real protocol handshakes not claimed).
+
 ## v1.0.5 — 2026-12-15
 
 - Randomness fail-closed: no time-based fallback for UUIDs/tokens/keys.

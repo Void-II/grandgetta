@@ -23,6 +23,9 @@
 #   GAK_SOCKS_PORT / GAK_HTTP_PROXY_PORT   (default: 1080 / 2081)
 #   GAK_DOMAIN       domain for HTTPS/CDN configs       (default: empty)
 #   GAK_FORK_REPO    owner/repo of 3x-ui fork           (default: MHSanaei/3x-ui)
+#   GAK_FORK_REF     pinned 3x-ui release tag           (default: v3.12.0,
+#                    installer sha256 baked in; a custom repo/ref needs
+#                    GAK_3XUI_INSTALL_SHA256 or the install refuses)
 #   GAK_REPO         owner/repo of THIS repo (fetch full tree when curl-piped)
 #   GAK_REPO_REF     branch/tag for the curl-pipe tarball   (default: main)
 #   GAK_REPO_SHA256 / GAK_3XUI_INSTALL_SHA256 / GAK_MTG_SHA256 /
@@ -74,6 +77,13 @@ SOCKS_PORT="${GAK_SOCKS_PORT:-1080}"
 HTTP_PROXY_PORT="${GAK_HTTP_PROXY_PORT:-2081}"
 DOMAIN="${GAK_DOMAIN:-}"
 FORK_REPO="${GAK_FORK_REPO:-MHSanaei/3x-ui}"
+FORK_REF="${GAK_FORK_REF:-v3.12.0}"
+# Pinned + verified 2026-12-15: sha256 of install.sh at MHSanaei/3x-ui
+# tag v3.12.0, fetched and hashed by us. Fresh installs need no env.
+FORK_INSTALL_SHA256="74e7a67841e0390ca98bbcb91c1a931c2824eea0c8c4314214cdf8fafb787ec1"
+if [ "$FORK_REPO" != "MHSanaei/3x-ui" ] || [ "$FORK_REF" != "v3.12.0" ]; then
+  FORK_INSTALL_SHA256=""
+fi
 REPO="${GAK_REPO:-}"
 REPO_REF="${GAK_REPO_REF:-main}"
 INSTALL_RUST="${GAK_INSTALL_RUST:-0}"
@@ -266,9 +276,9 @@ elif [ "$HAS_SYSTEMD" = 1 ] && systemctl is-active --quiet x-ui 2>/dev/null; the
 else
   log "3/9 Installing 3x-ui from ${FORK_REPO} (non-interactive, random credentials)…"
   TMP_INSTALL="$(mktemp /tmp/gak-3xui-install.XXXXXX.sh)"
-  curl -fsSL "https://raw.githubusercontent.com/${FORK_REPO}/master/install.sh" -o "$TMP_INSTALL" \
+  curl -fsSL "https://raw.githubusercontent.com/${FORK_REPO}/${FORK_REF}/install.sh" -o "$TMP_INSTALL" \
     || die "Could not download the 3x-ui installer from ${FORK_REPO}."
-  verify_sha256 "$TMP_INSTALL" "${GAK_3XUI_INSTALL_SHA256:-}" "3x-ui installer"
+  verify_sha256 "$TMP_INSTALL" "${GAK_3XUI_INSTALL_SHA256:-$FORK_INSTALL_SHA256}" "3x-ui installer (${FORK_REPO}@${FORK_REF})"
   XUI_NONINTERACTIVE=1 bash "$TMP_INSTALL" || die "3x-ui installer failed — see output above. SSH untouched."
   rm -f "$TMP_INSTALL"
 fi
@@ -375,8 +385,8 @@ Description=Grandgetta MTProto proxy (mtg FakeTLS)
 After=network-online.target
 [Service]
 ExecStart=/usr/local/bin/mtg simple-run 0.0.0.0:${MTG_PORT:-8446} ${MTG_SECRET}
-Restart=always
-RestartSec=3
+Restart=on-failure
+RestartSec=5
 DynamicUser=yes
 NoNewPrivileges=yes
 [Install]
@@ -443,8 +453,8 @@ Description=Grandgetta encrypted DNS (dnsproxy)
 After=network-online.target
 [Service]
 ExecStart=/usr/local/bin/dnsproxy ${DNS_ARGS}
-Restart=always
-RestartSec=3
+Restart=on-failure
+RestartSec=5
 DynamicUser=yes
 NoNewPrivileges=yes
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -600,11 +610,35 @@ if [ -d /etc/logrotate.d ]; then
 }
 EOF
 fi
-# Weekly backup cron (panel DB + torrc + summary), keeps 4 weeks.
+# Weekly ENCRYPTED backup cron (encrypted_backup defaults ON): gakctl
+# runs `grandgetta backup create --encrypt` with the passphrase from
+# the root-only env file /etc/gak-panel/backup.env (mode 0600). With no
+# passphrase it SKIPS loudly (logged) instead of copying the DB in
+# plaintext. Keeps 4 backups; backup dir 0700, files 0600.
+BACKUP_ENV_FILE="/etc/gak-panel/backup.env"
+( umask 077; mkdir -p /etc/gak-panel /root/gak-backups )
+chmod 700 /etc/gak-panel /root/gak-backups 2>/dev/null || true
+if [ -n "${GAK_BACKUP_PASSPHRASE:-}" ] && [ ! -f "$BACKUP_ENV_FILE" ]; then
+  ( umask 077; printf "GAK_BACKUP_PASSPHRASE='%s'\n" "$(printf '%s' "$GAK_BACKUP_PASSPHRASE" | sed "s/'/'\\\\''/g")" > "$BACKUP_ENV_FILE" )
+  chmod 600 "$BACKUP_ENV_FILE"
+  log "Backup passphrase stored in $BACKUP_ENV_FILE (root-only, 0600)."
+elif [ ! -f "$BACKUP_ENV_FILE" ]; then
+  ( umask 077; cat > "$BACKUP_ENV_FILE" <<'EOF_BACKUP_ENV'
+# Grandgetta backup passphrase — root-only (mode 0600). Uncomment and
+# set a strong passphrase; until then the weekly encrypted backup is
+# SKIPPED (logged), never written in plaintext.
+#GAK_BACKUP_PASSPHRASE='change-me-strong-passphrase'
+# Explicit plaintext opt-out (not recommended): GAK_ENCRYPTED_BACKUP=0
+EOF_BACKUP_ENV
+  )
+  chmod 600 "$BACKUP_ENV_FILE"
+  warn "No backup passphrase yet: set GAK_BACKUP_PASSPHRASE in $BACKUP_ENV_FILE (0600) or the weekly encrypted backup will be skipped (no plaintext copy is made)."
+fi
+chmod 600 "$BACKUP_ENV_FILE" 2>/dev/null || true
 if [ -x "$SHARE_DIR/scripts/gakctl.sh" ]; then
   mkdir -p /var/log/gak-panel
   ( crontab -l 2>/dev/null | grep -vE 'gakctl.sh backup|grandgetta checker --self|autoheal.sh|grandgetta auto-update' || true
-    echo "17 4 * * 1 bash $SHARE_DIR/scripts/gakctl.sh backup >/dev/null 2>&1 # gakctl.sh backup"
+    echo "17 4 * * 1 bash $SHARE_DIR/scripts/gakctl.sh backup >>/var/log/gak-panel/backup.log 2>&1 # gakctl.sh backup"
     if [ -x "$SHARE_DIR/grandgetta" ]; then
       echo "*/15 * * * * $SHARE_DIR/grandgetta checker --self --quiet >>/var/log/gak-panel/checker.log 2>&1 # gak checker"
       # Daily self-update (backup + rollback inside `update apply`;
@@ -646,6 +680,7 @@ SERVER_IP="$(curl -s --max-time 5 https://api.ipify.org || hostname -I 2>/dev/nu
   echo "DNS service:      $([ "$DNS_SVC" = 1 ] && echo "127.0.0.1:5353 (+DoH/DoT with domain; public53=${DNS_PUBLIC})" || echo off)"
   echo "App proxies:      $([ "$PROXY" = 1 ] && echo "SOCKS5 :${SOCKS_PORT} + HTTP :${HTTP_PROXY_PORT} (auth; creds in panel)" || echo off)"
   echo "Checker/autoheal: cron 15m/5m, logs /var/log/gak-panel/ — test: gakctl.sh check"
+  echo "Backup:           weekly ENCRYPTED (Mon 04:17) to /root/gak-backups; passphrase in /etc/gak-panel/backup.env (0600) — without it the backup is skipped, never plaintext; log /var/log/gak-panel/backup.log"
   echo "Auto-update:      daily 04:23 (GAK_AUTO_UPDATE=${AUTO_UPDATE}); manual: grandgetta update check|apply, off: grandgetta update auto off"
   echo "Domain:           ${DOMAIN:-none yet — README §5 free domains}"
   echo "UI/scripts:       ${SHARE_DIR} (ui/, scripts/, docs/, assets/, config/); panel UI = original Sanaei 3x-ui UI"

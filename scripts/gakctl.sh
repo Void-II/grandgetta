@@ -4,8 +4,16 @@
 #   health      full healthcheck (scripts/healthcheck.sh), exit code = failures
 #   tor-new-ip  fresh Tor circuit (new exit IP)    tor-ip   current Tor exit
 #   warp-ip     current WARP exit check
-#   backup      panel DB + configs -> /root/gak-backups/<date>/ (keeps last 4)
-#   restore <dir>  restore a backup (asks nothing; agent confirms with user first)
+#   backup      ENCRYPTED backup (default) -> /root/gak-backups/*.tar.gz.enc
+#               via `grandgetta backup create --encrypt` (keeps last 4).
+#               Passphrase: GAK_BACKUP_PASSPHRASE env, or the root-only
+#               env file /etc/gak-panel/backup.env (mode 0600, dir 0700):
+#                 GAK_BACKUP_PASSPHRASE='...'
+#               encrypted_backup is ON by default; with no passphrase the
+#               backup is SKIPPED loudly — never a plaintext DB copy.
+#               Plaintext copy only if explicitly disabled with
+#               GAK_ENCRYPTED_BACKUP=0 (env or backup.env).
+#   restore <dir|.enc>  restore a backup (asks nothing; agent confirms first)
 #   restart     restart panel + tor + mtproto (warn users: brief disconnect)
 #   logs [svc]  last 50 log lines (x-ui|tor|gak-mtproto|gak-dns)
 #   check       grandgetta checker --self (ports + exit IP, real probes)
@@ -28,6 +36,101 @@ for c in "$HERE/../grandgetta" "$HERE/grandgetta" "$(command -v grandgetta 2>/de
   [ -n "$c" ] && [ -x "$c" ] && GAK_BIN="$c" && break
 done
 need_bin() { [ -n "$GAK_BIN" ] || { echo "grandgetta Rust binary not found — build rust/ or install the binary first." >&2; exit 1; }; }
+
+# ---- backup settings (GG-02/GG-12) -------------------------------------
+# Root-only env file holding the backup passphrase. Override the path
+# only for tests / no-root installs (GAK_BACKUP_ENV); production default:
+BACKUP_ENV="${GAK_BACKUP_ENV:-/etc/gak-panel/backup.env}"
+BACKUP_DIR="${GAK_BACKUP_DIR:-/root/gak-backups}"
+
+# Parse (never source) KEY=value lines for the two backup keys, so a
+# stray line in backup.env cannot execute as root. Real env wins.
+load_backup_env() {
+  [ -f "$BACKUP_ENV" ] || return 0
+  local perms line key val
+  perms="$(stat -c %a "$BACKUP_ENV" 2>/dev/null || echo '')"
+  case "$perms" in
+    600|400) ;;
+    *) echo "ERROR: $BACKUP_ENV has mode ${perms:-unknown}, must be 0600 (it holds the backup passphrase) — refusing to read it. Fix: chmod 600 $BACKUP_ENV" >&2; return 1 ;;
+  esac
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    key="${line%%=*}"; val="${line#*=}"
+    [ "$key" = "$line" ] && continue
+    val="${val%\"}"; val="${val#\"}"; val="${val%\'}"; val="${val#\'}"
+    val="${val//\'\\\'\'/\'}"
+    case "$key" in
+      GAK_BACKUP_PASSPHRASE) [ -n "${GAK_BACKUP_PASSPHRASE:-}" ] || GAK_BACKUP_PASSPHRASE="$val" ;;
+      GAK_ENCRYPTED_BACKUP)  [ -n "${GAK_ENCRYPTED_BACKUP:-}" ]  || GAK_ENCRYPTED_BACKUP="$val" ;;
+    esac
+  done < "$BACKUP_ENV"
+  [ -n "${GAK_BACKUP_PASSPHRASE:-}" ] && export GAK_BACKUP_PASSPHRASE
+  return 0
+}
+
+# encrypted_backup defaults ON; only an explicit off value disables it.
+encrypted_backup_on() {
+  case "$(printf '%s' "${GAK_ENCRYPTED_BACKUP:-1}" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off|n) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# Backup tree perms: dirs 0700 (need x to traverse), files 0600.
+# Never a recursive 600 — that strips x from directories.
+fix_backup_perms() { # dir
+  [ -d "$1" ] || return 0
+  find "$1" -type d -exec chmod 700 {} + 2>/dev/null || true
+  find "$1" -type f -exec chmod 600 {} + 2>/dev/null || true
+}
+
+do_backup() (
+  umask 077
+  load_backup_env || exit 1
+  mkdir -p "$BACKUP_DIR" || { echo "ERROR: cannot create $BACKUP_DIR" >&2; exit 1; }
+  chmod 700 "$BACKUP_DIR"
+  if encrypted_backup_on; then
+    if [ -z "${GAK_BACKUP_PASSPHRASE:-}" ]; then
+      echo "ERROR: encrypted_backup is ON (default) but no backup passphrase is set — SKIPPING backup, NO plaintext copy made." >&2
+      echo "ERROR: set GAK_BACKUP_PASSPHRASE in $BACKUP_ENV (root-only, mode 0600), e.g.:" >&2
+      echo "ERROR:   install -d -m 700 $(dirname "$BACKUP_ENV") && printf \"GAK_BACKUP_PASSPHRASE='%s'\\n\" 'YOUR-PASSPHRASE' > $BACKUP_ENV && chmod 600 $BACKUP_ENV" >&2
+      echo "ERROR: (or explicitly opt out with GAK_ENCRYPTED_BACKUP=0 — not recommended)" >&2
+      exit 1
+    fi
+    need_bin
+    # Rust core archives panel DB + configs and encrypts; on failure it
+    # removes its own plaintext staging archive.
+    GAK_BACKUP_PASSPHRASE="$GAK_BACKUP_PASSPHRASE" \
+      "$GAK_BIN" backup create --encrypt --out "$BACKUP_DIR" --keep 4 || {
+        echo "ERROR: encrypted backup failed — no plaintext fallback taken." >&2; exit 1; }
+    # No plaintext copies left: drop tool-owned plaintext archives.
+    for plain in "$BACKUP_DIR"/gak-backup-*.tar.gz; do
+      [ -f "$plain" ] || continue
+      echo "Removing plaintext backup archive left in $BACKUP_DIR: $plain" >&2
+      rm -f "$plain"
+    done
+    # Legacy plaintext dated dirs are user data: flag loudly, never
+    # silently delete; healthcheck fails until they are dealt with.
+    for legacy in "$BACKUP_DIR"/*/x-ui.db; do
+      [ -f "$legacy" ] || continue
+      echo "WARNING: legacy PLAINTEXT panel DB backup still on disk: $legacy — encrypt it (gakctl.sh backup) and remove the plaintext copy." >&2
+    done
+    fix_backup_perms "$BACKUP_DIR"
+    echo "Encrypted backup written to $BACKUP_DIR (copy it off-server; passphrase in $BACKUP_ENV)"
+  else
+    echo "WARNING: GAK_ENCRYPTED_BACKUP=0 — writing a PLAINTEXT backup. Anyone with this file has your panel DB." >&2
+    DEST="$BACKUP_DIR/$(date +%F-%H%M%S)"
+    mkdir -p "$DEST"; chmod 700 "$DEST"
+    cp -a /etc/x-ui/x-ui.db "$DEST/" 2>/dev/null || echo "panel DB not at /etc/x-ui/x-ui.db — find via: x-ui settings"
+    cp -a /etc/tor/torrc "$DEST/" 2>/dev/null || true
+    cp -a /etc/gak-panel "$DEST/gak-panel-etc" 2>/dev/null || true
+    cp -a /root/gak-panel-summary.txt "$DEST/" 2>/dev/null || true
+    fix_backup_perms "$BACKUP_DIR"
+    # keep last 4 dated backups
+    ls -1dt "$BACKUP_DIR"/*/ 2>/dev/null | tail -n +5 | xargs -r rm -rf
+    echo "Plaintext backup written to $DEST (copy it off-server, encrypted)"
+  fi
+)
 
 case "$cmd" in
   status)
@@ -68,22 +171,22 @@ case "$cmd" in
     curl -s --max-time 8 --socks5 127.0.0.1:40000 https://www.cloudflare.com/cdn-cgi/trace || echo "warp not reachable"
     ;;
   backup)
-    DEST="/root/gak-backups/$(date +%F-%H%M%S)"
-    mkdir -p "$DEST"
-    cp -a /etc/x-ui/x-ui.db "$DEST/" 2>/dev/null || echo "panel DB not at /etc/x-ui/x-ui.db — find via: x-ui settings"
-    cp -a /etc/tor/torrc "$DEST/" 2>/dev/null || true
-    cp -a /etc/gak-panel "$DEST/gak-panel-etc" 2>/dev/null || true
-    cp -a /root/gak-panel-summary.txt "$DEST/" 2>/dev/null || true
-    chmod -R 600 "$DEST"
-    # keep last 4 backups
-    ls -1dt /root/gak-backups/*/ 2>/dev/null | tail -n +5 | xargs -r rm -rf
-    echo "Backup written to $DEST (copy it off-server, encrypted)"
+    do_backup
     ;;
   restore)
     SRC="${2:-}"
-    [ -n "$SRC" ] && [ -d "$SRC" ] || { echo "Usage: $0 restore /root/gak-backups/<date>" >&2; exit 1; }
+    if [ -n "$SRC" ] && [ -f "$SRC" ]; then
+      # Encrypted archive: delegate to the Rust core restore.
+      load_backup_env || exit 1
+      need_bin; exec "$GAK_BIN" backup restore "$SRC" "${@:3}"
+    fi
+    [ -n "$SRC" ] && [ -d "$SRC" ] || { echo "Usage: $0 restore /root/gak-backups/<date>|<archive.tar.gz.enc>" >&2; exit 1; }
     echo "Restoring from $SRC — current DB backed up first."
-    bash "$0" backup
+    if ! bash "$0" backup; then
+      echo "ERROR: pre-restore backup failed — restore ABORTED (fix the backup first, e.g. set the passphrase in $BACKUP_ENV)." >&2
+      exit 1
+    fi
+    umask 077
     [ -f "$SRC/x-ui.db" ] && cp -a "$SRC/x-ui.db" /etc/x-ui/x-ui.db
     [ -f "$SRC/torrc" ] && cp -a "$SRC/torrc" /etc/tor/torrc
     systemctl restart x-ui tor 2>/dev/null || true
@@ -124,9 +227,22 @@ case "$cmd" in
     journalctl -u "${2:-x-ui}" -n 50 --no-pager 2>/dev/null || echo "no journal for ${2:-x-ui}"
     ;;
   probe) need_bin; exec "$GAK_BIN" probe "${@:2}" ;;
-  backup-full) need_bin; exec "$GAK_BIN" backup create "${@:2}" ;;
-  verify) need_bin; exec "$GAK_BIN" backup verify "${@:2}" ;;
-  restore-full) need_bin; exec "$GAK_BIN" backup restore "${@:2}" ;;
+  backup-full)
+    # Same policy as `backup`: encrypted by default, passphrase from the
+    # root-only env file, refuse plaintext when encrypted_backup is on.
+    umask 077
+    load_backup_env || exit 1
+    need_bin
+    if encrypted_backup_on; then
+      [ -n "${GAK_BACKUP_PASSPHRASE:-}" ] || {
+        echo "ERROR: encrypted_backup is ON (default) but no passphrase in env or $BACKUP_ENV — refusing plaintext backup." >&2; exit 1; }
+      case " $* " in *" --encrypt "*) exec "$GAK_BIN" backup create "${@:2}" ;;
+        *) exec "$GAK_BIN" backup create --encrypt "${@:2}" ;; esac
+    fi
+    echo "WARNING: GAK_ENCRYPTED_BACKUP=0 — backup-full will be PLAINTEXT unless --encrypt is passed." >&2
+    exec "$GAK_BIN" backup create "${@:2}" ;;
+  verify) load_backup_env || exit 1; need_bin; exec "$GAK_BIN" backup verify "${@:2}" ;;
+  restore-full) umask 077; load_backup_env || exit 1; need_bin; exec "$GAK_BIN" backup restore "${@:2}" ;;
   user) exec bash "$HERE/gak_user_mode.sh" "${@:2}" ;;
   update) need_bin; exec "$GAK_BIN" update "${@:2}" ;;
   auto-update) need_bin; exec "$GAK_BIN" update auto "${@:2}" ;;

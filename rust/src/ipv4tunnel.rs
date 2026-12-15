@@ -191,9 +191,9 @@ impl Ipv4TunnelCfg {
             (format!("nft add rule inet grandgetta_ipv4 postrouting ip saddr {} oifname \"gak-warp\" masquerade\n\
                       nft add rule inet grandgetta_ipv4 postrouting ip6 saddr {} oifname \"{}\" masquerade",
                      self.wg_subnet, self.wg6_subnet, self.egress_iface),
-             format!("#    curl -4 https://ifconfig.co      # WARP IPv4 egress\n\
+             "#    curl -4 https://ifconfig.co      # WARP IPv4 egress\n\
                       #    curl -6 https://ifconfig.co      # native IPv6 egress\n\
-                      #    curl https://203.0.113.10        # raw IPv4 literal works too"),
+                      #    curl https://203.0.113.10        # raw IPv4 literal works too".to_string(),
              "ipv4-tunnel: WARP IPv4 egress (table 666, fail-closed) + native IPv6 ready".to_string())
         } else {
             let tayga_pool = if self.resolved_engine() == "tayga" {
@@ -307,11 +307,11 @@ impl Ipv4TunnelCfg {
                 self.tayga_conf(), self.nat64_prefix)
     }
     pub fn systemd_unit(&self) -> String {
-        format!("[Unit]\nDescription=Grandgetta IPv4-over-tunnel setup\n\
+        "[Unit]\nDescription=Grandgetta IPv4-over-tunnel setup\n\
                  After=network-online.target\nWants=network-online.target\n\n\
                  [Service]\nType=oneshot\nRemainAfterExit=yes\n\
                  ExecStart=/usr/local/lib/grandgetta/ipv4-tunnel-setup.sh\n\n\
-                 [Install]\nWantedBy=multi-user.target\n")
+                 [Install]\nWantedBy=multi-user.target\n".to_string()
     }
     /// WireGuard server snippet: dual private addressing inside the
     /// tunnel, so clients have both stacks whatever the node has.
@@ -421,6 +421,7 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     #[test] fn defaults_auto_resolves_to_warp() {

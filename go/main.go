@@ -6,7 +6,9 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -165,6 +167,70 @@ func mime(p string) string {
 	return "text/plain"
 }
 
+// Per-session tokens, same contract as the Rust core: POST /api/login
+// exchanges the long-lived GAK_PANEL_TOKEN (presented once, JSON body)
+// for a random session token (12h expiry). The browser stores only the
+// session token, never the panel token.
+var (
+	sessionsMu sync.Mutex
+	sessions   = map[string]time.Time{}
+)
+
+func issueSession() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	tok := hex.EncodeToString(b)
+	sessionsMu.Lock()
+	defer sessionsMu.Unlock()
+	now := time.Now()
+	for t, exp := range sessions {
+		if !exp.After(now) {
+			delete(sessions, t)
+		}
+	}
+	sessions[tok] = now.Add(12 * time.Hour)
+	return tok, nil
+}
+
+func sessionValid(tok string) bool {
+	sessionsMu.Lock()
+	defer sessionsMu.Unlock()
+	exp, ok := sessions[tok]
+	if !ok {
+		return false
+	}
+	if !exp.After(time.Now()) {
+		delete(sessions, tok)
+		return false
+	}
+	return true
+}
+
+// presentedToken extracts Authorization: Bearer <t> (case-insensitive
+// scheme) or X-Grandgetta-Token: <t>, same as the Rust core.
+func presentedToken(r *http.Request) string {
+	if v := r.Header.Get("Authorization"); v != "" {
+		if len(v) > 7 && strings.EqualFold(v[:7], "Bearer ") {
+			return strings.TrimSpace(v[7:])
+		}
+		return ""
+	}
+	return strings.TrimSpace(r.Header.Get("X-Grandgetta-Token"))
+}
+
+func authorized(r *http.Request, token string) bool {
+	if token == "" {
+		return true
+	}
+	got := presentedToken(r)
+	if got == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1 || sessionValid(got)
+}
+
 func isLoopbackBind(bind string) bool {
 	switch strings.TrimSpace(bind) {
 	case "127.0.0.1", "::1", "[::1]", "localhost":
@@ -181,6 +247,41 @@ func serve(bind string, port int, root string) error {
 	}
 	mux := http.NewServeMux()
 	registerSettings(mux, root)
+	mux.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodPost {
+			w.WriteHeader(405)
+			fmt.Fprint(w, `{"error":"method not allowed"}`)
+			return
+		}
+		// JSON content-type required: blocks cross-site form CSRF.
+		if !strings.Contains(r.Header.Get("Content-Type"), "application/json") {
+			w.WriteHeader(415)
+			fmt.Fprint(w, `{"error":"send Content-Type: application/json"}`)
+			return
+		}
+		if token == "" {
+			fmt.Fprint(w, `{"ok":true,"auth":"off (loopback only)"}`)
+			return
+		}
+		var body struct {
+			Token string `json:"token"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&body); err != nil ||
+			subtle.ConstantTimeCompare([]byte(body.Token), []byte(token)) != 1 {
+			w.WriteHeader(401)
+			fmt.Fprint(w, `{"error":"unauthorized"}`)
+			return
+		}
+		session, err := issueSession()
+		if err != nil {
+			w.WriteHeader(500)
+			fmt.Fprint(w, `{"error":"session issue failed"}`)
+			return
+		}
+		fmt.Fprintf(w, `{"ok":true,"session_token":%q,"expires_in":43200}`, session)
+	})
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -273,18 +374,21 @@ func serve(bind string, port int, root string) error {
 		auth = "token"
 	}
 	fmt.Printf("Grandgetta panel (Go) v%s on http://%s:%d root=%s auth=%s\n", version, bind, port, root, auth)
+	// Public paths match the Rust core: health probe, the login page
+	// shell and its assets, and the login exchange itself. Everything
+	// else needs the panel token or a valid session token.
+	public := map[string]bool{
+		"/api/health": true, "/api/login": true,
+		"/": true, "/admin": true,
+		"/panel.js": true, "/panel.css": true, "/preview.html": true,
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if token != "" && r.URL.Path != "/api/health" {
-			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if got == r.Header.Get("Authorization") {
-				got = r.Header.Get("X-Grandgetta-Token")
-			}
-			if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(401)
-				fmt.Fprint(w, `{"error":"unauthorized: send Authorization: Bearer <GAK_PANEL_TOKEN>"}`)
-				return
-			}
+		if !public[r.URL.Path] && !authorized(r, token) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(401)
+			fmt.Fprint(w, `{"error":"unauthorized: send Authorization: Bearer <GAK_PANEL_TOKEN>"}`)
+			return
 		}
 		mux.ServeHTTP(w, r)
 	})
@@ -328,6 +432,7 @@ func main() {
 		}
 	default:
 		fmt.Fprintln(os.Stderr, "usage: grandgetta-go [serve|toggles|version]")
+		fmt.Fprintln(os.Stderr, "note: the Go core is panel-only (serve/toggles/version, with token+session auth parity); backup/bootstrap/checker/agent helpers need the Rust core")
 		os.Exit(2)
 	}
 }

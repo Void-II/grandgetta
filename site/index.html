@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Grandgetta — Control the chaos</title>
+<meta name="description" content="Grandgetta is a smart, lightweight, fully free management layer for proxy/VPN servers — built for weak and no-root servers.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+  <span class="brand">Grandgetta</span>
+  <span class="links">
+    <a href="https://github.com/tastk90/grandgetta">GitHub</a>
+    <a href="https://github.com/tastk90/grandgetta/releases">Releases</a>
+    <a href="https://github.com/tastk90/grandgetta/discussions">Discussions</a>
+    <a href="https://github.com/tastk90/grandgetta/blob/main/docs/README.md">Docs</a>
+    <a href="fa/">فارسی</a>
+  </span>
+</nav>
+
+<header class="hero">
+  <div>
+    <span class="pill">v1.0.6 — The Stabilization Release</span>
+    <h1>Control the chaos.</h1>
+    <p class="slogan">Built for weak servers. Ready for hard networks.</p>
+    <p class="lead">Grandgetta is a smart, lightweight, AI-friendly (rule-based, not autonomous) management layer for proxy/VPN servers. Guardian, strategist, rebel: suspicious of every open port, honest about what is verified, and fully free forever — personal and commercial, no paid tier, no user cap.</p>
+    <div class="cta">
+      <a class="btn" href="https://github.com/tastk90/grandgetta/releases">Get v1.0.6</a>
+      <a class="btn ghost" href="https://github.com/tastk90/grandgetta">Star on GitHub</a>
+    </div>
+  </div>
+  <img src="assets/grandgetta.webp" alt="Grandgetta mascot">
+</header>
+
+<section>
+  <h2>Why Grandgetta</h2>
+  <div class="grid">
+    <div class="card">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6l7-3z"/></svg>
+      <h3>Fail closed, never leak</h3>
+      <p>Privacy mode blocks plain HTTP and plain DNS, and when no route is valid it blocks instead of falling back to direct.</p>
+    </div>
+    <div class="card">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l6-6-6-6M12 19h8"/></svg>
+      <h3>Weak and no-root first</h3>
+      <p>Ultra-nano profiles for 128–384 MB servers, user-space install without root, cgroup-aware resource detection, one small Rust binary.</p>
+    </div>
+    <div class="card">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+      <h3>Honest health</h3>
+      <p>Panel and core health, config validity, DNS and outbound checks reported separately — verified, unverified and failed are different words.</p>
+    </div>
+    <div class="card">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-4.5-9.5-9C1 8.5 3 5 6.5 5c2 0 3.5 1 5.5 3 2-2 3.5-3 5.5-3C21 5 23 8.5 21.5 12 19 16.5 12 21 12 21z"/></svg>
+      <h3>Fully free forever</h3>
+      <p>Personal and commercial use, GPL-3.0-or-later. No paid tier, no per-server fee, no user cap — ever.</p>
+    </div>
+    <div class="card">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v5h-5"/></svg>
+      <h3>Auto-switching configs</h3>
+      <p>All configs in one auto group with health checks; the fastest healthy route wins and switches automatically when a network filters it.</p>
+    </div>
+    <div class="card">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+      <h3>Encrypted backups</h3>
+      <p>Scheduled backups are encrypted and authenticated (PBKDF2 + HMAC), secrets are redacted from errors, sensitive files are 0600.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>Install</h2>
+  <p class="mut">Root install (3x-ui core underneath) or no-root user mode. Dry-run first, always.</p>
+  <pre>git clone https://github.com/tastk90/grandgetta
+cd grandgetta
+bash install.sh --dry-run   # show the plan first
+bash install.sh             # apply
+# no-root instead:
+bash scripts/gak_user_mode.sh install</pre>
+  <p class="mut">Release binaries for x86_64, ARM64 and musl-static ship with mandatory SHA256SUMS and GitHub build-provenance attestations.</p>
+</section>
+
+<section>
+  <h2>The story</h2>
+  <p class="mut">The name is inspired by Grundgetta, the grumpy guardian of Sesame Street / the Muppets, spelling changed; the mascot artwork is original and independent. Grandgetta fights Bloat, Fog, Leak, Break and Noise. Full brand story, seven principles and roadmap: <a href="https://github.com/tastk90/grandgetta/blob/main/docs/BRAND.md">docs/BRAND.md</a> and <a href="https://github.com/tastk90/grandgetta/blob/main/ROADMAP.md">ROADMAP.md</a>. Long-term goal: managing other panels (3x-ui, Marzban, Hiddify) from one place — future, not a current claim.</p>
+</section>
+
+<footer>
+  Grandgetta by Gak — fully free, GPL-3.0-or-later. Not affiliated with Sesame Workshop or the Muppets.
+  <a href="https://github.com/tastk90/grandgetta">GitHub</a> ·
+  <a href="https://github.com/tastk90/grandgetta/releases">Releases</a> ·
+  <a href="https://github.com/tastk90/grandgetta/discussions">Discussions</a>
+</footer>
+</div>
+</body>
+</html>

@@ -21,7 +21,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
     msg.push(0x80);
     while msg.len() % 64 != 56 { msg.push(0); }
     msg.extend_from_slice(&bitlen.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 { w[i] = u32::from_be_bytes([chunk[4*i], chunk[4*i+1], chunk[4*i+2], chunk[4*i+3]]); }
         for i in 16..64 {
@@ -185,3 +185,148 @@ pub fn parse_timeout(args: &[String]) -> Result<Duration, String> {
     }
 }
 
+
+// ---------- X25519 (RFC 7748, native) for WireGuard keygen ----------
+// 256-bit bignum modulo p = 2^255-19. Keygen-only path, so clarity and
+// correctness beat speed; verified against the RFC 7748 test vector.
+type Fe = [u64; 4];
+const P: Fe = [0xffffffffffffffed, 0xffffffffffffffff, 0xffffffffffffffff, 0x7fffffffffffffff];
+fn fe_cmp(a: &Fe, b: &Fe) -> core::cmp::Ordering {
+    for i in (0..4).rev() { if a[i] != b[i] { return a[i].cmp(&b[i]); } }
+    core::cmp::Ordering::Equal
+}
+fn fe_add_raw(a: &Fe, b: &Fe) -> (Fe, u64) {
+    let mut o = [0u64; 4]; let mut c = 0u128;
+    for i in 0..4 { let v = a[i] as u128 + b[i] as u128 + c; o[i] = v as u64; c = v >> 64; }
+    (o, c as u64)
+}
+fn fe_sub_raw(a: &Fe, b: &Fe) -> Fe {
+    let mut o = [0u64; 4]; let mut borrow = 0i128;
+    for i in 0..4 {
+        let v = a[i] as i128 - b[i] as i128 - borrow;
+        if v < 0 { o[i] = (v + (1i128 << 64)) as u64; borrow = 1; }
+        else { o[i] = v as u64; borrow = 0; }
+    }
+    o
+}
+fn fe_reduce(mut a: Fe, carry: u64) -> Fe {
+    // Fold bits >= 255: 2^255 = 19 (mod p). carry is bit 256.
+    let hi = (a[3] >> 63) + carry * 2;
+    a[3] &= 0x7fffffffffffffff;
+    if hi > 0 {
+        let (r, c) = fe_add_raw(&a, &[hi * 19, 0, 0, 0]);
+        a = r;
+        if c > 0 { let (r, _) = fe_add_raw(&a, &[38, 0, 0, 0]); a = r; }
+    }
+    if fe_cmp(&a, &P) != core::cmp::Ordering::Less { a = fe_sub_raw(&a, &P); }
+    if fe_cmp(&a, &P) != core::cmp::Ordering::Less { a = fe_sub_raw(&a, &P); }
+    a
+}
+fn fe_add(a: &Fe, b: &Fe) -> Fe { let (r, c) = fe_add_raw(a, b); fe_reduce(r, c) }
+fn fe_sub(a: &Fe, b: &Fe) -> Fe {
+    if fe_cmp(a, b) == core::cmp::Ordering::Less {
+        let (r, _) = fe_add_raw(a, &P); // a+P-b < 2p fits in 256 bits
+        fe_sub_raw(&r, b)
+    } else { fe_sub_raw(a, b) }
+}
+fn fe_mul(a: &Fe, b: &Fe) -> Fe {
+    // 32-bit limbs: products and sums fit u128 with wide margin.
+    let la: Vec<u64> = a.iter().flat_map(|x| [*x & 0xffffffff, *x >> 32]).collect();
+    let lb: Vec<u64> = b.iter().flat_map(|x| [*x & 0xffffffff, *x >> 32]).collect();
+    let mut acc = [0u128; 16];
+    for i in 0..8 { for j in 0..8 { acc[i + j] += la[i] as u128 * lb[j] as u128; } }
+    let mut prod = [0u64; 8]; // 64-bit limbs of the 512-bit product
+    let mut carry = 0u128;
+    for i in 0..16 {
+        let v = acc[i] + carry;
+        if i % 2 == 0 { prod[i / 2] = (v & 0xffffffff) as u64; }
+        else { prod[i / 2] |= ((v & 0xffffffff) as u64) << 32; }
+        carry = v >> 32;
+    }
+    // Fold high half: value = lo + hi*2^256, 2^256 = 38 (mod p).
+    let lo: Fe = [prod[0], prod[1], prod[2], prod[3]];
+    let mut hi = [0u64; 4]; let mut c = 0u128;
+    for i in 0..4 {
+        let v = prod[4 + i] as u128 * 38 + c;
+        hi[i] = v as u64; c = v >> 64;
+    }
+    let (r, carry) = fe_add_raw(&lo, &hi);
+    fe_reduce(r, carry + c as u64)
+}
+fn fe_sq(a: &Fe) -> Fe { fe_mul(a, a) }
+fn fe_inv(a: &Fe) -> Fe {
+    // a^(p-2), p-2 = 2^255-21 (bits clear only at 2 and 4).
+    let mut r: Fe = [1, 0, 0, 0];
+    let mut base = *a;
+    for i in 0..255 {
+        if i != 2 && i != 4 { r = fe_mul(&r, &base); }
+        base = fe_sq(&base);
+    }
+    r
+}
+fn fe_cswap(a: &mut Fe, b: &mut Fe, swap: u64) {
+    let mask = 0u64.wrapping_sub(swap);
+    for i in 0..4 { let t = mask & (a[i] ^ b[i]); a[i] ^= t; b[i] ^= t; }
+}
+fn fe_from_bytes(b: &[u8; 32]) -> Fe {
+    let mut o = [0u64; 4];
+    for i in 0..4 { o[i] = u64::from_le_bytes(b[8*i..8*i+8].try_into().unwrap()); }
+    o[3] &= 0x7fffffffffffffff;
+    o
+}
+fn fe_to_bytes(a: &Fe) -> [u8; 32] {
+    let a = fe_reduce(*a, 0);
+    let mut o = [0u8; 32];
+    for i in 0..4 { o[8*i..8*i+8].copy_from_slice(&a[i].to_le_bytes()); }
+    o
+}
+/// X25519 scalar multiplication (RFC 7748). Private keys are clamped
+/// here, so callers pass raw random bytes.
+pub fn x25519(scalar: &[u8; 32], u: &[u8; 32]) -> [u8; 32] {
+    let mut k = *scalar; k[0] &= 248; k[31] &= 127; k[31] |= 64;
+    let x1 = fe_from_bytes(u);
+    let mut x2: Fe = [1, 0, 0, 0]; let mut z2: Fe = [0; 4];
+    let mut x3 = x1; let mut z3: Fe = [1, 0, 0, 0];
+    let mut swap = 0u64;
+    for t in (0..255).rev() {
+        let bit = ((k[t / 8] >> (t % 8)) & 1) as u64;
+        swap ^= bit;
+        fe_cswap(&mut x2, &mut x3, swap); fe_cswap(&mut z2, &mut z3, swap);
+        swap = bit;
+        let a = fe_add(&x2, &z2); let aa = fe_sq(&a);
+        let b = fe_sub(&x2, &z2); let bb = fe_sq(&b);
+        let e = fe_sub(&aa, &bb);
+        let c = fe_add(&x3, &z3); let d = fe_sub(&x3, &z3);
+        let da = fe_mul(&d, &a); let cb = fe_mul(&c, &b);
+        x3 = fe_sq(&fe_add(&da, &cb));
+        z3 = fe_mul(&x1, &fe_sq(&fe_sub(&da, &cb)));
+        x2 = fe_mul(&aa, &bb);
+        z2 = fe_mul(&e, &fe_add(&aa, &fe_mul(&[121665, 0, 0, 0], &e)));
+    }
+    fe_cswap(&mut x2, &mut x3, swap); fe_cswap(&mut z2, &mut z3, swap);
+    fe_to_bytes(&fe_mul(&x2, &fe_inv(&z2)))
+}
+/// Real WireGuard keypair: (private_b64, public_b64), clamped X25519.
+pub fn wg_keypair()->(String,String){
+ let mut privb=[0u8;32];privb.copy_from_slice(&rand_bytes(32));
+ privb[0]&=248;privb[31]&=127;privb[31]|=64;
+ let mut base=[0u8;32];base[0]=9;
+ (b64(&privb),b64(&x25519(&privb,&base)))
+}
+#[cfg(test)]
+mod x25519_tests{
+ use super::*;
+ fn unhex(h:&str)->[u8;32]{let mut o=[0u8;32];for i in 0..32{o[i]=u8::from_str_radix(&h[2*i..2*i+2],16).unwrap()}o}
+ #[test] fn rfc7748_alice(){
+  // RFC 7748 section 6.1: Alice private -> public (base point 9).
+  let privk=unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+  let mut base=[0u8;32];base[0]=9;
+  let out=x25519(&privk,&base);
+  let hex:String=out.iter().map(|b|format!("{b:02x}")).collect();
+  assert_eq!(hex,"8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+  let (a,b)=wg_keypair();
+  assert_eq!(b64_decode(&a).unwrap().len(),32);
+  assert_eq!(b64_decode(&b).unwrap().len(),32);
+  assert!(!a.contains('<') && !b.contains('<'));
+ }
+}

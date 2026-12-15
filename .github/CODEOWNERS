@@ -1,0 +1,12 @@
+# Sensitive paths require maintainer review. Branch protection/ruleset
+# (enabled after v1.0.6 publishes) requires PR + CI + code-owner review
+# for these, with repository-admin bypass for releases.
+install.sh @tastk90
+scripts/ @tastk90
+.github/workflows/ @tastk90
+rust/src/crypto.rs @tastk90
+rust/src/update.rs @tastk90
+rust/src/main.rs @tastk90
+rust/src/helpers/backup.rs @tastk90
+go/ @tastk90
+SECURITY.md @tastk90

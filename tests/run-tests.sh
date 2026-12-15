@@ -206,7 +206,8 @@ if [ -n "$BIN" ]; then
     [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: text/plain' -d '{"privacy":true}' http://127.0.0.1:18790/api/settings)" = "415" ] || API_OK=0
     [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18790/api/settings/reset)" = "415" ] || API_OK=0
     curl -sf -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:18790/api/settings/reset >/dev/null && [ ! -e /tmp/gak-settings-test.env ] || API_OK=0
-    [ "$(curl -s -I http://127.0.0.1:18790/api/health | tr -d '\r' | grep -ci '^content-length: 25')" = "1" ] || API_OK=0
+    curl -s http://127.0.0.1:18790/api/health | grep -q '"panel":"running"' || API_OK=0
+    curl -s http://127.0.0.1:18790/api/health | grep -q '"core":' || API_OK=0
     kill "$PANEL_PID" 2>/dev/null || true
     [ "$API_OK" = "1" ] && pass "panel API + method semantics" || fail "panel API smoke"
     # Panel login: non-loopback without token must refuse to start;

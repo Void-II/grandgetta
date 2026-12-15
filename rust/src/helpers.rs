@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 // ---------- tiny JSON value ----------
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +109,12 @@ pub fn parse_json(text: &str) -> Result<J, String> {
 }
 
 pub use crate::crypto::*;
+pub mod checker;
+pub mod backup;
+pub use checker::{checker_run, collect_links,
+    http_get, parse_link, LinkInfo};
+pub use backup::backup_run;
+pub(crate) use checker::{connect, parse_proxy_spec, tcp_probe};
 // ---------- server_probe ----------
 pub fn profile_for(ram_mb: u64, disk_free_mb: u64) -> &'static str {
     // Absolute-minimum tiers for free/weak servers.
@@ -136,11 +142,38 @@ pub fn free_profile(profile: &str, root: bool, ipv6_only: bool, one_port: bool, 
         ("minimum", J::s("ultra-nano target: 128-256MB RAM, 1 weak core, ~50MB disk for binary+UI+config (core binary extra); nano: 512MB/1 core")),
     ])
 }
-fn mem_mb() -> u64 {
+fn host_mem_mb() -> u64 {
     std::fs::read_to_string("/proc/meminfo").unwrap_or_default().lines()
         .find(|l| l.starts_with("MemTotal:"))
         .and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok()))
         .map(|kb| kb / 1024).unwrap_or(0)
+}
+/// GG-09: cgroup v2 memory.max / v1 memory.limit_in_bytes. "max" and
+/// absurdly large values mean unlimited. Returns MB when a real limit
+/// is set; profile selection must use min(host, cgroup).
+pub fn cgroup_mem_mb() -> Option<u64> {
+    for path in ["/sys/fs/cgroup/memory.max",
+                 "/sys/fs/cgroup/memory/memory.limit_in_bytes"] {
+        if let Ok(t) = std::fs::read_to_string(path) {
+            let t = t.trim();
+            if t == "max" { continue; }
+            if let Ok(bytes) = t.parse::<u64>() {
+                // v1 reports ~2^63 when unlimited.
+                if bytes > 0 && bytes < (1u64 << 62) {
+                    return Some(bytes / (1024 * 1024));
+                }
+            }
+        }
+    }
+    None
+}
+fn mem_mb() -> u64 {
+    let host = host_mem_mb();
+    match cgroup_mem_mb() {
+        Some(cg) if host > 0 => host.min(cg),
+        Some(cg) => cg,
+        None => host,
+    }
 }
 fn disk_free_mb() -> u64 {
     let out = std::process::Command::new("df").args(["-Pm", "/"]).output();
@@ -166,8 +199,8 @@ pub fn probe_json_args(args: &[String]) -> J {
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
             .status().map(|s| s.success()).unwrap_or(false);
     let mode = if arg(args, "--root") == Some("no") { "user" }
-        else if arg(args, "--root") == Some("yes") { "root" }
-        else if uid == 0 { "root" } else if has_sudo { "sudo" } else { "user" };
+        else if arg(args, "--root") == Some("yes") || uid == 0 { "root" }
+        else if has_sudo { "sudo" } else { "user" };
     let ram = arg(args, "--ram-mb").and_then(|v| v.parse().ok()).unwrap_or_else(mem_mb);
     let disk = arg(args, "--disk-mb").and_then(|v| v.parse().ok()).unwrap_or_else(disk_free_mb);
     let profile = profile_for(ram, disk);
@@ -204,7 +237,8 @@ pub fn probe_json_args(args: &[String]) -> J {
     obj(vec![
         ("access_mode", J::s(mode)), ("uid", J::Num(uid as f64)),
         ("sudo_passwordless", J::Bool(has_sudo)), ("profile", J::s(profile)),
-        ("ram_mb", J::Num(ram as f64)), ("cpu", J::Num(cpu as f64)),
+        ("ram_mb", J::Num(ram as f64)), ("host_ram_mb", J::Num(host_mem_mb() as f64)),
+        ("cgroup_ram_mb", cgroup_mem_mb().map(|v| J::Num(v as f64)).unwrap_or(J::Null)), ("cpu", J::Num(cpu as f64)),
         ("disk_free_mb", J::Num(disk as f64)), ("os", J::s(&os_name)),
         ("arch", J::s(std::env::consts::ARCH)), ("systemd", J::Bool(systemd)),
         ("container", J::Bool(container)), ("can_bind_443", J::Bool(bind_ok(443))),
@@ -274,6 +308,38 @@ pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
     let inner_hex = sha256_hex(&[ipad, msg.to_vec()].concat());
     let inner: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&inner_hex[2*i..2*i+2], 16).unwrap()).collect();
     sha256_hex(&[opad, inner].concat())
+}
+fn hex_bytes(h: &str) -> Vec<u8> {
+    (0..h.len()/2).filter_map(|i| u8::from_str_radix(&h[2*i..2*i+2], 16).ok()).collect()
+}
+/// PBKDF2-HMAC-SHA256 (native, zero deps). Used for the backup MAC key
+/// so guessing the passphrase offline costs the same as attacking the
+/// AES key derivation — a single SHA256(password) was far cheaper.
+pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32, dklen: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut block = 1u32;
+    while out.len() < dklen {
+        let mut msg = salt.to_vec();
+        msg.extend_from_slice(&block.to_be_bytes());
+        let mut u = hex_bytes(&hmac_sha256_hex(password, &msg));
+        let mut t = u.clone();
+        for _ in 1..iterations.max(1) {
+            u = hex_bytes(&hmac_sha256_hex(password, &u));
+            for i in 0..t.len() { t[i] ^= u[i]; }
+        }
+        out.extend_from_slice(&t);
+        block += 1;
+    }
+    out.truncate(dklen);
+    out
+}
+pub const BACKUP_KDF_ITERATIONS: u32 = 210_000;
+/// Backup MAC key: PBKDF2 with a per-backup random salt and a domain
+/// separation context, never a bare hash of the passphrase.
+pub fn backup_mac_key(pass: &str, salt: &[u8]) -> Vec<u8> {
+    let mut full_salt = b"grandgetta-backup-mac-v2:".to_vec();
+    full_salt.extend_from_slice(salt);
+    pbkdf2_sha256(pass.as_bytes(), &full_salt, BACKUP_KDF_ITERATIONS, 32)
 }
 pub fn signed_version(config: &J) -> J {
     let fp = sha256_hex(canonical(config).as_bytes());
@@ -619,482 +685,6 @@ pub fn intake_full(inp: &IntakeIn) -> J {
     ])
 }
 
-// ---------- checker (parse_link / decode_subscription / probes) ----------
-#[derive(Clone, Debug)]
-pub struct LinkInfo {
-    pub kind: String, pub host: String, pub port: u16, pub name: String,
-    pub sni: Option<String>, pub user: Option<String>, pub password: Option<String>,
-    pub query: BTreeMap<String, String>,
-}
-pub fn parse_link(link: &str) -> Option<LinkInfo> {
-    let link = link.trim();
-    let (kind, rest0) = link.split_once("://")?;
-    let kind = kind.to_lowercase();
-    // Classic VMess link: vmess://base64(JSON{add,port,id,ps,net,tls,...})
-    // It has no @host:port part, so the generic URL parse below can never
-    // see it. New-style vmess://uuid@host:port?... falls through.
-    if kind == "vmess" && !rest0.contains('@') {
-        let raw = rest0.split('#').next().unwrap_or("").trim();
-        let json = b64_decode(raw).and_then(|b| String::from_utf8(b).ok())?;
-        let v = parse_json(&json).ok()?;
-        let host = v.get("add").map(|x| x.as_str()).unwrap_or("").trim().to_string();
-        let port = match v.get("port") {
-            Some(J::Num(n)) if *n >= 1.0 && *n <= 65535.0 => *n as u16,
-            Some(J::Str(s)) => s.trim().parse::<u16>().ok()?,
-            _ => return None,
-        };
-        if host.is_empty() { return None; }
-        let mut query = BTreeMap::new();
-        let put = |q: &mut BTreeMap<String, String>, key: &str, val: &str| {
-            if !val.is_empty() { q.insert(key.to_string(), val.to_string()); }
-        };
-        put(&mut query, "type", v.get("net").map(|x| x.as_str()).unwrap_or("tcp"));
-        put(&mut query, "security", v.get("tls").map(|x| x.as_str()).unwrap_or(""));
-        put(&mut query, "sni", v.get("sni").map(|x| x.as_str()).unwrap_or(""));
-        put(&mut query, "host", v.get("host").map(|x| x.as_str()).unwrap_or(""));
-        put(&mut query, "path", v.get("path").map(|x| x.as_str()).unwrap_or(""));
-        put(&mut query, "scy", v.get("scy").map(|x| x.as_str()).unwrap_or("auto"));
-        if let Some(aid) = v.get("aid") {
-            let aid = match aid { J::Num(n) => format!("{}", *n as i64), J::Str(s) => s.clone(), _ => String::new() };
-            put(&mut query, "alterId", &aid);
-        }
-        let name = v.get("ps").map(|x| x.as_str()).unwrap_or("").trim().to_string();
-        return Some(LinkInfo {
-            name: if name.is_empty() { format!("vmess-{host}:{port}") } else { name },
-            sni: query.get("sni").or_else(|| query.get("host")).cloned(),
-            kind, host, port,
-            user: Some(v.get("id").map(|x| x.as_str()).unwrap_or("").to_string()),
-            password: None, query,
-        });
-    }
-    let (rest1, name) = match rest0.split_once('#') {
-        Some((r, frag)) => (r, url_decode(frag)), None => (rest0, String::new()),
-    };
-    let (rest, query) = match rest1.split_once('?') {
-        Some((r, q)) => {
-            let mut m = BTreeMap::new();
-            for pair in q.split('&') {
-                if let Some((k, v)) = pair.split_once('=') { m.insert(url_decode(k), url_decode(v)); }
-            }
-            (r, m)
-        }
-        None => (rest1, BTreeMap::new()),
-    };
-    let (mut user, mut password) = (None, None);
-    let hostport = if let Some((cred_raw, hp)) = rest.rsplit_once('@') {
-        let cred = url_decode(cred_raw);
-        if kind == "ss" {
-            let decoded = b64_decode(&cred).and_then(|b| String::from_utf8(b).ok());
-            match decoded {
-                Some(d) if d.contains(':') => { let (u, p) = d.split_once(':').unwrap();
-                    user = Some(u.to_string()); password = Some(p.to_string()); }
-                Some(d) => user = Some(d),
-                None => { let (u, p) = cred.split_once(':').map(|(a, b)| (a, Some(b.to_string())))
-                        .unwrap_or((cred.as_str(), None));
-                    user = Some(u.to_string()); password = p; }
-            }
-        } else if matches!(kind.as_str(), "trojan" | "anytls" | "hysteria2" | "hy2") {
-            // The whole userinfo IS the password; splitting on ':' would
-            // truncate passwords containing a (percent-encoded) colon.
-            user = Some(cred);
-        } else if let Some((u, p)) = cred.split_once(':') {
-            user = Some(u.to_string()); password = Some(p.to_string());
-        } else { user = Some(cred); }
-        hp
-    } else { rest };
-    let hostport = hostport.split('/').next().unwrap_or("");
-    // [2001:db8::1]:443 and host:443 both parse; a missing/invalid/zero
-    // port is unparseable instead of silently becoming something else.
-    let (host, port) = parse_host_port(hostport, 0)?;
-    if host.is_empty() || port == 0 || host.chars().any(|c| c.is_whitespace()) { return None; }
-    let host = url_decode(&host);
-    Some(LinkInfo {
-        name: if name.is_empty() { format!("{kind}-{host}:{port}") } else { name },
-        sni: query.get("sni").or_else(|| query.get("host")).cloned(),
-        kind, host, port, user, password, query,
-    })
-}
-pub fn decode_subscription(text: &str) -> Vec<String> {
-    let lines: Vec<String> = text.lines().map(|l| l.trim().to_string())
-        .filter(|l| l.contains("://")).collect();
-    if !lines.is_empty() { return lines; }
-    b64_decode(text.trim()).map(|b| String::from_utf8_lossy(&b).lines()
-        .map(|l| l.trim().to_string()).filter(|l| l.contains("://")).collect())
-        .unwrap_or_default()
-}
-fn result(name: &str, ok: bool, detail: &str, ms: Option<u128>) -> J {
-    result_status(name, if ok { "ok" } else { "fail" }, detail, ms)
-}
-/// status: ok (verified) | fail (verified broken) | unverified (could not
-/// prove either way — never reported as ok; that was a false positive).
-fn result_status(name: &str, status: &str, detail: &str, ms: Option<u128>) -> J {
-    obj(vec![("name", J::s(name)), ("ok", J::Bool(status == "ok")),
-             ("status", J::s(status)), ("verified", J::Bool(status != "unverified")),
-             ("detail", J::s(detail)),
-             ("ms", ms.map(|m| J::Num(m as f64)).unwrap_or(J::Null))])
-}
-fn tcp_probe(host: &str, port: u16, timeout: Duration) -> (bool, String, u128) {
-    let t0 = Instant::now();
-    let addr = host_port(host, port).to_socket_addrs().ok().and_then(|mut a| a.next());
-    match addr {
-        Some(a) => match TcpStream::connect_timeout(&a, timeout) {
-            Ok(_) => (true, "tcp open".into(), t0.elapsed().as_millis()),
-            Err(e) => (false, format!("tcp fail: {e}"), t0.elapsed().as_millis()),
-        },
-        None => (false, "dns fail".into(), t0.elapsed().as_millis()),
-    }
-}
-/// TLS handshake via system openssl (std has no TLS). Honest if missing.
-fn tls_probe(host: &str, port: u16, sni: &str, timeout: Duration) -> (bool, String, u128) {
-    let t0 = Instant::now();
-    if !which("openssl") {
-        return (false, "tls check needs openssl binary (not found); tcp only".into(), t0.elapsed().as_millis());
-    }
-    let secs = timeout.as_secs().max(1).to_string();
-    let out = std::process::Command::new("timeout").args([&secs, "openssl", "s_client",
-            "-connect", &host_port(host, port), "-servername", sni, "-brief"])
-        .stdin(std::process::Stdio::null()).output();
-    match out {
-        Ok(o) => {
-            let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-            // "CONNECTED"/"depth=" appear even when the handshake then
-            // fails (wrong SNI, alert, reset) — counting them was a false
-            // positive. Require a completed handshake and no alert/error.
-            // Certificate *verification* is not required: Reality presents
-            // the borrowed site's real cert, which verifies for that SNI,
-            // while self-signed Trojan/Hysteria certs legitimately do not.
-            let handshake_done = text.contains("CONNECTION ESTABLISHED")
-                || text.contains("Protocol version: TLS")
-                || text.contains("Protocol  : TLS");
-            let handshake_failed = text.contains("handshake failure")
-                || text.contains("alert") && text.contains("SSL routines")
-                || text.contains("no protocols available")
-                || text.contains("wrong version number")
-                || text.contains("connection reset") || text.contains("Connection reset");
-            let ok = o.status.success() && handshake_done && !handshake_failed;
-            (ok, format!("tls sni={sni}{}", if ok { "" } else { " handshake failed" }), t0.elapsed().as_millis())
-        }
-        Err(e) => (false, format!("tls fail: {e}"), t0.elapsed().as_millis()),
-    }
-}
-pub fn check_link(link: &str, timeout: Duration) -> J {
-    let info = match parse_link(link) {
-        Some(i) => i,
-        None => return result(&link.chars().take(40).collect::<String>(), false, "unparseable link", None),
-    };
-    if matches!(info.kind.as_str(), "hysteria2" | "hy2" | "tuic" | "wireguard" | "wg") {
-        // UDP/QUIC cannot be proven with a plain socket probe. DNS
-        // resolving used to be reported as OK even for a dead server —
-        // now it is honestly "unverified", never ok.
-        let resolves = host_port(&info.host, info.port).to_socket_addrs()
-            .map(|mut a| a.next().is_some()).unwrap_or(false);
-        if !resolves { return result(&info.name, false, "dns fail", None); }
-        return result_status(&info.name, "unverified",
-            "UDP protocol — DNS resolves but the server was NOT verified; test in the client (a dead/filtered UDP port looks exactly like this)", None);
-    }
-    let (ok, detail, ms) = tcp_probe(&info.host, info.port, timeout);
-    if !ok { return result(&info.name, false, &detail, Some(ms)); }
-    if info.query.get("type").map(|s| s.as_str()) == Some("ws") {
-        // Real WebSocket upgrade handshake, not just an open TCP port:
-        // a filtered/dead WS path must not read as OK.
-        let path = info.query.get("path").cloned().unwrap_or_else(|| "/".into());
-        let host_hdr = info.query.get("host").cloned().unwrap_or_else(|| info.host.clone());
-        let t0 = Instant::now();
-        let run = || -> Result<String, String> {
-            let mut s = connect(&info.host, info.port, timeout).map_err(|e| e.to_string())?;
-            let key = b64(&rand_bytes(16));
-            s.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host_hdr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").as_bytes()).map_err(|e| e.to_string())?;
-            let mut buf = [0u8; 512];
-            let n = s.read(&mut buf).map_err(|e| e.to_string())?;
-            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
-            if head.contains(" 101") { Ok("ws upgrade 101".into()) }
-            else { Err(format!("ws upgrade refused: {}", head.lines().next().unwrap_or("no response"))) }
-        };
-        return match run() {
-            Ok(d) => result(&info.name, true, &format!("{detail}; {d}"), Some(t0.elapsed().as_millis())),
-            Err(e) => result(&info.name, false, &format!("{detail}; {e}"), Some(t0.elapsed().as_millis())),
-        };
-    }
-    let sec = info.query.get("security").map(|s| s.as_str());
-    if matches!(info.kind.as_str(), "vless" | "trojan" | "vmess" | "anytls" | "https")
-        && (info.sni.is_some() || matches!(sec, Some("reality") | Some("tls"))) {
-        let sni = info.sni.clone().unwrap_or_else(|| info.host.clone());
-        let (ok2, detail2, ms2) = tls_probe(&info.host, info.port, &sni, timeout);
-        return result(&info.name, ok2, &format!("{detail}; {detail2}"), Some(ms2));
-    }
-    result(&info.name, true, &detail, Some(ms))
-}
-fn connect(host: &str, port: u16, timeout: Duration) -> std::io::Result<TcpStream> {
-    let addr = host_port(host, port).to_socket_addrs()
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
-        .next().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "dns"))?;
-    let s = TcpStream::connect_timeout(&addr, timeout)?;
-    s.set_read_timeout(Some(timeout))?; s.set_write_timeout(Some(timeout))?;
-    Ok(s)
-}
-/// host:port[:user:pass] and [ipv6]:port[:user:pass] proxy specs.
-fn parse_proxy_spec(spec: &str) -> Option<(String, u16, Option<String>, String)> {
-    if spec.starts_with('[') {
-        let close = spec.find(']')?;
-        let host = spec[1..close].to_string();
-        let tail = spec[close + 1..].strip_prefix(':')?;
-        let mut it = tail.splitn(3, ':');
-        let port: u16 = it.next()?.parse().ok()?;
-        if host.is_empty() || port == 0 { return None; }
-        let user = it.next().map(|s| s.to_string());
-        let pass = it.next().unwrap_or("").to_string();
-        return Some((host, port, user, pass));
-    }
-    let mut it = spec.splitn(4, ':');
-    let host = it.next()?.to_string();
-    let port: u16 = it.next()?.parse().ok()?;
-    if host.is_empty() || port == 0 { return None; }
-    let user = it.next().map(|s| s.to_string());
-    let pass = it.next().unwrap_or("").to_string();
-    Some((host, port, user, pass))
-}
-pub fn socks5_check(spec: &str, timeout: Duration) -> J {
-    let Some((host, port, user, pass)) = parse_proxy_spec(spec) else {
-        return result("socks5", false, "bad spec host:port[:user:pass] or [ipv6]:port[:user:pass]", None);
-    };
-    let (host, user, pass) = (host.as_str(), user.as_deref(), pass.as_str());
-    let t0 = Instant::now(); let name = format!("socks5 {host}:{port}");
-    let run = || -> Result<String, String> {
-        let mut s = connect(host, port, timeout).map_err(|e| e.to_string())?;
-        s.write_all(if user.is_some() { b"\x05\x02\x00\x02" } else { b"\x05\x01\x00" }).map_err(|e| e.to_string())?;
-        let mut h = [0u8; 2]; s.read_exact(&mut h).map_err(|e| e.to_string())?;
-        if h[0] != 5 || h[1] == 0xff { return Err("no acceptable auth method".into()); }
-        if h[1] == 2 {
-            let (u, p) = (user.unwrap_or("").as_bytes(), pass.as_bytes());
-            let mut req = vec![1u8, u.len() as u8]; req.extend_from_slice(u);
-            req.push(p.len() as u8); req.extend_from_slice(p);
-            s.write_all(&req).map_err(|e| e.to_string())?;
-            let mut r = [0u8; 2]; s.read_exact(&mut r).map_err(|e| e.to_string())?;
-            if r[1] != 0 { return Err("auth rejected".into()); }
-        }
-        let target = b"example.com";
-        let mut req = vec![5u8, 1, 0, 3, target.len() as u8];
-        req.extend_from_slice(target); req.extend_from_slice(&80u16.to_be_bytes());
-        s.write_all(&req).map_err(|e| e.to_string())?;
-        let mut head = [0u8; 4]; s.read_exact(&mut head).map_err(|e| e.to_string())?;
-        if head[1] != 0 { return Err(format!("connect reply code {}", head[1])); }
-        Ok("auth+CONNECT example.com:80 ok".into())
-    };
-    match run() { Ok(d) => result(&name, true, &d, Some(t0.elapsed().as_millis())),
-                  Err(e) => result(&name, false, &format!("fail: {e}"), None) }
-}
-pub fn http_proxy_check(spec: &str, timeout: Duration) -> J {
-    let Some((host, port, user, pass)) = parse_proxy_spec(spec) else {
-        return result("http-proxy", false, "bad spec host:port[:user:pass] or [ipv6]:port[:user:pass]", None);
-    };
-    let host = host.as_str();
-    let auth = match &user {
-        Some(u) => format!("Proxy-Authorization: Basic {}\r\n", b64(format!("{u}:{pass}").as_bytes())),
-        None => String::new(),
-    };
-    let t0 = Instant::now(); let name = format!("http-proxy {host}:{port}");
-    match connect(host, port, timeout) {
-        Ok(mut s) => {
-            let _ = s.write_all(format!("GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n{auth}Connection: close\r\n\r\n").as_bytes());
-            let mut buf = [0u8; 256]; let n = s.read(&mut buf).unwrap_or(0);
-            let resp = String::from_utf8_lossy(&buf[..n]).into_owned();
-            let first = resp.lines().next().unwrap_or("empty reply").to_string();
-            result(&name, first.contains(" 200"), &first, Some(t0.elapsed().as_millis()))
-        }
-        Err(e) => result(&name, false, &format!("fail: {e}"), None),
-    }
-}
-pub fn dns_udp_check(server: &str, port: u16, timeout: Duration) -> J {
-    let t0 = Instant::now(); let name = format!("dns-udp {server}:{port}");
-    let mut packet: Vec<u8> = vec![0x47, 0x41, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
-    for p in "example.com".split('.') { packet.push(p.len() as u8); packet.extend_from_slice(p.as_bytes()); }
-    packet.extend_from_slice(&[0, 0, 1, 0, 1]);
-    let run = || -> std::io::Result<usize> {
-        let s = UdpSocket::bind("0.0.0.0:0")?;
-        s.set_read_timeout(Some(timeout))?;
-        let addr = host_port(server, port).to_socket_addrs()
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
-            .next().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "dns"))?;
-        s.send_to(&packet, addr)?;
-        let mut buf = [0u8; 2048]; let (n, _) = s.recv_from(&mut buf)?;
-        if n < 8 { return Ok(0); }
-        Ok(u16::from_be_bytes([buf[6], buf[7]]) as usize)
-    };
-    match run() {
-        Ok(answers) => result(&name, answers > 0, &format!("example.com -> {answers} answer(s)"), Some(t0.elapsed().as_millis())),
-        Err(e) => result(&name, false, &format!("fail: {e}"), None),
-    }
-}
-const HTTP_GET_MAX: usize = 8 * 1024 * 1024;
-fn decode_chunked(body: &str) -> Option<String> {
-    let mut out = String::new();
-    let mut rest = body;
-    loop {
-        let (size_line, tail) = rest.split_once("\r\n")?;
-        let size = usize::from_str_radix(size_line.split(';').next()?.trim(), 16).ok()?;
-        if size == 0 { return Some(out); }
-        if tail.len() < size { return None; }
-        out.push_str(&tail[..size]);
-        if out.len() > HTTP_GET_MAX { return None; }
-        rest = tail[size..].strip_prefix("\r\n")?;
-    }
-}
-/// Plain-HTTP GET (https via curl if present). Returns body text.
-/// Handles IPv6 hosts, chunked bodies, non-200 status and a hard size
-/// cap — a subscription URL must never stream unbounded data into RAM.
-pub fn http_get(url: &str, timeout: Duration) -> Result<String, String> {
-    if url.starts_with("https://") {
-        if !which("curl") { return Err("https fetch needs curl (not found)".into()); }
-        let secs = timeout.as_secs().max(1).to_string();
-        let out = std::process::Command::new("curl")
-            .args(["-fsSL", "--max-time", &secs, "--max-filesize", &HTTP_GET_MAX.to_string(),
-                   "-A", "gak-checker", url])
-            .output().map_err(|e| e.to_string())?;
-        if !out.status.success() { return Err(format!("curl failed for {url}")); }
-        if out.stdout.len() > HTTP_GET_MAX { return Err("response too large".into()); }
-        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
-    }
-    let rest = url.strip_prefix("http://").ok_or("only http/https")?;
-    let (hostport, path) = match rest.split_once('/') {
-        Some((h, p)) => (h, format!("/{p}")), None => (rest, "/".into()) };
-    let (host, port) = parse_host_port(hostport, 80).ok_or("bad host:port in URL")?;
-    let mut s = connect(&host, port, timeout).map_err(|e| e.to_string())?;
-    s.write_all(format!("GET {path} HTTP/1.1\r\nHost: {hostport}\r\nUser-Agent: gak-checker\r\nConnection: close\r\n\r\n").as_bytes())
-        .map_err(|e| e.to_string())?;
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 16384];
-    loop {
-        let n = s.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 { break; }
-        raw.extend_from_slice(&buf[..n]);
-        if raw.len() > HTTP_GET_MAX + 65536 { return Err("response too large".into()); }
-    }
-    let text = String::from_utf8_lossy(&raw).into_owned();
-    let (head, body) = text.split_once("\r\n\r\n").ok_or("bad HTTP response")?;
-    let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
-    if !(200..300).contains(&status) { return Err(format!("HTTP {status} for {url}")); }
-    if head.to_lowercase().contains("transfer-encoding: chunked") {
-        return decode_chunked(body).ok_or_else(|| "bad chunked body".to_string());
-    }
-    if body.len() > HTTP_GET_MAX { return Err("response too large".into()); }
-    Ok(body.to_string())
-}
-/// Collect config links from every input style, unlimited:
-/// repeated --link, repeated --sub-file, repeated --sub URL, --stdin.
-/// Inputs accumulate; none replaces another.
-pub fn collect_links(args: &[String], timeout: Duration) -> Result<Vec<String>, String> {
-    let mut links: Vec<String> = Vec::new();
-    for l in args_all(args, "--link") { links.extend(decode_subscription(l)); }
-    for f in args_all(args, "--sub-file") {
-        let t = std::fs::read_to_string(f).map_err(|e| format!("sub-file {f}: {e}"))?;
-        links.extend(decode_subscription(&t));
-    }
-    for url in args_all(args, "--sub") {
-        let body = http_get(url, timeout).map_err(|e| format!("sub fetch {url}: {e}"))?;
-        links.extend(decode_subscription(&body));
-    }
-    if has(args, "--stdin") {
-        let mut t = String::new();
-        std::io::stdin().read_to_string(&mut t).map_err(|e| e.to_string())?;
-        links.extend(decode_subscription(&t));
-    }
-    Ok(links)
-}
-pub fn checker_run(args: &[String]) -> i32 {
-    let timeout = match parse_timeout(args) {
-        Ok(t) => t, Err(e) => { eprintln!("checker: {e}"); return 2; }
-    };
-    // Unlimited inputs: every --link/--sub-file/--sub accumulates.
-    let links = match collect_links(args, timeout) {
-        Ok(l) => l, Err(e) => { eprintln!("checker: {e}"); return 2; }
-    };
-    let mut results: Vec<J> = links.iter().map(|l| check_link(l, timeout)).collect();
-    for spec in args_all(args, "--mtproto") {
-        // host:port[:secret] or [ipv6]:port[:secret]
-        if let Some((host, port, secret, _)) = parse_proxy_spec(spec) {
-            let sni = secret.as_deref().filter(|s| s.starts_with("ee")).and_then(|sec| {
-                let hex = &sec[34.min(sec.len())..];
-                (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2*i..2*i+2], 16).ok())
-                    .collect::<Option<Vec<_>>>().and_then(|b| String::from_utf8(b).ok())
-            });
-            let (ok, detail, ms) = match &sni {
-                Some(s) => tls_probe(&host, port, s, timeout),
-                None => tcp_probe(&host, port, timeout),
-            };
-            results.push(result(&format!("mtproto {}", host_port(&host, port)), ok, &detail, Some(ms)));
-        } else {
-            results.push(result("mtproto", false, "bad spec host:port[:secret]", None));
-        }
-    }
-    for spec in args_all(args, "--socks") { results.push(socks5_check(spec, timeout)); }
-    for spec in args_all(args, "--http-proxy") { results.push(http_proxy_check(spec, timeout)); }
-    for dns in args_all(args, "--dns") {
-        match parse_host_port(dns, 53) {
-            Some((h, p)) if p != 0 => results.push(dns_udp_check(&h, p, timeout)),
-            _ => results.push(result("dns-udp", false, "bad spec host[:port]", None)),
-        }
-    }
-    for url in args_all(args, "--doh") {
-        let t0 = Instant::now();
-        let sep = if url.contains('?') { "&" } else { "?" };
-        match http_get(&format!("{url}{sep}name=example.com&type=A"), timeout)
-            .and_then(|b| parse_json(&b)) {
-            Ok(d) => { let n = d.get("Answer").map(|a| a.as_arr().len()).unwrap_or(0);
-                results.push(result(&format!("doh {url}"), n > 0,
-                    &format!("example.com -> {n} answer(s)"), Some(t0.elapsed().as_millis()))); }
-            Err(e) => results.push(result(&format!("doh {url}"), false, &format!("fail: {e}"), None)),
-        }
-    }
-    for host in args_all(args, "--dot") {
-        let (ok, detail, ms) = tls_probe(host, 853, host, timeout);
-        results.push(result(&format!("dot {host}:853"), ok, &detail, Some(ms)));
-    }
-    if has(args, "--self") {
-        for (label, port) in [("reality 443", 443), ("xhttp 8443", 8443), ("tor-us 8444", 8444),
-                              ("mtproto 8446", 8446), ("trojan 2053", 2053), ("ss2022 8388", 8388),
-                              ("socks5 1080", 1080), ("http-proxy 2081", 2081), ("dns 5353", 5353)] {
-            let (ok, detail, ms) = tcp_probe("127.0.0.1", port, Duration::from_secs(2));
-            let optional = label != "reality 443";
-            // An optional service that is off is "unverified", not OK:
-            // reporting it ok hid real outages in --self output.
-            let status = if ok { "ok" } else if optional { "unverified" } else { "fail" };
-            results.push(result_status(label, status,
-                &format!("{}{}", if ok { detail } else { "not listening (off?)".into() },
-                         if !ok && optional { " [optional]" } else { "" }), Some(ms)));
-        }
-        match http_get("https://api.ipify.org", timeout) {
-            Ok(ip) => results.push(result("exit ip", true, ip.trim(), None)),
-            Err(e) => results.push(result("exit ip", false, &format!("fail: {e}"), None)),
-        }
-    }
-    if results.is_empty() {
-        eprintln!("usage: grandgetta checker --sub URL|--sub-file F|--link L|--socks H:P:U:P|--http-proxy ..|--dns H|--doh URL|--dot H|--self [--json] [--quiet]");
-        return 2;
-    }
-    let failed = results.iter().filter(|r| r.get("status").map(|v| v.as_str()) == Some("fail")).count();
-    let unverified = results.iter().filter(|r| r.get("status").map(|v| v.as_str()) == Some("unverified")).count();
-    let ok_count = results.len() - failed - unverified;
-    if has(args, "--json") {
-        println!("{}", obj(vec![("results", J::Arr(results)),
-            ("ok", J::Num(ok_count as f64)), ("failed", J::Num(failed as f64)),
-            ("unverified", J::Num(unverified as f64))]).render());
-    } else {
-        let total = results.len();
-        for r in &results {
-            let status = r.get("status").map(|v| v.as_str()).unwrap_or("fail");
-            if has(args, "--quiet") && status == "ok" { continue; }
-            let ms = match r.get("ms") { Some(J::Num(n)) => format!(" {n}ms"), _ => String::new() };
-            let label = match status { "ok" => "OK  ", "unverified" => "UNVERIFIED", _ => "FAIL" };
-            println!("{} {}{} — {}", label,
-                     r.get("name").unwrap().as_str(), ms, r.get("detail").unwrap().as_str());
-        }
-        println!("---- {ok_count}/{total} ok, {failed} failed, {unverified} unverified");
-    }
-    // Exit: failures count; unverified alone exits 3 (not proven, not
-    // proven-broken). Cap at 125: 256 failures would wrap to exit 0.
-    if failed > 0 { failed.min(125) as i32 } else if unverified > 0 { 3 } else { 0 }
-}
-
 // ---------- gen_client_configs ----------
 fn singbox_outbound(info: &LinkInfo, privacy: bool) -> Option<J> {
     let q = &info.query;
@@ -1216,7 +806,7 @@ pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
     let mut seen: Vec<String> = vec!["proxy".into(), "auto".into(), "direct".into(), "block".into()];
     for link in links {
         let Some(mut info) = parse_link(link) else {
-            unsupported.push(obj(vec![("name", J::s(&link.chars().take(40).collect::<String>())),
+            unsupported.push(obj(vec![("name", J::s("unparseable-link")),
                 ("kind", J::s("unparseable")),
                 ("why", J::s("could not parse this link; it is NOT in the config"))]));
             continue;
@@ -1240,6 +830,21 @@ pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
     // Raw extra outbounds (any style/method): keep them verbatim, only
     // guaranteeing a unique tag so auto/selector can reference them.
     for raw in extra_outbounds {
+        // GG-11: raw outbounds pass the same Privacy policy as links.
+        if privacy {
+            let ty = raw.get("type").map(|t| t.as_str().to_string()).unwrap_or_default();
+            let tls_ok = raw.get("tls").and_then(|t| t.get("enabled"))
+                .map(|v| v.as_bool()).unwrap_or(false);
+            let plain = matches!(ty.as_str(), "direct" | "socks" | "http" | "block")
+                || (matches!(ty.as_str(), "vless" | "vmess" | "trojan") && !tls_ok);
+            if plain {
+                unsupported.push(obj(vec![
+                    ("name", J::s(raw.get("tag").map(|t| t.as_str()).unwrap_or("raw"))),
+                    ("kind", J::s(&ty)),
+                    ("why", J::s("raw outbound excluded by privacy mode (unencrypted/direct)"))]));
+                continue;
+            }
+        }
         let mut ob = raw.clone();
         let base_name = ob.get("tag").map(|t| t.as_str().trim().to_string())
             .filter(|t| !t.is_empty())
@@ -1253,9 +858,11 @@ pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
     let tags: Vec<String> = outbounds.iter().map(|o| o.get("tag").unwrap().as_str().to_string()).collect();
     let mut all: Vec<J> = Vec::new();
     if tags.is_empty() {
-        // An empty urltest group is invalid sing-box; fall back honestly.
+        // GG-01: Privacy/ultra with no valid route must FAIL CLOSED
+        // (block), never fall back to direct egress.
+        let fb = if privacy || ultra_on { "block" } else { "direct" };
         all.push(obj(vec![("type", J::s("selector")), ("tag", J::s("proxy")),
-            ("outbounds", J::Arr(vec![J::s("direct")])), ("default", J::s("direct"))]));
+            ("outbounds", J::Arr(vec![J::s(fb)])), ("default", J::s(fb))]));
     } else {
         all.push(obj(vec![("type", J::s("selector")), ("tag", J::s("proxy")),
             ("outbounds", J::Arr([J::s("auto")].into_iter().chain(tags.iter().map(|t| J::s(t))).collect())),
@@ -1272,7 +879,7 @@ pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
     // DNS must follow the same path as traffic. In ultra mode detouring
     // DNS via "proxy" (layer 1 only) would leak every destination domain
     // to the first server owner — exactly what ultra exists to prevent.
-    let dns_detour = if ultra_on { "ultra" } else { "proxy" };
+    let dns_detour = if (privacy || ultra_on) && tags.is_empty() { "block" } else if ultra_on { "ultra" } else { "proxy" };
     let dns = if privacy || ultra_on {
         obj(vec![("servers", J::Arr(vec![obj(vec![("tag", J::s("remote")),
             ("address", J::s("https://1.1.1.1/dns-query")), ("detour", J::s(dns_detour))])])),
@@ -1308,7 +915,7 @@ pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
             // prepend ultra outbounds, route final -> ultra
             if let Some(J::Arr(obs)) = cfg.iter_mut().find(|(k, _)| k == "outbounds").map(|(_, v)| v) {
                 let mut merged = u.get("outbounds").unwrap().as_arr().to_vec();
-                merged.extend(obs.drain(..));
+                merged.append(obs);
                 *obs = merged;
             }
             if let Some(J::Obj(route)) = cfg.iter_mut().find(|(k, _)| k == "route").map(|(_, v)| v) {
@@ -1352,7 +959,7 @@ pub fn to_clash_opts(links: &[String], privacy: bool, raw_proxies_yaml: &str,
     for ln in links {
         let mut info = match parse_link(ln) {
             Some(i) => i,
-            None => { skipped.push(format!("unparseable link: {}", ln.chars().take(40).collect::<String>())); continue; }
+            None => { skipped.push("unparseable link (redacted)".to_string()); continue; }
         };
         if privacy && matches!(info.kind.as_str(), "socks" | "socks5" | "http") {
             skipped.push(format!("{} ({}) excluded by privacy mode", info.name, info.kind));
@@ -1478,8 +1085,9 @@ pub fn to_clash_opts(links: &[String], privacy: bool, raw_proxies_yaml: &str,
     let joined = names.iter().map(|n| q(n)).collect::<Vec<_>>().join(", ");
     if names.is_empty() {
         // Empty AUTO/PROXY groups are invalid Clash; fall back honestly.
+        let fb = if privacy { "REJECT" } else { "DIRECT" };
         lines.extend(["proxy-groups:".into(), "  - name: PROXY".into(), "    type: select".into(),
-            "    proxies: [DIRECT]".into(), "rules:".into()]);
+            format!("    proxies: [{fb}]"), "rules:".into()]);
     } else {
         lines.extend(["proxy-groups:".into(), "  - name: PROXY".into(), "    type: select".into(),
             format!("    proxies: [AUTO, {joined}]"), "  - name: AUTO".into(), "    type: url-test".into(),
@@ -1548,6 +1156,25 @@ fn raw_extras(args: &[String]) -> Result<(Vec<J>, String, Vec<String>), String> 
     }
     Ok((singbox_extra, clash_yaml, clash_names))
 }
+/// GG-03: generated configs carry keys/UUIDs — always 0600 regardless
+/// of umask (create with mode, then chmod to cover pre-existing files).
+pub fn write_secret_file(path: &Path, text: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true)
+            .mode(0o600).open(path)
+            .map_err(|e| format!("write {}: {e}", path.display()))?;
+        f.write_all(text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("chmod {}: {e}", path.display()))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    { std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display())) }
+}
 pub fn gen_run(args: &[String]) -> i32 {
     // Unlimited inputs, any style: repeated --link/--sub-file/--sub,
     // --stdin, plus raw sing-box JSON / Clash YAML extras. Nothing is
@@ -1568,8 +1195,11 @@ pub fn gen_run(args: &[String]) -> i32 {
         eprintln!("gen: cannot create {}: {e}", out_dir.display()); return 1;
     }
     let mut written = Vec::new();
+    #[cfg(unix)]
+    { use std::os::unix::fs::PermissionsExt;
+      let _ = std::fs::set_permissions(&out_dir, std::fs::Permissions::from_mode(0o700)); }
     let mut write_out = |path: PathBuf, text: &str| -> Result<(), String> {
-        std::fs::write(&path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
+        write_secret_file(&path, text)?;
         written.push(path);
         Ok(())
     };
@@ -1912,420 +1542,6 @@ pub fn apply_run(args: &[String]) -> i32 {
     0
 }
 
-// ---------- gak_backup (tar.gz via system tar; sha256 native) ----------
-fn collect_files(paths: &[PathBuf]) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                let name = e.file_name().to_string_lossy().into_owned();
-                // Never follow symlinks: a link inside a backed-up tree
-                // must not pull files from outside it into the archive.
-                if p.is_symlink() { continue; }
-                if p.is_dir() && name != "__pycache__" && name != ".git" { walk(&p, out); }
-                else if p.is_file() { out.push(p); }
-            }
-        }
-    }
-    for p in paths {
-        if p.is_symlink() { continue; }
-        if p.is_file() { out.push(p.clone()); }
-        else if p.is_dir() { walk(p, &mut out); }
-    }
-    out.sort(); out.dedup(); out
-}
-fn stamp() -> String {
-    // UTC stamp without chrono: days->date conversion
-    let secs = now_s() as i64;
-    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
-    let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}{m:02}{d:02}-{h:02}{mi:02}{s:02}")
-}
-fn safe_arc_path(arc: &str) -> bool {
-    !arc.is_empty() && !arc.starts_with('/') && !arc.contains('\\')
-        && arc.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
-}
-fn tar_extract_to(archive: &Path, dest: &Path) -> Result<(), String> {
-    // Inspect BEFORE extracting: a crafted archive with symlink/hardlink
-    // or ../ entries could otherwise write outside dest during extract,
-    // long before the manifest check runs.
-    let listing = std::process::Command::new("tar").args(["-tvzf"]).arg(archive)
-        .output().map_err(|e| e.to_string())?;
-    if !listing.status.success() { return Err("tar list failed (corrupt archive?)".into()); }
-    for line in String::from_utf8_lossy(&listing.stdout).lines() {
-        let kind = line.chars().next().unwrap_or('-');
-        if matches!(kind, 'l' | 'h' | 'c' | 'b' | 'p') {
-            return Err(format!("unsafe entry type '{kind}' in archive (symlink/hardlink/device): refusing"));
-        }
-        // Entry name follows mode/owner/size/date/time (5 fields) and may
-        // itself contain spaces — take the remainder, not the last token.
-        let mut rest = line.trim_start();
-        for _ in 0..5 {
-            match rest.find(char::is_whitespace) {
-                Some(i) => rest = rest[i..].trim_start(),
-                None => { rest = ""; break; }
-            }
-        }
-        let name = rest.trim().trim_start_matches("./");
-        if !name.is_empty() && name != "." && !safe_arc_path(name.trim_end_matches('/')) {
-            return Err(format!("unsafe path in archive: {name}"));
-        }
-    }
-    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-    let out = std::process::Command::new("tar")
-        .args(["-xzf"]).arg(archive).arg("-C").arg(dest)
-        .args(["--no-same-owner", "--no-same-permissions"])
-        .output().map_err(|e| e.to_string())?;
-    if out.status.success() { Ok(()) } else { Err("tar extract failed".into()) }
-}
-fn decrypt_if_needed(archive: &Path) -> Result<(PathBuf, bool), String> {
-    let name = archive.to_string_lossy();
-    if name.ends_with(".enc") {
-        let pass = std::env::var("GAK_BACKUP_PASSPHRASE")
-            .map_err(|_| "GAK_BACKUP_PASSPHRASE env required for encrypted backup".to_string())?;
-        // Verify encrypt-then-MAC tag first; legacy unauthenticated
-        // .enc files are refused unless explicitly allowed.
-        let raw = std::fs::read(archive).map_err(|e| e.to_string())?;
-        let (ct, tagged) = match raw.windows(8).rposition(|w| w == b"\nGGMAC1:") {
-            Some(pos) if raw.len() == pos + 8 + 64 => {
-                let tag = String::from_utf8_lossy(&raw[pos + 8..]).into_owned();
-                let key = sha256_hex(format!("grandgetta-backup-mac-v1:{pass}").as_bytes());
-                if hmac_sha256_hex(key.as_bytes(), &raw[..pos]) != tag {
-                    return Err("backup authentication failed (tampered or wrong passphrase) — refusing to decrypt".into());
-                }
-                (raw[..pos].to_vec(), true)
-            }
-            _ => (raw, false),
-        };
-        if !tagged && std::env::var("GAK_BACKUP_ALLOW_LEGACY").ok().as_deref() != Some("1") {
-            return Err("legacy unauthenticated .enc backup refused (set GAK_BACKUP_ALLOW_LEGACY=1 to decrypt it once and re-create it)".into());
-        }
-        let ct_path = private_temp_file("gak-backup-ct", ".enc");
-        std::fs::write(&ct_path, &ct).map_err(|e| e.to_string())?;
-        let tmp = private_temp_file("gak-backup-dec", ".tar.gz");
-        let out = std::process::Command::new("openssl")
-            .args(["enc", "-d", "-aes-256-cbc", "-pbkdf2", "-in"])
-            .arg(&ct_path).arg("-out").arg(&tmp)
-            .env("GAK_BACKUP_PASSPHRASE", &pass)
-            .args(["-pass", "env:GAK_BACKUP_PASSPHRASE"])
-            .output().map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(&ct_path);
-        if !out.status.success() {
-            let _ = std::fs::remove_file(&tmp);
-            return Err("decrypt failed (wrong passphrase?)".into());
-        }
-        Ok((tmp, true))
-    } else { Ok((archive.to_path_buf(), false)) }
-}
-fn backup_verify(archive: &Path, quiet: bool) -> i32 {
-    let (tar_path, cleanup) = match decrypt_if_needed(archive) {
-        Ok(v) => v, Err(e) => { eprintln!("{e}"); return 1; }
-    };
-    let tmp = match private_temp_dir("gak-verify") {
-        Ok(d) => d, Err(e) => { eprintln!("{e}"); return 1; }
-    };
-    let code = (|| -> Result<usize, String> {
-        tar_extract_to(&tar_path, &tmp)?;
-        let man_text = std::fs::read_to_string(tmp.join("gak-manifest.json"))
-            .map_err(|_| "manifest missing".to_string())?;
-        let man = parse_json(&man_text)?;
-        let mut n = 0;
-        for entry in man.get("files").map(|v| v.as_arr()).unwrap_or(&[]) {
-            let arc = entry.get("arc").map(|v| v.as_str()).unwrap_or("");
-            if !safe_arc_path(arc) { return Err(format!("unsafe path in archive: {arc}")); }
-            let data = std::fs::read(tmp.join(arc)).map_err(|_| format!("missing in archive: {arc}"))?;
-            if sha256_hex(&data) != entry.get("sha256").map(|v| v.as_str()).unwrap_or("") {
-                return Err(format!("checksum mismatch: {arc}"));
-            }
-            n += 1;
-        }
-        Ok(n)
-    })();
-    let _ = std::fs::remove_dir_all(&tmp);
-    if cleanup { let _ = std::fs::remove_file(&tar_path); }
-    match code {
-        Ok(n) => { if !quiet { println!("OK: {n} files, checksums verified"); } 0 }
-        Err(e) => { eprintln!("verify failed: {e}"); 1 }
-    }
-}
-pub fn backup_run(args: &[String]) -> i32 {
-    match args.get(1).map(|s| s.as_str()) {
-        Some("create") => {
-            let mut includes: Vec<PathBuf> = Vec::new();
-            let mut i = 2;
-            while i < args.len() {
-                if args[i] == "--include" {
-                    i += 1;
-                    while i < args.len() && !args[i].starts_with("--") {
-                        includes.push(expand_home(&args[i])); i += 1;
-                    }
-                } else { i += 1; }
-            }
-            let paths = if includes.is_empty() {
-                ["/etc/x-ui", "/etc/gak-panel", "/etc/tor/torrc", "/etc/haproxy",
-                 "/root/gak-panel-summary.txt"].iter().map(PathBuf::from)
-                    .chain([expand_home("~/.gak-panel")])
-                    .filter(|p| p.exists()).collect::<Vec<_>>()
-            } else { includes };
-            // Validate first: --encrypt without a passphrase used to
-            // leave a PLAINTEXT archive on disk and then fail.
-            let encrypt_pass = if has(args, "--encrypt") {
-                match std::env::var("GAK_BACKUP_PASSPHRASE") {
-                    Ok(pw) if !pw.is_empty() => Some(pw),
-                    _ => { eprintln!("--encrypt needs GAK_BACKUP_PASSPHRASE env (never argv/chat); nothing created"); return 1; }
-                }
-            } else { None };
-            let keep: usize = match arg(args, "--keep") {
-                None => 7,
-                Some(v) => match v.parse::<usize>() {
-                    // --keep 0 used to prune EVERY backup incl. the new one.
-                    Ok(n) if n >= 1 => n,
-                    _ => { eprintln!("--keep must be >= 1 (got {v}); nothing created"); return 2; }
-                },
-            };
-            let files = collect_files(&paths);
-            if files.is_empty() {
-                eprintln!("nothing to back up (no panel files found). Use --include.");
-                return 1;
-            }
-            let out_arg = arg(args, "--out");
-            let archive = match out_arg {
-                Some(o) if o.ends_with(".tar.gz") || o.ends_with(".tgz") => PathBuf::from(o),
-                Some(o) => { let _ = std::fs::create_dir_all(o);
-                    PathBuf::from(o).join(format!("gak-backup-{}.tar.gz", stamp())) }
-                None => { let d = expand_home("~/gak-backups");
-                    let _ = std::fs::create_dir_all(&d);
-                    d.join(format!("gak-backup-{}.tar.gz", stamp())) }
-            };
-            // Stage in a private dir; any copy failure aborts the whole
-            // backup instead of silently producing an incomplete archive.
-            let stage = match private_temp_dir("gak-stage") {
-                Ok(d) => d, Err(e) => { eprintln!("backup: stage dir: {e}"); return 1; }
-            };
-            let mut man_files = Vec::new();
-            for f in &files {
-                let arc = f.to_string_lossy().trim_start_matches('/').to_string();
-                let dest = stage.join(&arc);
-                let staged = (|| -> Result<Vec<u8>, String> {
-                    if let Some(p) = dest.parent() {
-                        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-                    }
-                    std::fs::copy(f, &dest).map_err(|e| e.to_string())?;
-                    std::fs::read(f).map_err(|e| e.to_string())
-                })();
-                let data = match staged {
-                    Ok(d) => d,
-                    Err(e) => {
-                        eprintln!("backup: cannot stage {}: {e} — aborting, no archive written", f.display());
-                        let _ = std::fs::remove_dir_all(&stage);
-                        return 1;
-                    }
-                };
-                #[cfg(unix)]
-                let mode = {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::metadata(f).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o644)
-                };
-                #[cfg(not(unix))]
-                let mode = 0o644u32;
-                man_files.push(obj(vec![("arc", J::s(&arc)),
-                    ("sha256", J::s(&sha256_hex(&data))), ("size", J::Num(data.len() as f64)),
-                    ("mode", J::Num(mode as f64))]));
-            }
-            let manifest = obj(vec![("created", J::s(&stamp())),
-                ("host", J::s(&std::fs::read_to_string("/etc/hostname").unwrap_or_default().trim().to_string())),
-                ("tool", J::s("grandgetta backup (rust)")), ("files", J::Arr(man_files))]);
-            if let Err(e) = std::fs::write(stage.join("gak-manifest.json"), manifest.render()) {
-                eprintln!("backup: manifest write failed: {e}");
-                let _ = std::fs::remove_dir_all(&stage);
-                return 1;
-            }
-            if let Some(parent) = archive.parent() {
-                if !parent.as_os_str().is_empty() {
-                    if let Err(e) = std::fs::create_dir_all(parent) {
-                        eprintln!("backup: cannot create {}: {e}", parent.display());
-                        let _ = std::fs::remove_dir_all(&stage);
-                        return 1;
-                    }
-                }
-            }
-            let tar_ok = std::process::Command::new("tar").args(["-czf"]).arg(&archive)
-                .arg("-C").arg(&stage).arg(".")
-                .status().map(|s| s.success()).unwrap_or(false);
-            let _ = std::fs::remove_dir_all(&stage);
-            if !tar_ok {
-                let _ = std::fs::remove_file(&archive);
-                eprintln!("tar create failed"); return 1;
-            }
-            let mut final_path = archive.clone();
-            if let Some(pass) = &encrypt_pass {
-                let enc = PathBuf::from(format!("{}.enc", archive.display()));
-                let ok = std::process::Command::new("openssl")
-                    .args(["enc", "-aes-256-cbc", "-pbkdf2", "-salt", "-in"])
-                    .arg(&archive).arg("-out").arg(&enc)
-                    .env("GAK_BACKUP_PASSPHRASE", &pass)
-                    .args(["-pass", "env:GAK_BACKUP_PASSPHRASE"])
-                    .status().map(|s| s.success()).unwrap_or(false);
-                if !ok {
-                    // Never leave the plaintext archive behind.
-                    let _ = std::fs::remove_file(&archive);
-                    let _ = std::fs::remove_file(&enc);
-                    eprintln!("encrypt failed; plaintext archive removed"); return 1;
-                }
-                // Authenticated encryption (encrypt-then-MAC): AES-256-CBC
-                // alone is malleable, so append an HMAC-SHA256 tag over the
-                // ciphertext, keyed from the passphrase. Decrypt verifies
-                // the tag BEFORE touching openssl.
-                let mac_ok = (|| -> bool {
-                    let ct = match std::fs::read(&enc) { Ok(v) => v, Err(_) => return false };
-                    let key = sha256_hex(format!("grandgetta-backup-mac-v1:{pass}").as_bytes());
-                    let tag = hmac_sha256_hex(key.as_bytes(), &ct);
-                    use std::io::Write as _;
-                    match std::fs::OpenOptions::new().append(true).open(&enc) {
-                        Ok(mut f) => f.write_all(format!("\nGGMAC1:{tag}").as_bytes()).is_ok(),
-                        Err(_) => false,
-                    }
-                })();
-                if !mac_ok {
-                    let _ = std::fs::remove_file(&archive);
-                    let _ = std::fs::remove_file(&enc);
-                    eprintln!("backup MAC failed; archive removed"); return 1;
-                }
-                let _ = std::fs::remove_file(&archive);
-                final_path = enc;
-            }
-            println!("backup: {} ({} files)", final_path.display(), files.len());
-            if let Some(dir) = final_path.parent() {
-                let mut backs: Vec<PathBuf> = std::fs::read_dir(dir).map(|rd| rd.flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.is_file() && !p.is_symlink()
-                        && p.file_name().map(|n| n.to_string_lossy().starts_with("gak-backup-")).unwrap_or(false))
-                    .collect()).unwrap_or_default();
-                backs.sort_by_key(|p| std::cmp::Reverse(
-                    p.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH)));
-                for old in backs.iter().skip(keep).filter(|old| *old != &final_path) {
-                    let _ = std::fs::remove_file(old);
-                    println!("   pruned old backup {}", old.file_name().unwrap().to_string_lossy());
-                }
-            }
-            0
-        }
-        Some("verify") => match args.get(2) {
-            Some(a) => backup_verify(Path::new(a), false),
-            None => { eprintln!("usage: grandgetta backup verify ARCHIVE"); 2 }
-        },
-        Some("restore") => {
-            let archive = match args.get(2) { Some(a) => PathBuf::from(a),
-                None => { eprintln!("usage: grandgetta backup restore ARCHIVE [--target-prefix DIR] [--dry-run] [--yes]"); return 2; } };
-            if backup_verify(&archive, true) != 0 {
-                eprintln!("refusing to restore an unverified archive"); return 1;
-            }
-            let (tar_path, cleanup) = match decrypt_if_needed(&archive) {
-                Ok(v) => v, Err(e) => { eprintln!("{e}"); return 1; } };
-            let prefix = PathBuf::from(arg(args, "--target-prefix").unwrap_or("/"));
-            let tmp = match private_temp_dir("gak-restore") {
-                Ok(d) => d, Err(e) => { eprintln!("{e}"); return 1; }
-            };
-            let code = (|| -> Result<i32, String> {
-                tar_extract_to(&tar_path, &tmp)?;
-                let man = parse_json(&std::fs::read_to_string(tmp.join("gak-manifest.json"))
-                    .map_err(|e| e.to_string())?)?;
-                let mut plan: Vec<(String, PathBuf, bool, Option<u32>)> = Vec::new();
-                for entry in man.get("files").map(|v| v.as_arr()).unwrap_or(&[]) {
-                    let arc = entry.get("arc").map(|v| v.as_str()).unwrap_or("").to_string();
-                    if !safe_arc_path(&arc) {
-                        return Err(format!("unsafe path in archive: {arc}"));
-                    }
-                    let mode = entry.get("mode").map(|v| v.as_f64() as u32)
-                        .filter(|m| *m != 0).map(|m| m & 0o777);
-                    let dest = prefix.join(&arc);
-                    plan.push((arc, dest.clone(), dest.exists(), mode));
-                }
-                println!("Restore plan ({} files -> {}):", plan.len(), prefix.display());
-                for (_, dest, exists, _) in &plan {
-                    println!("  {} {}", if *exists { "overwrite" } else { "create   " }, dest.display());
-                }
-                if has(args, "--dry-run") { println!("dry-run: nothing changed."); return Ok(0); }
-                if !has(args, "--yes") {
-                    println!("Re-run with --yes to apply (agent: confirm with the user first).");
-                    return Ok(2);
-                }
-                let overwritten: Vec<&PathBuf> = plan.iter().filter(|(_, _, e, _)| *e).map(|(_, d, _, _)| d).collect();
-                if !overwritten.is_empty() {
-                    let snap = expand_home(&format!("~/gak-backups/pre-restore-{}.tar.gz", stamp()));
-                    if let Some(p) = snap.parent() { let _ = std::fs::create_dir_all(p); }
-                    let mut cmd = std::process::Command::new("tar");
-                    cmd.args(["-czf"]).arg(&snap);
-                    for d in &overwritten { cmd.arg(d); }
-                    let _ = cmd.status();
-                    println!("safety snapshot: {}", snap.display());
-                }
-                for (arc, dest, _, mode) in &plan {
-                    if let Some(parent) = dest.parent() {
-                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                        // Refuse to write through a symlinked directory
-                        // component under the target prefix.
-                        let mut cur = prefix.clone();
-                        for comp in Path::new(arc).parent().map(|p| p.components().collect::<Vec<_>>()).unwrap_or_default() {
-                            cur.push(comp.as_os_str());
-                            if cur.is_symlink() {
-                                return Err(format!("refusing to restore through symlink {}", cur.display()));
-                            }
-                        }
-                    }
-                    if dest.is_symlink() { std::fs::remove_file(dest).map_err(|e| e.to_string())?; }
-                    std::fs::copy(tmp.join(arc), dest).map_err(|e| e.to_string())?;
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        // Restore the recorded mode (executable scripts
-                        // stay executable); old backups without a mode
-                        // fall back to sensitive=600 / script=755 / 644.
-                        let sensitive = [".db", ".env", "key", "summary"].iter()
-                            .any(|k| dest.to_string_lossy().contains(k));
-                        let fallback = if sensitive { 0o600 }
-                            else if arc.ends_with(".sh") { 0o755 } else { 0o644 };
-                        let _ = std::fs::set_permissions(dest,
-                            std::fs::Permissions::from_mode(mode.unwrap_or(fallback)));
-                    }
-                }
-                println!("restored. Next: restart services + health check. Subscription links stay the same if domain/IP still match.");
-                Ok(0)
-            })();
-            let _ = std::fs::remove_dir_all(&tmp);
-            if cleanup { let _ = std::fs::remove_file(&tar_path); }
-            match code { Ok(c) => c, Err(e) => { eprintln!("restore failed: {e}"); 1 } }
-        }
-        Some("list") => {
-            let dir = args.get(2).map(|s| expand_home(s)).unwrap_or_else(|| expand_home("~/gak-backups"));
-            match std::fs::read_dir(&dir) {
-                Ok(rd) => {
-                    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-                    entries.sort_by(|a, b| b.cmp(a));
-                    for p in entries {
-                        let kb = p.metadata().map(|m| m.len() / 1024).unwrap_or(0);
-                        println!("{}  {kb} KB", p.file_name().unwrap().to_string_lossy());
-                    }
-                    0
-                }
-                Err(_) => { println!("no backups in {}", dir.display()); 0 }
-            }
-        }
-        _ => { eprintln!("usage: grandgetta backup create|verify|restore|list ..."); 2 }
-    }
-}
-
 // ---------- bootstrap_inbounds (plan + panel API apply over local HTTP) ----------
 fn sniffing(privacy: bool) -> J {
     if privacy {
@@ -2413,6 +1629,16 @@ fn inbound_payload(remark: &str, port: u16, protocol: &str, settings: J, stream:
         ("settings", J::s(&settings.render())), ("streamSettings", J::s(&stream.render())),
         ("sniffing", J::s(&sniffing(privacy).render())), ("tag", J::s(tag))])
 }
+/// Protocol toggles take effect in bootstrap: GAK_PROTO_<NAME>=0
+/// removes the inbound entirely (default on, except opt-in protocols
+/// that keep their existing GAK_HYSTERIA/GAK_WG switches).
+pub fn proto_on(name: &str) -> bool {
+    let key = format!("GAK_PROTO_{}", name.to_uppercase());
+    match std::env::var(&key) {
+        Ok(v) => !matches!(v.trim(), "0" | "off" | "false" | "no"),
+        Err(_) => true,
+    }
+}
 pub fn build_inbounds(cfg: &BootCfg, privk: &str, pubk: &str, sub_id: &str, tor_on: bool) -> Vec<J> {
     let dest = env_or("GAK_REALITY_DEST", "www.microsoft.com:443");
     let email = env_or("GAK_USER_EMAIL", &format!("{}-user1", cfg.brand.to_lowercase()));
@@ -2427,23 +1653,23 @@ pub fn build_inbounds(cfg: &BootCfg, privk: &str, pubk: &str, sub_id: &str, tor_
             ("decryption", J::s("none")), ("fallbacks", J::Arr(vec![]))]);
         plan.push(inbound_payload(&remark, port, "vless", settings, stream, tag, cfg.privacy));
     };
-    vless(&mut plan, format!("{}-Reality", cfg.brand), 443,
-          reality_stream(privk, pubk, "tcp", &dest), "inbound-reality", "xtls-rprx-vision");
-    vless(&mut plan, format!("{}-XHTTP", cfg.brand), 8443,
-          reality_stream(privk, pubk, "xhttp", &dest), "inbound-xhttp", "");
+    if proto_on("reality") { vless(&mut plan, format!("{}-Reality", cfg.brand), 443,
+          reality_stream(privk, pubk, "tcp", &dest), "inbound-reality", "xtls-rprx-vision"); }
+    if proto_on("xhttp") { vless(&mut plan, format!("{}-XHTTP", cfg.brand), 8443,
+          reality_stream(privk, pubk, "xhttp", &dest), "inbound-xhttp", ""); }
     let trojan_client = obj(vec![("password", J::s(&token_urlsafe(24))),
         ("email", J::s(&email)), ("limitIp", J::Num(0.0)), ("totalGB", total_gb.clone()),
         ("expiryTime", expiry.clone()), ("enable", J::Bool(true)), ("subId", J::s(sub_id))]);
-    plan.push(inbound_payload(&format!("{}-Trojan", cfg.brand), 2053, "trojan",
+    if proto_on("trojan") { plan.push(inbound_payload(&format!("{}-Trojan", cfg.brand), 2053, "trojan",
         obj(vec![("clients", J::Arr(vec![trojan_client])), ("fallbacks", J::Arr(vec![]))]),
-        reality_stream(privk, pubk, "tcp", &dest), "inbound-trojan", cfg.privacy));
-    if !cfg.domain.is_empty() {
+        reality_stream(privk, pubk, "tcp", &dest), "inbound-trojan", cfg.privacy)); }
+    if !cfg.domain.is_empty() && proto_on("cdn") {
         vless(&mut plan, format!("{}-CDN", cfg.brand), 2083,
-              tls_stream("ws", &cfg.domain, "/ws"), "inbound-cdn", "");
+              tls_stream("ws", &cfg.domain, "/ws"), "inbound-cdn", ""); }
+    if !cfg.domain.is_empty() && proto_on("grpc") {
         vless(&mut plan, format!("{}-gRPC", cfg.brand), 2087,
-              tls_stream("grpc", &cfg.domain, "/"), "inbound-grpc", "");
-    }
-    if env_or("GAK_HYSTERIA", "") == "1" && !cfg.domain.is_empty() {
+              tls_stream("grpc", &cfg.domain, "/"), "inbound-grpc", ""); }
+    if proto_on("hysteria2") && env_or("GAK_HYSTERIA", "") == "1" && !cfg.domain.is_empty() {
         let hy_client = obj(vec![("auth", J::s(&token_urlsafe(24))), ("email", J::s(&email)),
             ("limitIp", J::Num(0.0)), ("totalGB", total_gb.clone()),
             ("expiryTime", expiry.clone()), ("enable", J::Bool(true)), ("subId", J::s(sub_id))]);
@@ -2459,7 +1685,7 @@ pub fn build_inbounds(cfg: &BootCfg, privk: &str, pubk: &str, sub_id: &str, tor_
                         ("url", J::s(&format!("https://{}", dest.split(':').next().unwrap_or(""))))]))]))]),
             "inbound-hysteria2", cfg.privacy));
     }
-    plan.push(inbound_payload(&format!("{}-SS2022", cfg.brand), 8388, "shadowsocks",
+    if proto_on("shadowsocks") && proto_on("ss2022") { plan.push(inbound_payload(&format!("{}-SS2022", cfg.brand), 8388, "shadowsocks",
         obj(vec![("method", J::s("2022-blake3-aes-128-gcm")),
             ("password", J::s(&b64(&rand_bytes(16)))), ("network", J::s("tcp,udp")),
             ("clients", J::Arr(vec![obj(vec![("method", J::s("2022-blake3-aes-128-gcm")),
@@ -2470,8 +1696,8 @@ pub fn build_inbounds(cfg: &BootCfg, privk: &str, pubk: &str, sub_id: &str, tor_
         obj(vec![("network", J::s("tcp")), ("security", J::s("none")),
             ("tcpSettings", obj(vec![("acceptProxyProtocol", J::Bool(false)),
                 ("header", obj(vec![("type", J::s("none"))]))]))]),
-        "inbound-ss2022", cfg.privacy));
-    if env_or("GAK_PROXY", "1") != "0" && !cfg.privacy {
+        "inbound-ss2022", cfg.privacy)); }
+    if proto_on("socks") && proto_on("http_proxy") && env_or("GAK_PROXY", "1") != "0" && !cfg.privacy {
         let proxy_user = std::env::var("GAK_PROXY_USER")
             .unwrap_or_else(|_| format!("{}proxy", cfg.brand.to_lowercase()));
         let proxy_pass = std::env::var("GAK_PROXY_PASS").unwrap_or_else(|_| token_urlsafe(18));
@@ -2493,18 +1719,34 @@ pub fn build_inbounds(cfg: &BootCfg, privk: &str, pubk: &str, sub_id: &str, tor_
     }
     // Stealth (WireGuard over WSS/443) forwards to this inbound, so
     // enabling it implies the WireGuard inbound too.
-    if env_or("GAK_WG", "") == "1" || env_or("GAK_PROTO_STEALTH", "") == "1"
-        || env_or("GAK_STEALTH", "") == "1" {
+    if proto_on("wireguard") && (env_or("GAK_WG", "") == "1"
+        || env_or("GAK_PROTO_STEALTH", "") == "1" || env_or("GAK_STEALTH", "") == "1") {
         let wg_port: u16 = env_or("GAK_WG_PORT", "51820").parse().unwrap_or(51820);
-        plan.push(inbound_payload(&format!("{}-WireGuard", cfg.brand), wg_port, "wireguard",
+        // Real X25519 keygen (native, RFC 7748) — never placeholders.
+        // Env keys win when the operator supplies their own pair.
+        let (server_priv, server_pub) = crate::crypto::wg_keypair();
+        let (client_priv, client_pub) = crate::crypto::wg_keypair();
+        let secret = env_or("GAK_WG_SECRET_KEY", &server_priv);
+        let peer_pub = env_or("GAK_WG_PEER_PUBLIC_KEY", &client_pub);
+        let mut payload = inbound_payload(&format!("{}-WireGuard", cfg.brand), wg_port, "wireguard",
             obj(vec![("mtu", J::Num(1420.0)),
-                ("secretKey", J::s(&env_or("GAK_WG_SECRET_KEY", "<generated-on-server>"))),
-                ("peers", J::Arr(vec![obj(vec![("publicKey", J::s("<client-public-key>")),
+                ("secretKey", J::s(&secret)),
+                ("peers", J::Arr(vec![obj(vec![("publicKey", J::s(&peer_pub)),
                     ("allowedIPs", arr_str(&["10.66.66.2/32"]))])])),
                 ("clients", J::Arr(vec![obj(vec![("email", J::s(&email)),
                     ("enable", J::Bool(true)), ("subId", J::s(sub_id))])]))]),
             obj(vec![("network", J::s("udp")), ("security", J::s("none"))]),
-            "inbound-wireguard", cfg.privacy));
+            "inbound-wireguard", cfg.privacy);
+        // Client private key + server public key travel in a side field
+        // bootstrap strips before the panel POST and writes to a 0600
+        // file for the operator. Only when we generated them.
+        if std::env::var("GAK_WG_PEER_PUBLIC_KEY").is_err() {
+            if let J::Obj(m) = &mut payload {
+                m.push(("grandgettaClientPrivateKey".into(), J::s(&client_priv)));
+                m.push(("grandgettaServerPublicKey".into(), J::s(&server_pub)));
+            }
+        }
+        plan.push(payload);
     }
     if tor_on {
         vless(&mut plan, format!("{}-Tor-{}", cfg.brand, cfg.tor_cc), 8444,
@@ -2515,7 +1757,7 @@ pub fn build_inbounds(cfg: &BootCfg, privk: &str, pubk: &str, sub_id: &str, tor_
               reality_stream(privk, pubk, "tcp", &dest), "inbound-warp", "xtls-rprx-vision");
     }
     if cfg.privacy {
-        plan.retain(|p| is_encrypted_inbound(p));
+        plan.retain(is_encrypted_inbound);
     }
     plan
 }
@@ -2564,23 +1806,60 @@ fn panel_call(base: &str, token: &str, method: &str, path: &str, payload: Option
         Authorization: Bearer {token}\r\nContent-Type: application/json\r\n\
         Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
-    let mut raw = Vec::new(); s.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    // Bounded read: a broken panel must not stream unbounded data.
+    let mut raw = Vec::new(); let mut buf = [0u8; 16384];
+    loop {
+        let n = s.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 { break; }
+        raw.extend_from_slice(&buf[..n]);
+        if raw.len() > 8 * 1024 * 1024 { return Err("panel response too large".into()); }
+    }
     let text = String::from_utf8_lossy(&raw).into_owned();
-    let json_part = text.split("\r\n\r\n").nth(1).unwrap_or("");
-    // de-chunk if needed
-    let json_part = if json_part.trim_start().starts_with('{') { json_part.to_string() }
-        else { json_part.lines().skip(1).collect::<Vec<_>>().join("\n") };
+    let (head, body) = text.split_once("\r\n\r\n").ok_or("bad panel HTTP response")?;
+    let status: u16 = head.split_whitespace().nth(1)
+        .and_then(|c| c.parse().ok()).unwrap_or(0);
+    if !(200..300).contains(&status) {
+        return Err(format!("panel HTTP {status} for {path}"));
+    }
+    let json_part = if head.to_lowercase().contains("transfer-encoding: chunked") {
+        // Proper de-chunking (hex size lines), not line-skipping.
+        let mut out = String::new(); let mut rest = body;
+        loop {
+            let (size_line, tail) = rest.split_once("\r\n").ok_or("bad chunked panel body")?;
+            let size = usize::from_str_radix(size_line.split(';').next().unwrap_or("").trim(), 16)
+                .map_err(|_| "bad chunk size")?;
+            if size == 0 { break; }
+            if tail.len() < size { return Err("truncated chunked panel body".into()); }
+            out.push_str(&tail[..size]);
+            rest = tail[size..].strip_prefix("\r\n").ok_or("bad chunk terminator")?;
+        }
+        out
+    } else { body.to_string() };
     parse_json(json_part.trim()).map_err(|e| format!("panel response parse: {e}"))
 }
 /// Reuse the subscription id already on the panel so re-running bootstrap
 /// (e.g. turning privacy on later) never fragments one user into several
 /// subscriptions. Only a truly fresh panel gets a new subId.
-pub fn existing_sub_id(existing: &[J]) -> Option<String> {
+pub fn existing_sub_id(existing: &[J], brand: &str) -> Option<String> {
+    // Ownership check: only reuse a subId from a Grandgetta-managed
+    // inbound (known tag / brand remark) or the managed user email.
+    // Adopting an unrelated user's subId would merge subscriptions.
+    let managed_tags = ["inbound-reality", "inbound-xhttp", "inbound-trojan",
+        "inbound-cdn", "inbound-grpc", "inbound-hysteria2", "inbound-ss2022",
+        "inbound-socks5", "inbound-http-proxy", "inbound-wireguard",
+        "inbound-tor", "inbound-warp"];
+    let managed_email = env_or("GAK_USER_EMAIL", &format!("{}-user1", brand.to_lowercase()));
     for inbound in existing {
+        let tag = inbound.get("tag").map(|v| v.as_str()).unwrap_or("");
+        let remark = inbound.get("remark").map(|v| v.as_str()).unwrap_or("");
+        let managed_inbound = managed_tags.contains(&tag)
+            || remark.starts_with(&format!("{brand}-"));
         let settings_raw = inbound.get("settings").map(|v| v.as_str().to_string()).unwrap_or_default();
         let settings = parse_json(&settings_raw).unwrap_or(J::Null);
         if let Some(clients) = settings.get("clients") {
             for client in clients.as_arr() {
+                let email = client.get("email").map(|v| v.as_str()).unwrap_or("");
+                if !managed_inbound && email != managed_email { continue; }
                 let sub = client.get("subId").map(|v| v.as_str()).unwrap_or("");
                 if !sub.is_empty() { return Some(sub.to_string()); }
             }
@@ -2717,10 +1996,32 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
         eprintln!("Could not get Reality x25519 keys from panel API — check endpoint name.");
         return 1;
     }
-    let sub_id = existing_sub_id(&existing)
+    let sub_id = existing_sub_id(&existing, &cfg.brand)
         .unwrap_or_else(|| uuid4().replace('-', "")[..16].to_string());
-    let plan = build_inbounds(&cfg, &privk, &pubk, &sub_id, tor_on);
+    let mut plan = build_inbounds(&cfg, &privk, &pubk, &sub_id, tor_on);
+    // Xray capability check: XHTTP needs a recent Xray. If the panel
+    // reports an old version, drop XHTTP loudly instead of creating a
+    // broken inbound; unknown version = proceed but say so.
+    let xray_ver = status.get("obj")
+        .and_then(|o| o.get("xray").and_then(|x| x.get("version"))
+            .or_else(|| o.get("xrayVersion")))
+        .map(|v| v.as_str().to_string()).unwrap_or_default();
+    if !xray_ver.is_empty() {
+        println!("Xray version: {xray_ver}");
+        let parts: Vec<u64> = xray_ver.trim_start_matches('v').split('.')
+            .map(|p| p.parse().unwrap_or(0)).collect();
+        let old = parts.first().copied().unwrap_or(0) < 1
+            || (parts.first().copied().unwrap_or(0) == 1
+                && parts.get(1).copied().unwrap_or(0) < 8);
+        if old && plan.iter().any(|p| p.get("tag").map(|t| t.as_str()) == Some("inbound-xhttp")) {
+            eprintln!("WARNING: Xray {xray_ver} is too old for XHTTP — skipping XHTTP inbound (upgrade Xray, re-run)");
+            plan.retain(|p| p.get("tag").map(|t| t.as_str()) != Some("inbound-xhttp"));
+        }
+    } else {
+        println!("Xray version: unknown (panel did not report it) — feature capability unverified");
+    }
     let (mut created, mut skipped, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    let mut created_ids: Vec<i64> = Vec::new();
     // Privacy turned on after a plain install: the old SOCKS/HTTP
     // inbounds are still live on the panel. Remove them; omitting them
     // from the new plan does not close them.
@@ -2746,8 +2047,38 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
             InboundMatch::Conflict(why) => { failed.push(why); continue; }
             InboundMatch::New => {}
         }
-        match panel_call(&base, &token, "POST", "inbounds/add", Some(payload)) {
-            Ok(res) if res.get("success").map(|v| v.as_bool()).unwrap_or(false) => created.push(remark),
+        // Strip Grandgetta side fields (WG client key) before POST;
+        // persist the client key to a 0600 file for the operator.
+        let mut payload = payload.clone();
+        if let J::Obj(m) = &mut payload {
+            let client_key = m.iter().find(|(k, _)| k == "grandgettaClientPrivateKey")
+                .map(|(_, v)| v.as_str().to_string());
+            let server_pub = m.iter().find(|(k, _)| k == "grandgettaServerPublicKey")
+                .map(|(_, v)| v.as_str().to_string());
+            if let Some(ck) = client_key {
+                let dir = expand_home("~/.gak-panel");
+                let _ = std::fs::create_dir_all(&dir);
+                #[cfg(unix)]
+                { use std::os::unix::fs::PermissionsExt;
+                  let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)); }
+                let f = dir.join("wireguard-client.txt");
+                let body = format!("client_private_key={ck}\nserver_public_key={}\nallowed_ips=10.66.66.2/32\n",
+                    server_pub.unwrap_or_default());
+                match write_secret_file(&f, &body) {
+                    Ok(()) => println!("WireGuard client key written to {} (0600)", f.display()),
+                    Err(e) => failed.push(format!("wireguard client key file: {e}")),
+                }
+            }
+            m.retain(|(k, _)| !k.starts_with("grandgetta"));
+        }
+        match panel_call(&base, &token, "POST", "inbounds/add", Some(&payload)) {
+            Ok(res) if res.get("success").map(|v| v.as_bool()).unwrap_or(false) => {
+                if let Some(id) = res.get("obj").and_then(|o| o.get("id"))
+                    .map(|v| v.as_f64() as i64).filter(|id| *id > 0) {
+                    created_ids.push(id);
+                }
+                created.push(remark);
+            }
             Ok(res) => failed.push(format!("{remark}: {}",
                 res.get("msg").map(|v| v.as_str()).unwrap_or("unknown"))),
             Err(e) => failed.push(format!("{remark}: {e}")),
@@ -2756,6 +2087,25 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
     println!("Created: {}", if created.is_empty() { "none".into() } else { created.join(", ") });
     println!("Skipped (already existed): {}", if skipped.is_empty() { "none".into() } else { skipped.join(", ") });
     for f in &failed { println!("FAILED {f} (adapt payload to this panel version, re-run — idempotent)"); }
+    // Transactional: if any inbound failed after creating others,
+    // roll back the ones this run created (unless operator keeps
+    // partial state explicitly). Pre-existing inbounds are untouched.
+    if !failed.is_empty() && !created_ids.is_empty()
+        && env_or("GAK_BOOTSTRAP_KEEP_PARTIAL", "") != "1" {
+        let mut rb_failed = Vec::new();
+        for id in &created_ids {
+            match panel_call(&base, &token, "POST", &format!("inbounds/del/{id}"), None) {
+                Ok(res) if res.get("success").map(|v| v.as_bool()).unwrap_or(false) => {}
+                _ => rb_failed.push(*id),
+            }
+        }
+        if rb_failed.is_empty() {
+            println!("Rolled back {} inbound(s) created by this run (bootstrap failed; re-run after fixing)", created_ids.len());
+            created.clear();
+        } else {
+            eprintln!("ROLLBACK INCOMPLETE: could not delete created inbound id(s) {rb_failed:?} — delete manually on the panel");
+        }
+    }
     // routing merge attempts
     let (outbounds, rules) = routing_additions(tor_on, cfg.warp, cfg.privacy, cfg.allow_http);
     let routing_required = !(outbounds.is_empty() && !cfg.privacy);
@@ -2835,8 +2185,29 @@ pub fn merge_template(template: &J, outbounds: &[J], rules: &[J], privacy: bool,
         *get_mut(&mut tpl, "routing") = obj(vec![("domainStrategy", J::s("AsIs")),
                                                   ("rules", J::Arr(vec![]))]);
     }
+    // Stale managed rules: when Tor/WARP/privacy settings change, the
+    // old Grandgetta rules must not linger. Drop managed shapes that
+    // are not in the new rule set; user rules are untouched.
+    let new_canon: Vec<String> = rules.iter().map(canonical).collect();
+    let is_managed = |r: &J| -> bool {
+        let out = r.get("outboundTag").map(|v| v.as_str()).unwrap_or("");
+        let intag = r.get("inboundTag").map(|v| v.render()).unwrap_or_default();
+        matches!(out, "tor" | "warp")
+            || intag.contains("inbound-tor") || intag.contains("inbound-warp")
+            || (out == "blocked" && (r.get("port").is_some()
+                || r.get("ip").map(|v| v.render().contains("geoip:private")).unwrap_or(false)))
+    };
     let routing = get_mut(&mut tpl, "routing").clone();
-    let existing = routing.get("rules").map(|r| r.as_arr().to_vec()).unwrap_or_default();
+    let existing: Vec<J> = routing.get("rules").map(|r| r.as_arr().to_vec()).unwrap_or_default()
+        .into_iter().filter(|r| !is_managed(r) || new_canon.contains(&canonical(r))).collect();
+    if let J::Arr(obs) = get_mut(&mut tpl, "outbounds") {
+        let want: Vec<String> = outbounds.iter()
+            .filter_map(|o| o.get("tag").map(|t| t.as_str().to_string())).collect();
+        obs.retain(|o| {
+            let t = o.get("tag").map(|v| v.as_str()).unwrap_or("");
+            !matches!(t, "tor" | "warp") || want.contains(&t.to_string())
+        });
+    }
     let seen: Vec<String> = existing.iter().map(canonical).collect();
     let fresh: Vec<J> = rules.iter().filter(|r| !seen.contains(&canonical(r))).cloned().collect();
     let mut all_rules = fresh; all_rules.extend(existing);
@@ -2856,8 +2227,11 @@ pub fn merge_template(template: &J, outbounds: &[J], rules: &[J], privacy: bool,
             ("tag", J::s("dns-in"))]);
         *get_mut(&mut tpl, "stats") = obj(vec![]);
         *get_mut(&mut tpl, "policy") = obj(vec![
-            ("levels", obj(vec![("0", obj(vec![("statsUserUplink", J::Bool(false)),
-                                               ("statsUserDownlink", J::Bool(false))]))])),
+            // Aggregate per-user byte counters stay ON so volume caps
+            // keep working in Privacy mode; they record totals only —
+            // no destinations, no access log, no DNS log (above).
+            ("levels", obj(vec![("0", obj(vec![("statsUserUplink", J::Bool(true)),
+                                               ("statsUserDownlink", J::Bool(true))]))])),
             ("system", obj(vec![("statsInboundUplink", J::Bool(true)),
                 ("statsInboundDownlink", J::Bool(true)), ("statsOutboundUplink", J::Bool(true)),
                 ("statsOutboundDownlink", J::Bool(true))]))]);
@@ -3255,7 +2629,7 @@ pub fn assign_configs15(links: &[String]) -> Result<Vec<(&'static Cfg15, String,
     for l in links {
         match parse_link(l) {
             Some(i) => infos.push((l.clone(), i)),
-            None => return Err(format!("unparseable link in configs15 input: {}", &l.chars().take(40).collect::<String>())),
+            None => return Err("unparseable link in configs15 input (redacted)".to_string()),
         }
     }
     if infos.len() != CONFIGS15.len() {
@@ -3280,9 +2654,20 @@ pub fn assign_configs15(links: &[String]) -> Result<Vec<(&'static Cfg15, String,
             .filter(|(s, _)| *s > 0).max_by_key(|(s, _)| *s);
         if let Some((_, i)) = best { used[i] = true; assigned[ci] = Some(i); }
     }
-    let mut rest = infos.iter().enumerate().filter(|(i, _)| !used[*i]).map(|(i, _)| i);
-    for slot in assigned.iter_mut() {
-        if slot.is_none() { *slot = rest.next(); }
+    // GG-06: never guess — leftover links are NOT assigned to empty
+    // country slots. A slot fills only from a name/city/country match;
+    // otherwise the whole profile is refused with neutral names.
+    let missing: Vec<&str> = CONFIGS15.iter().zip(&assigned)
+        .filter(|(_, a)| a.is_none()).map(|(c, _)| c.id).collect();
+    if !missing.is_empty() {
+        let leftover: Vec<String> = infos.iter().enumerate()
+            .filter(|(i, _)| !used[*i])
+            .map(|(_, (_, info))| if info.name.trim().is_empty() {
+                format!("{}-{}:{}", info.kind, info.host, info.port)
+            } else { info.name.clone() }).collect();
+        return Err(format!(
+            "configs15: no verified match for slot(s) [{}]; unmatched link(s) [{}] were NOT guessed into country slots — rename links with country/city or check exit countries first",
+            missing.join(", "), leftover.join(", ")));
     }
     Ok(CONFIGS15.iter().zip(assigned).map(|(cfg, i)| {
         let (link, info) = infos[i.unwrap()].clone();
@@ -3579,11 +2964,19 @@ pub fn intake_args(args: &[String]) -> IntakeIn {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use checker::{check_link, decode_subscription};
+    use backup::safe_arc_path;
     #[test] fn sha256_known() {
         assert_eq!(sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         assert_eq!(sha256_hex(b""),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    }
+    #[test] fn pbkdf2_known_vector() {
+        // RFC 7914 PBKDF2-HMAC-SHA256 test vector, c=1.
+        let dk = pbkdf2_sha256(b"password", b"salt", 1, 32);
+        let hex: String = dk.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
     }
     #[test] fn json_roundtrip() {
         let v = parse_json(r#"{"a":[1,true,null,"xی"],"b":{"c":2.5}}"#).unwrap();
@@ -3618,7 +3011,7 @@ mod tests {
             tor_cc: "US".into(), warp: true, privacy: true, allow_http: false, ultra: None };
         let plan = build_inbounds(&cfg, "priv", "pub", "subid", true);
         assert!(plan.len() >= 7);
-        assert!(plan.iter().all(|p| is_encrypted_inbound(p)));
+        assert!(plan.iter().all(is_encrypted_inbound));
         let cfg2 = BootCfg { privacy: false, ..BootCfg { brand: "Gak".into(),
             domain: String::new(), tor_cc: "US".into(), warp: false,
             privacy: false, allow_http: false, ultra: None } };
@@ -3669,7 +3062,7 @@ mod tests {
             obj(vec![("id", J::Num(8.0)), ("remark", J::s("renamed")), ("tag", J::s("inbound-reality")),
                      ("port", J::Num(443.0)), ("protocol", J::s("vless")), ("settings", J::s("{}"))]),
         ];
-        assert_eq!(existing_sub_id(&existing).as_deref(), Some("keepme123"));
+        assert_eq!(existing_sub_id(&existing, "Gak").as_deref(), Some("keepme123"));
         assert_eq!(managed_plain_inbounds(&existing, "Gak"), vec![(7, "Gak-SOCKS5".to_string())]);
         let same = obj(vec![("remark", J::s("Gak-Reality")), ("tag", J::s("inbound-reality")),
                             ("port", J::Num(443.0)), ("protocol", J::s("vless"))]);
@@ -3730,7 +3123,7 @@ mod tests {
         let i = parse_link(&vmess).unwrap();
         assert_eq!(i.kind, "vmess"); assert_eq!(i.host, "cdn.example.com"); assert_eq!(i.port, 443);
         assert_eq!(i.name, "VMess WS");
-        let clash = to_clash(&[vmess.clone()], false);
+        let clash = to_clash(std::slice::from_ref(&vmess), false);
         assert!(clash.contains("type: vmess") && clash.contains("network: ws") && clash.contains("tls: true"));
         let sb = to_singbox(&[vmess], false, None).render();
         assert!(sb.contains("\"type\":\"vmess\"") && sb.contains("\"transport\""));
@@ -3810,5 +3203,96 @@ mod tests {
         assert_eq!(profile_for(4096, 5000), "medium");
         let f = free_profile("ultra-nano", false, true, true, true, false);
         assert_eq!(f.get("workers").unwrap().as_f64(), 1.0);
+    }
+    #[test] fn privacy_fail_closed_no_direct() {
+        // Only a plain socks link in privacy mode -> no valid route.
+        let links = vec!["socks5://user:pass@1.2.3.4:1080#plain".to_string()];
+        let j = to_singbox(&links, true, None).render();
+        assert!(j.contains("\"default\":\"block\""), "must fail closed: {j}");
+        assert!(!j.contains("\"default\":\"direct\""));
+        let clash = to_clash(&links, true);
+        assert!(clash.contains("proxies: [REJECT]"), "{clash}");
+        // Raw direct outbound also excluded in privacy (GG-11).
+        let raw = vec![parse_json(r#"{"type":"direct","tag":"sneaky"}"#).unwrap(),
+                       parse_json(r#"{"type":"vless","tag":"notls","server":"1.2.3.4","server_port":443,"uuid":"u"}"#).unwrap()];
+        let j2 = to_singbox_opts(&[], true, None, &raw, 60).render();
+        assert!(j2.contains("\"default\":\"block\""), "{j2}");
+        assert!(j2.contains("raw outbound excluded by privacy"));
+    }
+    #[test] fn proto_toggles_remove_inbounds() {
+        let cfg = BootCfg { brand: "Gak".into(), domain: String::new(),
+            tor_cc: "OFF".into(), warp: false, privacy: false,
+            allow_http: false, ultra: None };
+        for (env, tag) in [("GAK_PROTO_REALITY", "inbound-reality"),
+                           ("GAK_PROTO_XHTTP", "inbound-xhttp"),
+                           ("GAK_PROTO_TROJAN", "inbound-trojan"),
+                           ("GAK_PROTO_SHADOWSOCKS", "inbound-ss2022")] {
+            std::env::set_var(env, "0");
+            let plan = build_inbounds(&cfg, "priv", "pub", "subid", false);
+            assert!(!plan.iter().any(|p| p.get("tag").map(|t| t.as_str()) == Some(tag)),
+                "{env}=0 must remove {tag}");
+            std::env::remove_var(env);
+        }
+        let plan = build_inbounds(&cfg, "priv", "pub", "subid", false);
+        assert!(plan.iter().any(|p| p.get("tag").map(|t| t.as_str()) == Some("inbound-reality")));
+    }
+    #[test] fn wireguard_real_keys_no_placeholder() {
+        std::env::set_var("GAK_WG", "1");
+        std::env::remove_var("GAK_WG_SECRET_KEY");
+        std::env::remove_var("GAK_WG_PEER_PUBLIC_KEY");
+        let cfg = BootCfg { brand: "Gak".into(), domain: String::new(),
+            tor_cc: "OFF".into(), warp: false, privacy: false,
+            allow_http: false, ultra: None };
+        let plan = build_inbounds(&cfg, "priv", "pub", "subid", false);
+        std::env::remove_var("GAK_WG");
+        let wg = plan.iter().find(|p| p.get("tag").map(|t| t.as_str()) == Some("inbound-wireguard"))
+            .expect("wg inbound");
+        let settings = wg.get("settings").unwrap().as_str();
+        assert!(!settings.contains("generated-on-server") && !settings.contains("client-public-key"));
+        assert!(wg.get("grandgettaClientPrivateKey").is_some());
+    }
+    #[test] fn sub_id_never_adopts_unrelated() {
+        let existing = vec![obj(vec![
+            ("id", J::Num(1.0)), ("remark", J::s("someone-else")), ("tag", J::s("inbound-9999")),
+            ("port", J::Num(9999.0)), ("protocol", J::s("vless")),
+            ("settings", J::s("{\"clients\":[{\"email\":\"other@x\",\"subId\":\"theirs123\"}]}"))])];
+        assert_eq!(existing_sub_id(&existing, "Gak"), None);
+    }
+    #[test] fn country_slots_never_guessed() {
+        // 15 links with neutral names: no verified country match.
+        let links: Vec<String> = (0..15).map(|i| format!(
+            "vless://11111111-2222-3333-4444-5555555555{i:02}@1.2.3.{i}:443?security=reality&sni=a.com&pbk=PK&sid=ab#node{i}")).collect();
+        let err = match assign_configs15(&links) { Ok(_) => panic!("must refuse"), Err(e) => e };
+        assert!(err.contains("NOT guessed"), "{err}");
+    }
+    #[test] fn secrets_redacted_in_errors() {
+        let r = crate::helpers::checker::redact_url(
+            "https://example.com/sub/SECRETTOKEN123?x=1");
+        assert!(!r.contains("SECRETTOKEN123") && r.contains("example.com"), "{r}");
+        let res = check_link("vless://SECRETUUID@bad", Duration::from_millis(10)).render();
+        assert!(!res.contains("SECRETUUID"), "{res}");
+    }
+    #[test] fn privacy_keeps_aggregate_counters() {
+        let tpl = merge_template(&obj(vec![]), &[], &privacy_routing_rules(false), true, false);
+        let j = tpl.render();
+        assert!(j.contains("\"statsUserUplink\":true"), "{j}");
+        assert!(j.contains("\"access\":\"none\"") && j.contains("\"dnsLog\":false"));
+    }
+    #[test] fn stale_managed_rules_removed() {
+        let (obs, rules) = routing_additions(true, false, false, false);
+        let tpl = merge_template(&obj(vec![]), &obs, &rules, false, false);
+        assert!(tpl.render().contains("\"tor\""));
+        // Settings change: tor off -> rule + outbound gone, user rule kept.
+        let tpl2 = merge_template(&tpl, &[], &[], false, false);
+        let j = tpl2.render();
+        assert!(!j.contains("inbound-tor"), "stale tor rule: {j}");
+    }
+    #[test] fn json_fuzz_no_panic() {
+        for bad in ["", "{", "[[[[", "{\"a\":}", "\"\\uZZZZ\"", "{\"a\":1,}",
+                    "nul", "[1,2", "{\"a\":\"\\ud800\"}", "123abc"] {
+            let _ = parse_json(bad); // must error or parse, never panic
+        }
+        let deep = "[".repeat(500);
+        let _ = parse_json(&deep);
     }
 }

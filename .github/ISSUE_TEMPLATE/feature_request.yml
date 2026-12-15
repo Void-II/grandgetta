@@ -1,0 +1,73 @@
+name: Feature request
+description: Propose a capability, with the problem it solves and how it fits weak/no-root servers.
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Grandgetta is a smart, lightweight, AI-friendly management layer
+        for weak and no-root servers, fully free forever including
+        commercial use. Features are judged by whether they help that
+        mission without bloating the core: the Rust core has zero
+        dependencies, and fewer fully-stable capabilities beat many
+        half-done ones. There is no paid tier and no bounty program, so
+        a feature lands when a contributor builds it or the maintainer
+        prioritizes it — a clear problem statement is what moves it up.
+
+        Check ROADMAP.md first: your request may already be planned for
+        1.1 (stable daily use), 1.2 (modular + standard API), 1.5
+        (manage 3x-ui/Marzban/Hiddify), 2.0 (smart agent with admin
+        approval + rollback), 2.5 (plugins), or 3.0 (multi-server).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: The concrete situation today, on what kind of server and network. Who is blocked, and how do they work around it now?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What should Grandgetta do, exactly? Commands, panel behavior, settings, defaults. Note whether it must work without root.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other ways to solve this, including doing nothing, and why they fall short.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Panel / UI
+        - Checker and health
+        - Config generation and ordering
+        - Installer and install modes
+        - Backup and update
+        - Managing other panels (3x-ui / Marzban / Hiddify)
+        - API and automation
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: contribution
+    attributes:
+      label: Can you help build or test this?
+      options:
+        - I can implement it and open a PR
+        - I can test it on real hardware / a real network
+        - I can only describe the need
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before submitting
+      options:
+        - label: I checked ROADMAP.md and existing issues; this is not already planned or reported.
+          required: true
+        - label: This request contains no secrets, real server IPs, or live subscription links.
+          required: true

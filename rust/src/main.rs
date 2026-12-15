@@ -33,7 +33,6 @@ use std::time::{Duration, Instant};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 static START: OnceLock<Instant> = OnceLock::new();
 static MEM_TOTAL_KB: OnceLock<u64> = OnceLock::new();
-static HEALTH_BODY: &[u8] = b"{\"ok\":true,\"core\":\"rust\"}";
 /// Exact live stats from /proc: process RSS, CPU ticks, system memory, load.
 fn system_json() -> String {
     let rss_kb = std::fs::read_to_string("/proc/self/status").ok()
@@ -372,7 +371,11 @@ fn validate_field(field: &Field, raw: &str) -> Result<String, String> {
 fn env_quote(v: &str) -> String { format!("'{}'", v.replace('\'', "'\\''")) }
 /// Validate + persist settings (toggles + fields) to settings.env
 /// atomically, mode 0600. Unknown/secret keys are rejected, never saved.
+static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 fn save_settings(root: &Path, body: &str) -> Result<usize, String> {
+    // Serialize concurrent saves; unique temp file per writer so two
+    // saves can never interleave into one torn settings.env.
+    let _guard = SETTINGS_LOCK.lock().unwrap();
     let pairs = parse_flat_json(body)?;
     if pairs.is_empty() { return Err("empty settings".into()); }
     let mut lines: Vec<(String, String)> = Vec::new(); // (env key, value)
@@ -410,18 +413,19 @@ fn save_settings(root: &Path, body: &str) -> Result<usize, String> {
     for (k, v) in &merged {
         text.push_str(&format!("{k}={}\n", env_quote(v)));
     }
-    let tmp = path.with_extension("env.tmp");
+    let tmp = path.with_extension(format!("env.tmp.{}-{}", std::process::id(), crypto::token_urlsafe(6)));
     std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     { use std::os::unix::fs::PermissionsExt;
       let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)); }
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })?;
     for (k, v) in &lines {
         if v.is_empty() { std::env::remove_var(k); } else { std::env::set_var(k, v); }
     }
     Ok(lines.len())
 }
 fn reset_settings(root: &Path) -> Result<(), String> {
+    let _guard = SETTINGS_LOCK.lock().unwrap();
     let path = settings_path(root);
     match std::fs::remove_file(&path) {
         Ok(()) => {}
@@ -535,21 +539,232 @@ fn ct_eq(a: &str, b: &str) -> bool {
 /// Panel login: `Authorization: Bearer <GAK_PANEL_TOKEN>` or
 /// `X-Grandgetta-Token: <token>`. Token comes from the environment only,
 /// never a CLI flag (which would leak via the process list).
-fn authorized(req: &str, token: &str) -> bool {
-    if token.is_empty() { return true; }
+fn bearer_token(req: &str) -> Option<String> {
     for line in req.lines().skip(1) {
         if let Some((name, value)) = line.split_once(':') {
             let value = value.trim();
             if name.trim().eq_ignore_ascii_case("authorization") {
                 if let Some(bearer) = value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("bearer ")) {
-                    return ct_eq(bearer.trim(), token);
+                    return Some(bearer.trim().to_string());
                 }
             } else if name.trim().eq_ignore_ascii_case("x-grandgetta-token") {
-                return ct_eq(value, token);
+                return Some(value.to_string());
             }
         }
     }
+    None
+}
+/// Per-session tokens issued by POST /api/login after the panel token
+/// is presented once. The browser stores only the random session
+/// token (12h expiry), never the long-lived GAK_PANEL_TOKEN.
+static SESSIONS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+fn sessions() -> &'static Mutex<HashMap<String, Instant>> {
+    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn issue_session() -> String {
+    let tok = crypto::token_urlsafe(32);
+    let mut map = sessions().lock().unwrap();
+    map.retain(|_, exp| *exp > Instant::now());
+    map.insert(tok.clone(), Instant::now() + Duration::from_secs(12 * 3600));
+    tok
+}
+fn session_valid(tok: &str) -> bool {
+    let mut map = sessions().lock().unwrap();
+    match map.get(tok) {
+        Some(exp) if *exp > Instant::now() => true,
+        Some(_) => { map.remove(tok); false }
+        None => false,
+    }
+}
+fn authorized(req: &str, token: &str) -> bool {
+    if token.is_empty() { return true; }
+    match bearer_token(req) {
+        Some(t) => ct_eq(&t, token) || session_valid(&t),
+        None => false,
+    }
+}
+// ---------- real health (panel vs core, honest unknowns) ----------
+static HEALTH_CACHE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+static HEALTH_COMPUTE: Mutex<()> = Mutex::new(());
+fn proc_running(name: &str) -> bool {
+    let Ok(rd) = std::fs::read_dir("/proc") else { return false };
+    for e in rd.flatten() {
+        let fname = e.file_name().to_string_lossy().to_string();
+        if !fname.chars().all(|c| c.is_ascii_digit()) { continue; }
+        if let Ok(cmd) = std::fs::read(e.path().join("cmdline")) {
+            let text = String::from_utf8_lossy(&cmd).replace('\0', " ");
+            let first = text.split_whitespace().next().unwrap_or("");
+            if first.rsplit('/').next() == Some(name) { return true; }
+        }
+    }
     false
+}
+fn health_json() -> String {
+    if let Some((t, body)) = HEALTH_CACHE.lock().unwrap().as_ref() {
+        if t.elapsed() < Duration::from_secs(10) { return body.clone(); }
+    }
+    // One computer at a time: 100 concurrent health probes must not
+    // each run DNS/outbound checks (measured 4s avg before this lock).
+    let _compute = HEALTH_COMPUTE.lock().unwrap();
+    if let Some((t, body)) = HEALTH_CACHE.lock().unwrap().as_ref() {
+        if t.elapsed() < Duration::from_secs(10) { return body.clone(); }
+    }
+    let singbox = proc_running("sing-box");
+    let xray = proc_running("xray");
+    let core_state = if singbox || xray { "running" } else { "not_running" };
+    // Config validity only when a config + binary are actually present.
+    let cfg_path = std::env::var("GAK_SINGBOX_CONFIG")
+        .unwrap_or_else(|_| format!("{}/.gak-panel/sing-box.json",
+            std::env::var("HOME").unwrap_or_default()));
+    let config_state = if !Path::new(&cfg_path).exists() { "unknown_no_config" }
+        else {
+            let home_bin = format!("{}/.gak-panel/bin/sing-box",
+                std::env::var("HOME").unwrap_or_default());
+            let bin = ["sing-box", home_bin.as_str()]
+                .iter().find(|b| std::process::Command::new("timeout")
+                    .args(["3", b, "check", "-c", &cfg_path])
+                    .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                    .status().map(|st| st.code() != Some(127)).unwrap_or(false))
+                .map(|b| b.to_string());
+            match bin {
+                Some(b) => {
+                    let ok = std::process::Command::new("timeout")
+                        .args(["3", b.as_str(), "check", "-c", &cfg_path])
+                        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                        .status().map(|st| st.success()).unwrap_or(false);
+                    if ok { "valid" } else { "invalid" }
+                }
+                None => "unknown_no_binary",
+            }
+        };
+    let dns_ok = ("one.one.one.one", 443).to_socket_addrs()
+        .map(|mut a| a.next().is_some()).unwrap_or(false);
+    let outbound_ok = "1.1.1.1:443".parse::<std::net::SocketAddr>().ok()
+        .and_then(|a| TcpStream::connect_timeout(&a, Duration::from_secs(2)).ok())
+        .is_some();
+    // ok only when nothing KNOWN is broken; unknowns are reported as
+    // unknowns, never dressed up as healthy.
+    let ok = config_state != "invalid";
+    let body = format!(
+        "{{\"ok\":{ok},\"panel\":\"running\",\"core\":\"{core_state}\",\"sing_box\":{singbox},\"xray\":{xray},\"config\":\"{config_state}\",\"dns\":{},\"outbound_tcp\":{},\"version\":\"{VERSION}\"}}",
+        if dns_ok { "\"ok\"" } else { "\"fail\"" },
+        if outbound_ok { "\"ok\"" } else { "\"fail\"" });
+    *HEALTH_CACHE.lock().unwrap() = Some((Instant::now(), body.clone()));
+    body
+}
+
+// ---------- standalone users (create/delete/disable/cap/expiry) ----------
+static USERS_LOCK: Mutex<()> = Mutex::new(());
+fn users_path(root: &Path) -> PathBuf {
+    if let Ok(p) = std::env::var("GAK_USERS_FILE") { return PathBuf::from(p); }
+    root.parent().map(|d| d.join("users.json")).unwrap_or_else(|| root.join("users.json"))
+}
+fn load_users(root: &Path) -> Vec<helpers::J> {
+    std::fs::read_to_string(users_path(root)).ok()
+        .and_then(|t| helpers::parse_json(&t).ok())
+        .and_then(|j| j.get("users").map(|u| u.as_arr().to_vec()))
+        .unwrap_or_default()
+}
+fn store_users(root: &Path, users: &[helpers::J]) -> Result<(), String> {
+    let path = users_path(root);
+    if let Some(dir) = path.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+    let body = helpers::obj(vec![("users", helpers::J::Arr(users.to_vec()))]).render();
+    let tmp = path.with_extension(format!("json.tmp.{}-{}", std::process::id(), crypto::token_urlsafe(6)));
+    helpers::write_secret_file(&tmp, &body)?;
+    std::fs::rename(&tmp, &path).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })
+}
+fn user_public(u: &helpers::J) -> helpers::J {
+    helpers::obj(vec![
+        ("name", u.get("name").cloned().unwrap_or(helpers::J::Null)),
+        ("volume_gb", u.get("volume_gb").cloned().unwrap_or(helpers::J::Num(0.0))),
+        ("used_bytes", u.get("used_bytes").cloned().unwrap_or(helpers::J::Num(0.0))),
+        ("expiry_unix", u.get("expiry_unix").cloned().unwrap_or(helpers::J::Num(0.0))),
+        ("disabled", u.get("disabled").cloned().unwrap_or(helpers::J::Bool(false))),
+    ])
+}
+fn user_expired(u: &helpers::J) -> bool {
+    let exp = u.get("expiry_unix").map(|v| v.as_f64() as u64).unwrap_or(0);
+    exp > 0 && exp < std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+fn user_by_token(root: &Path, tok: &str) -> Option<helpers::J> {
+    if tok.is_empty() { return None; }
+    let hash = crypto::sha256_hex(tok.as_bytes());
+    load_users(root).into_iter().find(|u| {
+        u.get("token_sha256").map(|v| ct_eq(v.as_str(), &hash)).unwrap_or(false)
+            && !u.get("disabled").map(|v| v.as_bool()).unwrap_or(false)
+            && !user_expired(u)
+    })
+}
+fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, (u16, String)> {
+    let _guard = USERS_LOCK.lock().unwrap();
+    let mut users = load_users(root);
+    let err = |m: &str| (400u16, m.to_string());
+    match (method, path) {
+        ("GET", "/api/users") => Ok(helpers::obj(vec![
+            ("users", helpers::J::Arr(users.iter().map(user_public).collect()))]).render()),
+        ("POST", "/api/users") => {
+            let j = helpers::parse_json(body).map_err(|e| err(&e))?;
+            let name = j.get("name").map(|v| v.as_str().trim().to_string()).unwrap_or_default();
+            if name.is_empty() || name.chars().count() > 64
+                || name.chars().any(|c| c.is_control()) {
+                return Err(err("name required (max 64 chars)"));
+            }
+            if users.iter().any(|u| u.get("name").map(|v| v.as_str()) == Some(&name)) {
+                return Err(err("user already exists"));
+            }
+            let volume_gb = j.get("volume_gb").map(|v| v.as_f64()).unwrap_or(0.0);
+            let days = j.get("days").map(|v| v.as_f64()).unwrap_or(0.0);
+            if volume_gb < 0.0 || days < 0.0 { return Err(err("volume_gb/days must be >= 0")); }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let token = crypto::token_urlsafe(24);
+            users.push(helpers::obj(vec![
+                ("name", helpers::J::s(&name)),
+                ("token_sha256", helpers::J::s(&crypto::sha256_hex(token.as_bytes()))),
+                ("volume_gb", helpers::J::Num(volume_gb)),
+                ("used_bytes", helpers::J::Num(0.0)),
+                ("expiry_unix", helpers::J::Num(if days > 0.0 {
+                    (now + (days * 86400.0) as u64) as f64 } else { 0.0 })),
+                ("disabled", helpers::J::Bool(false)),
+            ]));
+            store_users(root, &users).map_err(|e| (500, e))?;
+            // Token shown exactly once, at creation.
+            Ok(helpers::obj(vec![("ok", helpers::J::Bool(true)),
+                ("name", helpers::J::s(&name)), ("token", helpers::J::s(&token)),
+                ("note", helpers::J::s("token shown once; store it now"))]).render())
+        }
+        ("POST", "/api/users/disable") | ("POST", "/api/users/delete")
+        | ("POST", "/api/users/usage") => {
+            let j = helpers::parse_json(body).map_err(|e| err(&e))?;
+            let name = j.get("name").map(|v| v.as_str().to_string()).unwrap_or_default();
+            let idx = users.iter().position(|u| u.get("name").map(|v| v.as_str()) == Some(&name))
+                .ok_or_else(|| err("no such user"))?;
+            if path.ends_with("/delete") {
+                users.remove(idx);
+                store_users(root, &users).map_err(|e| (500, e))?;
+                return Ok("{\"ok\":true,\"deleted\":true}".into());
+            }
+            if path.ends_with("/disable") {
+                let dis = j.get("disabled").map(|v| v.as_bool()).unwrap_or(true);
+                users[idx].set("disabled", helpers::J::Bool(dis));
+                store_users(root, &users).map_err(|e| (500, e))?;
+                return Ok(format!("{{\"ok\":true,\"disabled\":{dis}}}"));
+            }
+            // usage: aggregate bytes only; cap enforced by disabling.
+            let add = j.get("add_bytes").map(|v| v.as_f64()).unwrap_or(0.0);
+            if add < 0.0 { return Err(err("add_bytes must be >= 0")); }
+            let used = users[idx].get("used_bytes").map(|v| v.as_f64()).unwrap_or(0.0) + add;
+            users[idx].set("used_bytes", helpers::J::Num(used));
+            let cap_gb = users[idx].get("volume_gb").map(|v| v.as_f64()).unwrap_or(0.0);
+            let capped = cap_gb > 0.0 && used >= cap_gb * 1073741824.0;
+            if capped { users[idx].set("disabled", helpers::J::Bool(true)); }
+            let expired = user_expired(&users[idx]);
+            store_users(root, &users).map_err(|e| (500, e))?;
+            Ok(format!("{{\"ok\":true,\"used_bytes\":{used},\"cap_reached\":{capped},\"expired\":{expired}}}"))
+        }
+        _ => Err((404, "unknown users endpoint".into())),
+    }
 }
 fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
     let _ = START.get_or_init(Instant::now);
@@ -584,8 +799,8 @@ fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
             }
         });
     }
-    for stream in listener.incoming() {
-        if let Ok(s) = stream {
+    for s in listener.incoming().flatten() {
+        {
             let _ = s.set_nodelay(true);
             let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
             let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
@@ -614,7 +829,9 @@ fn cached(cache: &Cache, key: &str, path: &Path) -> Option<Arc<Vec<u8>>> {
 fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str) -> std::io::Result<()> {
     let mut raw: Vec<u8> = Vec::with_capacity(8192);
     let mut buf = [0u8; 4096];
+    let deadline = Instant::now() + Duration::from_secs(10);
     let (head_end, content_len) = loop {
+        if Instant::now() > deadline { break (raw.len(), 0usize); } // slowloris bound
         let n = s.read(&mut buf)?;
         if n == 0 { break (raw.len(), 0usize); }
         raw.extend_from_slice(&buf[..n]);
@@ -624,22 +841,97 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str) -> std::io
             let clen = text[..pos].lines()
                 .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")
                     .and_then(|v| v.trim().parse::<usize>().ok()))
-                .unwrap_or(0).min(65536);
-            if raw.len() >= pos + 4 + clen { break (pos, clen); }
+                .unwrap_or(0);
+            if clen > 65536 || raw.len() >= pos + 4 + clen { break (pos, clen); }
         }
     };
     let req_owned = String::from_utf8_lossy(&raw).into_owned();
     let req = req_owned.as_str();
     let body = req.get(head_end + 4..head_end + 4 + content_len).unwrap_or("");
     let method = req.split_whitespace().next().unwrap_or("GET");
+    // Header/path/method limits before any routing.
+    let reject: Option<(&str, &[u8])> =
+        if head_end > 16384 { Some(("431 Request Header Fields Too Large", b"{\"error\":\"headers too large\"}")) }
+        else if req.split_whitespace().nth(1).map(|p| p.len()).unwrap_or(0) > 2048 {
+            Some(("414 URI Too Long", b"{\"error\":\"uri too long\"}")) }
+        else if !matches!(method, "GET" | "HEAD" | "POST") {
+            Some(("405 Method Not Allowed", b"{\"error\":\"method not allowed\"}")) }
+        else if content_len > 65536 {
+            Some(("413 Payload Too Large", b"{\"error\":\"payload too large\"}")) }
+        else { None };
+    if let Some((code, msg)) = reject {
+        let head = format!("HTTP/1.1 {code}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", msg.len());
+        s.write_all(head.as_bytes())?;
+        s.write_all(msg)?;
+        return Ok(());
+    }
     let head_only = method == "HEAD";
     let path = req.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap_or("/");
     // Everything except the health probe needs the token when one is set:
     // admin UI, system/toggles/configs15 APIs and static files alike.
     let (code, ctype, body, cache_hdr): (&str, &str, Arc<Vec<u8>>, &str) =
-        if !matches!(path, "/api/health" | "/" | "/admin" | "/panel.js" | "/panel.css" | "/preview.html") && !authorized(req, token) {
+        if method == "POST" && path == "/api/login" {
+        // Exchange the panel token (JSON body, CSRF-safe content type)
+        // for a random per-session token. Wrong token = 401, no hint.
+        let json_ct = req.lines().any(|l| {
+            let l = l.to_ascii_lowercase();
+            l.starts_with("content-type:") && l.contains("application/json")
+        });
+        if !json_ct {
+            ("415 Unsupported Media Type", "application/json",
+             Arc::new(b"{\"error\":\"send Content-Type: application/json\"}".to_vec()), "no-store")
+        } else if token.is_empty() {
+            ("200 OK", "application/json",
+             Arc::new(b"{\"ok\":true,\"auth\":\"off (loopback only)\"}".to_vec()), "no-store")
+        } else {
+            let presented = helpers::parse_json(body).ok()
+                .and_then(|j| j.get("token").map(|v| v.as_str().to_string()))
+                .unwrap_or_default();
+            if ct_eq(&presented, token) {
+                let session = issue_session();
+                ("200 OK", "application/json", Arc::new(format!(
+                    "{{\"ok\":true,\"session_token\":\"{session}\",\"expires_in\":43200}}"
+                ).into_bytes()), "no-store")
+            } else {
+                ("401 Unauthorized", "application/json",
+                 Arc::new(b"{\"error\":\"unauthorized\"}".to_vec()), "no-store")
+            }
+        }
+    } else if !matches!(path, "/api/health" | "/" | "/admin" | "/panel.js" | "/panel.css" | "/preview.html")
+        && !authorized(req, token)
+        && !(matches!(path, "/api/configs15" | "/api/me")
+             && bearer_token(req).and_then(|t| user_by_token(root, &t)).is_some()) {
+        // Admin token/session = full access. A user token reaches only
+        // its own usage (/api/me) and the public configs15 profile.
         ("401 Unauthorized", "application/json",
          Arc::new(b"{\"error\":\"unauthorized: send Authorization: Bearer <GAK_PANEL_TOKEN>\"}".to_vec()), "no-store")
+    } else if path == "/api/me" {
+        match bearer_token(req).and_then(|t| user_by_token(root, &t)) {
+            Some(u) => ("200 OK", "application/json",
+                Arc::new(user_public(&u).render().into_bytes()), "no-store"),
+            None => ("401 Unauthorized", "application/json",
+                Arc::new(b"{\"error\":\"unauthorized\"}".to_vec()), "no-store"),
+        }
+    } else if path == "/api/users" || path.starts_with("/api/users/") {
+        let json_ct = req.lines().any(|l| {
+            let l = l.to_ascii_lowercase();
+            l.starts_with("content-type:") && l.contains("application/json")
+        });
+        if method == "POST" && !json_ct {
+            ("415 Unsupported Media Type", "application/json",
+             Arc::new(b"{\"error\":\"send Content-Type: application/json\"}".to_vec()), "no-store")
+        } else {
+            match users_api(root, method, path, body) {
+                Ok(j) => ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store"),
+                Err((code, e)) => {
+                    let mut m = String::with_capacity(160);
+                    m.push_str("{\"error\":\""); esc_into(&mut m, &e); m.push_str("\"}");
+                    (if code == 404 { "404 Not Found" } else if code == 500 {
+                        "500 Internal Server Error" } else { "400 Bad Request" },
+                     "application/json", Arc::new(m.into_bytes()), "no-store")
+                }
+            }
+        }
     } else if method == "POST" && (path == "/api/settings" || path == "/api/settings/reset") {
         // JSON content-type required: blocks cross-site form CSRF on loopback.
         let json_ct = req.lines().any(|l| {
@@ -707,7 +999,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str) -> std::io
     } else if path == "/api/system" {
         ("200 OK", "application/json", Arc::new(system_json().into_bytes()), "no-store")
     } else if path == "/api/health" {
-        ("200 OK", "application/json", Arc::new(HEALTH_BODY.to_vec()), "no-store")
+        ("200 OK", "application/json", Arc::new(health_json().into_bytes()), "no-store")
     } else {
         let rel = if path == "/" || path == "/admin" { "preview.html" } else { path.trim_start_matches('/') };
         // This server serves Grandgetta's standalone dashboard and subscription UI.
@@ -927,6 +1219,12 @@ mod tests {
         assert!(plan(false, "off").contains("\"fail_closed\":false"));
     }
     #[test] fn panel_auth_and_loopback() {
+        // Per-session token: issued randomly, authorizes, panel token
+        // itself is not the session token.
+        let session = issue_session();
+        assert!(session.len() >= 32 && session != "s3cret");
+        assert!(authorized(&format!("GET / HTTP/1.1\r\nAuthorization: Bearer {session}\r\n"), "s3cret"));
+        assert!(!session_valid("not-a-session"));
         assert!(is_loopback_bind("127.0.0.1") && is_loopback_bind("::1"));
         assert!(!is_loopback_bind("0.0.0.0") && !is_loopback_bind("::"));
         assert!(authorized("GET / HTTP/1.1\r\nAuthorization: Bearer s3cret\r\n", "s3cret"));
@@ -941,5 +1239,48 @@ mod tests {
         assert!(j.starts_with("{\"privacy\":false"));
         assert!(j.contains("\"ultra\":\"off\""));
         assert!(j.ends_with('}'));
+    }
+    #[test] fn users_cap_expiry_disable() {
+        let dir = std::env::temp_dir().join(format!("gg-users-test-{}", std::process::id()));
+        let root = dir.join("ui");
+        std::fs::create_dir_all(&root).unwrap();
+        let created = users_api(&root, "POST", "/api/users",
+            "{\"name\":\"ali\",\"volume_gb\":0.000001,\"days\":30}").unwrap();
+        assert!(created.contains("\"token\""));
+        let tok = helpers::parse_json(&created).unwrap()
+            .get("token").unwrap().as_str().to_string();
+        assert!(user_by_token(&root, &tok).is_some());
+        // 2 KB > ~1 KB cap -> cap reached + disabled.
+        let usage = users_api(&root, "POST", "/api/users/usage",
+            "{\"name\":\"ali\",\"add_bytes\":2048}").unwrap();
+        assert!(usage.contains("\"cap_reached\":true"), "{usage}");
+        assert!(user_by_token(&root, &tok).is_none(), "capped user must lose access");
+        let list = users_api(&root, "GET", "/api/users", "").unwrap();
+        assert!(!list.contains("token_sha256"), "hash must not leak: {list}");
+        users_api(&root, "POST", "/api/users/delete", "{\"name\":\"ali\"}").unwrap();
+        assert!(users_api(&root, "GET", "/api/users", "").unwrap().contains("\"users\":[]"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test] fn settings_concurrent_saves() {
+        let dir = std::env::temp_dir().join(format!("gg-settings-test-{}", std::process::id()));
+        let root = dir.join("ui");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let r = root.clone();
+            handles.push(std::thread::spawn(move || {
+                save_settings(&r, &format!("{{\"workers\":{}}}", (i % 8) + 1))
+            }));
+        }
+        for h in handles { assert!(h.join().unwrap().is_ok()); }
+        let text = std::fs::read_to_string(settings_path(&root)).unwrap();
+        assert!(text.contains("GAK_WORKERS="), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test] fn health_shape_honest() {
+        let j = health_json();
+        for k in ["\"panel\":\"running\"", "\"core\":", "\"config\":", "\"dns\":", "\"outbound_tcp\":"] {
+            assert!(j.contains(k), "missing {k} in {j}");
+        }
     }
 }

@@ -65,17 +65,20 @@ fn valid_ref(r: &str) -> bool {
     !r.is_empty() && r.len() <= 100 && !r.contains("..")
         && r.chars().all(|c| c.is_ascii_alphanumeric() || "-._/".contains(c))
 }
-fn repo_ref(args: &[String]) -> Result<(String, String), String> {
+fn repo_ref(args: &[String]) -> Result<(String, Option<String>), String> {
     let repo = arg(args, "--repo")
         .map(|s| s.to_string())
         .or_else(|| std::env::var("GAK_REPO").ok().filter(|s| !s.is_empty()))
         .unwrap_or_else(|| DEFAULT_REPO.to_string());
+    // Default: latest stable *release tag*, never the moving main
+    // branch. An explicit --ref / GAK_REPO_REF still wins (dev use).
     let refr = arg(args, "--ref")
         .map(|s| s.to_string())
-        .or_else(|| std::env::var("GAK_REPO_REF").ok().filter(|s| !s.is_empty()))
-        .unwrap_or_else(|| "main".to_string());
+        .or_else(|| std::env::var("GAK_REPO_REF").ok().filter(|s| !s.is_empty()));
     if !valid_repo(&repo) { return Err(format!("invalid repo (want owner/repo): {repo}")); }
-    if !valid_ref(&refr) { return Err(format!("invalid ref: {refr}")); }
+    if let Some(r) = &refr {
+        if !valid_ref(r) { return Err(format!("invalid ref: {r}")); }
+    }
     Ok((repo, refr))
 }
 fn version_url(repo: &str, refr: &str) -> Result<String, String> {
@@ -88,7 +91,9 @@ fn tarball_url(repo: &str, refr: &str) -> Result<String, String> {
     if let Ok(u) = std::env::var("GAK_UPDATE_TARBALL_URL") {
         if !u.is_empty() { return check_url(u); }
     }
-    Ok(format!("https://codeload.github.com/{repo}/tar.gz/refs/heads/{refr}"))
+    // Release tags (v1.2.3) live under refs/tags, branches under heads.
+    let kind = if refr.starts_with('v') && parse_version(refr).is_some() { "tags" } else { "heads" };
+    Ok(format!("https://codeload.github.com/{repo}/tar.gz/refs/{kind}/{refr}"))
 }
 fn check_url(u: String) -> Result<String, String> {
     if u.starts_with("https://") || u.starts_with("file://") { Ok(u) }
@@ -131,25 +136,126 @@ pub fn resolve_dir(args: &[String]) -> PathBuf {
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."))
 }
-/// Current version = max(compiled-in, VERSION file in the install tree),
-/// so a files-only update (no cargo to rebuild) is not re-applied daily.
-fn current_version(dir: &Path) -> String {
-    let compiled = env!("CARGO_PKG_VERSION").to_string();
-    if let Ok(v) = std::fs::read_to_string(dir.join("VERSION")) {
-        let v = v.trim().to_string();
-        if parse_version(&v).is_some() && version_gt(&v, &compiled) { return v; }
-    }
-    compiled
+/// Current version is the *binary's* version. A newer VERSION file with
+/// an old binary is a broken half-update, not "up to date" — it must
+/// re-apply (and now downloads the release binary, see below).
+fn current_version(_dir: &Path) -> String { env!("CARGO_PKG_VERSION").to_string() }
+fn tree_version(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("VERSION")).ok()
+        .map(|v| v.trim().trim_start_matches('v').to_string())
+        .filter(|v| parse_version(v).is_some())
+        .unwrap_or_default()
 }
 fn latest_version(args: &[String]) -> Result<(String, String, String), String> {
     let (repo, refr) = repo_ref(args)?;
-    let url = version_url(&repo, &refr)?;
-    let raw = curl_text(&url)?;
-    let latest = raw.trim().trim_start_matches('v').to_string();
-    if parse_version(&latest).is_none() {
-        return Err(format!("remote VERSION is not a version: {:?}", raw.trim()));
+    if let Some(refr) = refr {
+        let raw = curl_text(&version_url(&repo, &refr)?)?;
+        let latest = raw.trim().trim_start_matches('v').to_string();
+        if parse_version(&latest).is_none() {
+            return Err(format!("remote VERSION is not a version: {:?}", raw.trim()));
+        }
+        return Ok((latest, repo, refr));
     }
-    Ok((latest, repo, refr))
+    // Latest stable release via the GitHub API; tag is the ref, so the
+    // tarball and the binary assets come from the same fixed release.
+    if let Ok(u) = std::env::var("GAK_UPDATE_VERSION_URL") {
+        if !u.is_empty() {
+            let raw = curl_text(&check_url(u)?)?;
+            let latest = raw.trim().trim_start_matches('v').to_string();
+            if parse_version(&latest).is_none() {
+                return Err(format!("remote VERSION is not a version: {:?}", raw.trim()));
+            }
+            return Ok((latest.clone(), repo, format!("v{latest}")));
+        }
+    }
+    let api = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let raw = curl_text(&api)?;
+    let tag = raw.split("\"tag_name\"").nth(1)
+        .and_then(|t| t.split('"').nth(1)).unwrap_or("").to_string();
+    let latest = tag.trim().trim_start_matches('v').to_string();
+    if parse_version(&latest).is_none() {
+        return Err(format!("latest release tag is not a version: {tag:?}"));
+    }
+    Ok((latest, repo, tag))
+}
+/// Release-asset arch for this binary (asset names are x86_64/arm64 —
+/// the same names the installer and release workflow use).
+fn asset_arch() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Some("x86_64"),
+        "aarch64" => Some("arm64"),
+        _ => None,
+    }
+}
+/// Download the prebuilt release binary for `version` and verify it
+/// against the release SHA256SUMS.txt. Checksum is mandatory: no sums
+/// entry, no binary. Returns the staged binary path inside `tmp`.
+fn download_release_binary(repo: &str, version: &str, tmp: &Path) -> Result<PathBuf, String> {
+    let arch = asset_arch().ok_or_else(|| format!(
+        "no prebuilt Grandgetta binary for arch {} — install cargo to build from source",
+        std::env::consts::ARCH))?;
+    let base = format!("https://github.com/{repo}/releases/download/v{version}");
+    let sums_url = std::env::var("GAK_UPDATE_SUMS_URL").ok().filter(|u| !u.is_empty())
+        .map(check_url).transpose()?
+        .unwrap_or_else(|| format!("{base}/SHA256SUMS.txt"));
+    let sums_path = tmp.join("SHA256SUMS.txt");
+    curl_file(&sums_url, &sums_path)
+        .map_err(|e| format!("release SHA256SUMS.txt unavailable ({e}) — refusing unverified binary"))?;
+    let sums = std::fs::read_to_string(&sums_path).map_err(|e| e.to_string())?;
+    // glibc build first, musl-static fallback (Alpine/no-glibc hosts
+    // can force musl with GAK_PREFER_MUSL=1).
+    let mut candidates = vec![format!("grandgetta-{version}-linux-{arch}"),
+                              format!("grandgetta-{version}-linux-{arch}-musl-static")];
+    if std::env::var("GAK_PREFER_MUSL").ok().as_deref() == Some("1") { candidates.reverse(); }
+    let mut last_err = String::new();
+    for asset in candidates {
+        let want = sums.lines().find_map(|l| {
+            let mut it = l.split_whitespace();
+            match (it.next(), it.next()) {
+                (Some(h), Some(n)) if n.trim_start_matches('*') == asset => Some(h.to_lowercase()),
+                _ => None,
+            }
+        });
+        let Some(want) = want else {
+            last_err = format!("{asset} not listed in SHA256SUMS.txt");
+            continue;
+        };
+        let dest = tmp.join(&asset);
+        let url = std::env::var("GAK_UPDATE_BINARY_URL").ok().filter(|u| !u.is_empty())
+            .map(check_url).transpose()?
+            .unwrap_or_else(|| format!("{base}/{asset}"));
+        if let Err(e) = curl_file(&url, &dest) { last_err = e; continue; }
+        let out = Command::new("sha256sum").arg(&dest).output()
+            .map_err(|e| format!("sha256sum: {e}"))?;
+        let got = String::from_utf8_lossy(&out.stdout)
+            .split_whitespace().next().unwrap_or("").to_lowercase();
+        if got != want {
+            return Err(format!("release binary sha256 mismatch for {asset}: got {got}, want {want} — refusing"));
+        }
+        // GG-08: build-provenance attestation where feasible. With the
+        // gh CLI present, verification is mandatory (fail = refuse);
+        // without gh, mandatory SHA256 above is the floor and we say so.
+        // GAK_REQUIRE_ATTESTATION=1 makes a missing gh a hard failure.
+        let gh_ok = Command::new("gh").arg("--version")
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .status().map(|st| st.success()).unwrap_or(false);
+        if gh_ok {
+            let ok = Command::new("gh").args(["attestation", "verify"])
+                .arg(&dest).args(["--repo", repo])
+                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                .status().map(|st| st.success()).unwrap_or(false);
+            if !ok {
+                return Err(format!("attestation verification FAILED for {asset} — refusing update"));
+            }
+            eprintln!("update: attestation verified for {asset}");
+        } else if std::env::var("GAK_REQUIRE_ATTESTATION").ok().as_deref() == Some("1") {
+            return Err("GAK_REQUIRE_ATTESTATION=1 but gh CLI not found — refusing update".into());
+        } else {
+            eprintln!("update: gh CLI not found; SHA256 verified, attestation not checked (install gh or set GAK_REQUIRE_ATTESTATION=1)");
+        }
+        return Ok(dest);
+    }
+    Err(format!("could not download a verified release binary: {last_err}"))
 }
 
 fn check(args: &[String]) -> i32 {
@@ -158,8 +264,8 @@ fn check(args: &[String]) -> i32 {
     match latest_version(args) {
         Ok((latest, repo, refr)) => {
             let available = version_gt(&latest, &current);
-            println!("{{\"ok\":true,\"current\":\"{}\",\"binary_version\":\"{}\",\"latest\":\"{}\",\"update_available\":{},\"repo\":\"{}\",\"ref\":\"{}\",\"dir\":\"{}\",\"apply\":\"grandgetta update apply\",\"auto\":\"grandgetta update auto on\"}}",
-                esc(&current), env!("CARGO_PKG_VERSION"), esc(&latest), available, esc(&repo), esc(&refr),
+            println!("{{\"ok\":true,\"current\":\"{}\",\"binary_version\":\"{}\",\"tree_version\":\"{}\",\"latest\":\"{}\",\"update_available\":{},\"repo\":\"{}\",\"ref\":\"{}\",\"dir\":\"{}\",\"apply\":\"grandgetta update apply\",\"auto\":\"grandgetta update auto on\"}}",
+                esc(&current), env!("CARGO_PKG_VERSION"), esc(&tree_version(&dir)), esc(&latest), available, esc(&repo), esc(&refr),
                 esc(&dir.display().to_string()));
             if available { 10 } else { 0 }
         }
@@ -255,6 +361,15 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
                 return Err(format!("tarball is missing {need}/ — refusing partial update"));
             }
         }
+        // Decide the binary route BEFORE touching files. Without cargo
+        // (or with --no-build) the verified release binary is staged
+        // first; if that download/checksum fails, nothing has changed
+        // and VERSION never advances past the binary again.
+        let cargo_ok = !has(args, "--no-build") && Command::new("cargo").arg("--version")
+            .output().map(|o| o.status.success()).unwrap_or(false);
+        let staged_binary = if cargo_ok { None } else {
+            Some(download_release_binary(&repo, &shipped, &tmp)?)
+        };
         // Backup first; abort before touching anything if it fails.
         // Stage it inside the excluded tmp dir, then rename into place:
         // writing the archive inside the tree being archived makes tar
@@ -279,7 +394,8 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
             files += copy_tree(&root.join("rust/src"), &dir.join("rust/src"))?;
             for f in ["Cargo.toml", "Cargo.lock"] {
                 if root.join("rust").join(f).exists() {
-                    std::fs::create_dir_all(dir.join("rust")).ok();
+                    std::fs::create_dir_all(dir.join("rust"))
+                        .map_err(|e| format!("mkdir rust: {e}"))?;
                     std::fs::copy(root.join("rust").join(f), dir.join("rust").join(f))
                         .map_err(|e| e.to_string())?;
                     files += 1;
@@ -294,11 +410,43 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
                 files += 1;
             }
         }
-        // Rebuild the core when cargo exists; on failure roll files back.
+        // Install the staged release binary, or rebuild when cargo
+        // exists; on failure roll files back (and check the rollback).
         let mut binary_updated = false;
-        let mut note = "files updated; binary unchanged (no cargo / --no-build) — UI updates apply live, core applies after a rebuild";
-        if !has(args, "--no-build") && Command::new("cargo").arg("--version")
-            .output().map(|o| o.status.success()).unwrap_or(false) {
+        let mut note = "files + verified release binary updated; running services keep the old binary until restarted (no disconnect forced)";
+        if let Some(staged_src) = &staged_binary {
+            let staged = dir.join("grandgetta.new");
+            let install = (|| -> Result<(), String> {
+                std::fs::copy(staged_src, &staged).map_err(|e| e.to_string())?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&staged,
+                        std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+                }
+                // The staged binary must actually run before it replaces
+                // the working one (wrong arch/libc fails here, safely).
+                let ok = Command::new(&staged).arg("version").output()
+                    .map(|o| o.status.success()).unwrap_or(false);
+                if !ok { return Err("downloaded release binary does not run on this system".into()); }
+                std::fs::rename(&staged, dir.join("grandgetta"))
+                    .map_err(|e| format!("install new binary: {e}"))
+            })();
+            match install {
+                Ok(()) => { binary_updated = true; }
+                Err(e) => {
+                    let _ = std::fs::remove_file(dir.join("grandgetta.new"));
+                    let rb = Command::new("tar").args(["-xzf"]).arg(&backup)
+                        .arg("-C").arg(&dir).status()
+                        .map(|st| st.success()).unwrap_or(false);
+                    return Err(if rb {
+                        format!("{e} — rolled back from {}", backup.display())
+                    } else {
+                        format!("{e} — ROLLBACK ALSO FAILED; restore manually from {}", backup.display())
+                    });
+                }
+            }
+        } else if cargo_ok {
             let built = Command::new("cargo").args(["build", "--release", "--quiet"])
                 .current_dir(dir.join("rust")).status()
                 .map(|s| s.success()).unwrap_or(false);
@@ -317,10 +465,15 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
                 binary_updated = true;
                 note = "files + binary updated; running services keep the old binary until restarted (no disconnect forced)";
             } else {
-                let _ = Command::new("tar").args(["-xzf"]).arg(&backup)
-                    .arg("-C").arg(&dir).status();
-                return Err(format!("cargo build failed — rolled back from {}",
-                    backup.display()));
+                let rb = Command::new("tar").args(["-xzf"]).arg(&backup)
+                    .arg("-C").arg(&dir).status()
+                    .map(|st| st.success()).unwrap_or(false);
+                return Err(if rb {
+                    format!("cargo build failed — rolled back from {}", backup.display())
+                } else {
+                    format!("cargo build failed — ROLLBACK ALSO FAILED; restore manually from {}",
+                        backup.display())
+                });
             }
         }
         let mut restarted = false;
@@ -456,7 +609,7 @@ fn auto(args: &[String]) -> i32 {
             }
         }
         _ => {
-            eprintln!("usage: grandgetta update [check|apply [--force] [--no-build] [--restart]|auto on|off|status] [--dir DIR] [--repo owner/repo] [--ref main]");
+            eprintln!("usage: grandgetta update [check|apply [--force] [--no-build] [--restart]|auto on|off|status] [--dir DIR] [--repo owner/repo]  [--ref TAG]");
             2
         }
     }
@@ -469,7 +622,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("apply") => apply(args),
         Some("auto") => auto(args),
         Some("help") | Some("--help") | Some("-h") => {
-            println!("grandgetta update [check]            check GitHub for a newer version (exit 10 = update available)\ngrandgetta update apply [--force] [--no-build] [--restart] [--dir DIR]\ngrandgetta update auto on|off|status [--hour 4] [--dry-run]   daily auto-update (systemd timer, cron fallback)\nEnv: GAK_REPO=owner/repo GAK_REPO_REF=main GAK_UPDATE_SHA256=<pin> GAK_SHARE_DIR=<install dir>");
+            println!("grandgetta update [check]            check GitHub for a newer version (exit 10 = update available)\ngrandgetta update apply [--force] [--no-build] [--restart] [--dir DIR]\ngrandgetta update auto on|off|status [--hour 4] [--dry-run]   daily auto-update (systemd timer, cron fallback)\nEnv: GAK_REPO=owner/repo GAK_REPO_REF=<tag> (default: latest stable release) GAK_UPDATE_SHA256=<pin> GAK_SHARE_DIR=<install dir>");
             0
         }
         Some(other) => {

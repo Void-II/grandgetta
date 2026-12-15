@@ -1,0 +1,92 @@
+name: Bug report
+description: Report something that is broken, with enough evidence to reproduce it.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please fill in the evidence fields below —
+        a report with version, install mode, and exact output gets fixed;
+        "it does not work" cannot be.
+
+        **Never paste secrets here**: no panel tokens, passwords, private
+        keys, real server IPs, or live subscription links. Replace them
+        with `REDACTED`. For a security vulnerability, do not open a
+        public issue at all — follow SECURITY.md and contact the
+        maintainer privately through GitHub.
+  - type: input
+    id: version
+    attributes:
+      label: Grandgetta version
+      description: Output of `grandgetta version`, or the release tag you installed.
+      placeholder: "1.0.6"
+    validations:
+      required: true
+  - type: dropdown
+    id: install-mode
+    attributes:
+      label: Install mode
+      options:
+        - Root install on a VPS (install.sh)
+        - No-root user mode (~/.gak-panel)
+        - Shared hosting mode
+        - Windows service
+        - Built from source / scripts/dev.sh
+        - Other (explain below)
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and architecture
+      description: For example Ubuntu 24.04 x86_64, Debian 12 arm64. Include RAM if the server is weak.
+      placeholder: "Debian 12, x86_64, 512 MB RAM"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands or panel actions, in order. Redact secrets and real IPs.
+      placeholder: |
+        1. Ran: ...
+        2. Opened: ...
+        3. Saw: ...
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Exact output or log lines
+      description: Paste the relevant error output or log lines (redacted). Screenshots are welcome for panel UI bugs.
+      render: text
+  - type: dropdown
+    id: regression
+    attributes:
+      label: Did this work in an earlier version?
+      options:
+        - Yes, it regressed (name the version below)
+        - No, it never worked for me
+        - I do not know
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Earlier working version, network/carrier if relevant, workarounds you tried.
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before submitting
+      options:
+        - label: I removed all secrets, tokens, private keys, real server IPs, and live subscription links from this report.
+          required: true
+        - label: This is not a security vulnerability report (those go privately through GitHub, per SECURITY.md).
+          required: true

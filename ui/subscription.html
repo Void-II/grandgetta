@@ -1,80 +1,32 @@
-<!doctype html>
-<html lang="fa" dir="rtl">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <title>اشتراک من | Grandgetta</title>
-  <link rel="stylesheet" href="/panel.css">
-  <script src="/panel.js" defer></script>
-</head>
-<body>
-  <header class="topbar">
-    <div class="shell topbar-inner">
-      <a class="brand" href="/subscription.html" aria-label="Grandgetta، صفحهٔ اشتراک">
-        <span class="brand-mark" aria-hidden="true"></span>
-        <span lang="en" dir="ltr">Grandgetta</span>
-      </a>
-      <nav aria-label="صفحات گرندگتا">
-        <a href="/subscription.html" aria-current="page">اشتراک من</a>
-        <a href="/admin">وضعیت سرور</a>
-      </nav>
-    </div>
-  </header>
-
-  <main class="shell">
-    <section class="hero" aria-labelledby="page-title">
-      <div class="hero-content">
-        <h1 id="page-title">اشتراک من</h1>
-        <p>مسیرهای تعریف‌شده برای اشتراک را بر اساس کشور یا پروتکل پیدا کنید.</p>
-        <a class="button button-primary" href="#configs">مشاهدهٔ مسیرها <span aria-hidden="true">↓</span></a>
-      </div>
-      <div class="orbit-art" aria-hidden="true">
-        <span class="orbit orbit-one"></span><span class="orbit orbit-two"></span>
-        <span class="orbit orbit-three"></span><span class="orb"></span>
-        <span class="satellite satellite-one"></span><span class="satellite satellite-two"></span>
-      </div>
-    </section>
-
-    <section class="metrics" aria-label="خلاصهٔ مسیرها">
-      <div class="metric"><span>مسیرهای تعریف‌شده</span><strong id="route-count">—</strong></div>
-      <div class="metric"><span>کشورها</span><strong id="country-count">—</strong></div>
-      <div class="metric"><span>گروه انتخاب خودکار</span><strong id="auto-tag" dir="auto">—</strong></div>
-    </section>
-
-    <section class="surface" id="configs" tabindex="-1" aria-labelledby="routes-title">
-      <div class="section-head">
-        <div>
-          <h2 id="routes-title">مسیرهای اشتراک</h2>
-          <p id="routes-description">مشخصات هر مسیر را در جزئیات آن ببینید.</p>
-        </div>
-        <button class="button button-outline" id="refresh" type="button">تازه‌سازی <span aria-hidden="true">↻</span></button>
-      </div>
-      <form class="filters" id="filters" role="search" hidden>
-        <div class="field search-field">
-          <label for="search">جست‌وجوی مسیر</label>
-          <input type="search" id="search" placeholder="نام شهر، کشور یا مسیر" autocomplete="off">
-        </div>
-        <div class="field">
-          <label for="protocol">پروتکل</label>
-          <select id="protocol"><option value="">همهٔ پروتکل‌ها</option></select>
-        </div>
-      </form>
-      <p class="list-status" id="route-status" role="status">در حال بارگذاری مسیرها…</p>
-      <div id="route-list" class="route-list" hidden>
-        <div class="route-grid route-head" aria-hidden="true"><span>مسیر</span><span>پروتکل</span><span>نقش</span><span></span></div>
-        <ul class="routes" id="rows"></ul>
-      </div>
-    </section>
-  </main>
-
-  <dialog class="route-dialog" id="route-dialog" aria-labelledby="detail-title">
-    <div class="dialog-head">
-      <h2 id="detail-title"></h2>
-      <form method="dialog"><button class="button button-outline" autofocus>بستن</button></form>
-    </div>
-    <dl id="detail-values"></dl>
-  </dialog>
-  <footer class="shell footer" lang="en" dir="ltr">Powered by Grandgetta · Gak</footer>
-</body>
-</html>
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/panel.css">
+<title>Grandgetta | اشتراک من</title>
+<!-- Panel UI decision (2026-12-15): subscription/panel UI is the
+     ORIGINAL Sanaei 3x-ui UI as shipped inside 3x-ui (root install).
+     This standalone page is only the no-root/shared-hosting surface
+     for the Rust core: a plain live list of the exact 15 configs
+     from /api/configs15, no custom Grandgetta theme, until the
+     final UI is designed. -->
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:Tahoma,system-ui,sans-serif;background:#f0f2f5;color:#1f1f1f}
+main{max-width:860px;margin:0 auto;padding:20px;display:grid;gap:16px}
+.card{background:#fff;border:1px solid #e8e8e8;border-radius:8px;padding:18px}
+.mut{color:#595959;font-size:13px;line-height:1.9}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px 8px;border-bottom:1px solid #f0f0f0;text-align:right}
+.note{background:#e6f4ff;border:1px solid #91caff;border-radius:8px;padding:14px 18px;font-size:14px;line-height:2}
+</style>
+<main>
+<h1>Grandgetta — اشتراک من</h1>
+<div class="note">صفحهٔ اشتراک و پنل، <b>UI اصلی ثنایی (3x-ui)</b> است — دقیقاً همان که داخل خود 3x-ui هست، بدون تم سفارشی، تا UI نهایی Grandgetta طراحی شود. این صفحه فقط فهرست زندهٔ کانفیگ‌ها در حالت بدون‌روت/هاست اشتراکی است.</div>
+<section class="card"><h2>کانفیگ‌های دقیق ۱۵</h2>
+<p class="mut">گروه <b>auto</b> اول ساب است و هر ۱۵ کانفیگ داخلش هستند؛ سریع‌ترین مسیر سالم روی شبکهٔ فعلی خودش انتخاب می‌شود.</p>
+<table><thead><tr><th>نام</th><th>کشور</th><th>پروتکل</th><th>نقش</th></tr></thead><tbody id="rows"><tr><td colspan="4">در حال بارگذاری…</td></tr></tbody></table>
+</section>
+</main>
+<script>
+fetch('/api/configs15').then(r=>r.json()).then(c=>{
+ document.getElementById('rows').innerHTML=c.configs.map(x=>
+  '<tr><td>'+x.name_fa+'</td><td>'+x.country+'</td><td>'+x.protocol+'/'+x.transport+'</td><td>'+x.role+'</td></tr>').join('');
+}).catch(()=>{document.getElementById('rows').innerHTML='<tr><td colspan="4">API کانفیگ در دسترس نیست</td></tr>'});
+</script><script src="/panel.js" defer></script></html>

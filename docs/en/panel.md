@@ -6,11 +6,11 @@
   top — temporary, until the final Grandgetta UI is designed.
   `scripts/apply-theme.sh` now applies nothing and only warns about
   old theme leftovers; `ui/gak-theme.css` is intentionally empty.
-- The **standalone Rust dashboard** (`/` and `/admin`) shows live core
-  health, process memory, system load, uptime, and enabled options.
-- The **standalone subscription page** (`/subscription.html`) shows
-  searchable route metadata, protocol filters, and per-route details.
-  Connection links come from the subscription provider.
+- **Standalone status pages** (`ui/preview.html` at `/` and `/admin`,
+  `ui/subscription.html`): only for the no-root/shared-hosting Rust
+  core, which has no 3x-ui of its own. Plain live data from the Rust
+  API — health, exact RSS, load, active toggles, the exact 15
+  configs, auto-switch status. No sample/fake data, no custom theme.
 - **Intro site**: `docs/index.html`.
 
 ## Auto-switch
@@ -24,11 +24,11 @@ CDN/Vision/Direct routes from auto.
 | Route | What it returns |
 |---|---|
 | `/` or `/admin` | Standalone status page (Rust core) |
-| `/subscription.html` | Standalone subscription panel |
+| `/subscription.html` | Standalone subscription list (exact 15 configs) |
 | `/api/health` | `{"ok":true,"core":"rust"}` |
 | `/api/system` | Exact live RSS, system RAM, load, uptime |
 | `/api/toggles` | All 38 resolved toggles as JSON |
-| `/api/configs15` | 15-route metadata profile and auto-switch group |
+| `/api/configs15` | Exact 15-config profile + auto-switch group |
 
 Login: the panel binds `127.0.0.1` by default. Serving on a
 non-loopback address **requires** a token — without one the server
