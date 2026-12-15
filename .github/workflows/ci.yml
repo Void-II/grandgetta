@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck
+          fi
+          shellcheck --version
+
+      - name: Check version consistency
+        run: |
+          version="$(tr -d ' \t\r\n' < VERSION)"
+          echo "VERSION=$version"
+          test -n "$version"
+          grep -q "version = \"$version\"" rust/Cargo.toml
+          grep -q "^## \[$version\]" CHANGELOG.md
+
+      - name: Build Rust core (release)
+        working-directory: rust
+        run: cargo build --release
+
+      - name: Test Rust core
+        working-directory: rust
+        run: cargo test --release
+
+      - name: Smoke test binary
+        run: timeout 10 ./rust/target/release/grandgetta version
+
+      - name: Run shell test suite
+        run: bash tests/run-tests.sh
+
+      - name: Vet Go helper (if present)
+        run: |
+          if ls go/*.go >/dev/null 2>&1; then
+            cd go && go vet ./... 2>/dev/null || go vet *.go
+          else
+            echo "No Go sources to vet."
+          fi
