@@ -1,64 +1,75 @@
-<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Grandgetta | پنل مدیریت</title>
-<!-- Panel UI decision (2026-12-15): the panel UI is the ORIGINAL
-     Sanaei 3x-ui UI, exactly as shipped inside 3x-ui (root install).
-     This standalone page is only the no-root/shared-hosting status
-     surface for the Rust core, which has no 3x-ui of its own; it is
-     deliberately plain (stock Ant-Design-style layout, no custom
-     Grandgetta theme) until the final UI is designed. Live data
-     only, from the Rust API — no sample/fake data. -->
-<style>
-*{box-sizing:border-box}body{margin:0;font-family:Tahoma,system-ui,sans-serif;background:#f0f2f5;color:#1f1f1f}
-.wrap{display:grid;grid-template-columns:220px 1fr;min-height:100vh}
-aside{background:#001529;color:#fff;padding:20px 0}
-aside h1{font-size:18px;margin:0 20px 4px}aside .mut{color:#ffffffa6;font-size:12px;margin:0 20px;line-height:1.9}
-nav{margin-top:20px;display:grid}nav a{color:#ffffffd9;text-decoration:none;padding:11px 20px;font-size:14px}
-nav a:hover{background:#1677ff;color:#fff}
-main{padding:20px;display:grid;gap:16px;align-content:start}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:16px}
-.card{background:#fff;border:1px solid #e8e8e8;border-radius:8px;padding:18px}
-.card b{font-size:24px;display:block;margin-top:6px}.lbl{color:#595959;font-size:13px}
-.mut{color:#595959;font-size:13px;line-height:1.9}
-table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px 8px;border-bottom:1px solid #f0f0f0;text-align:right}
-.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#ff4d4f}.dot.on{background:#52c41a}
-button{background:#1677ff;color:#fff;border:0;border-radius:6px;padding:8px 16px;cursor:pointer}
-.note{background:#e6f4ff;border:1px solid #91caff;border-radius:8px;padding:14px 18px;font-size:14px;line-height:2}
-@media(max-width:760px){.wrap{grid-template-columns:1fr}aside{padding-bottom:8px}nav{grid-template-columns:repeat(3,1fr)}}
-</style>
-<div class="wrap">
-<aside>
-<h1>Grandgetta</h1><div class="mut">پنل مدیریت</div>
-<nav><a href="#dash">داشبورد</a><a href="#configs">کانفیگ‌ها</a><a href="subscription.html">صفحه اشتراک</a></nav>
-</aside>
-<main id="dash">
-<div class="note">رابط پنل، <b>UI اصلی ثنایی (3x-ui)</b> است — دقیقاً همان که داخل خود 3x-ui هست، بدون تم سفارشی. این صفحه فقط وضعیت زندهٔ هستهٔ Rust در حالت بدون‌روت/هاست اشتراکی است، تا UI نهایی Grandgetta طراحی شود.</div>
-<div class="grid">
-<div class="card"><span class="lbl">وضعیت هسته</span><b><span class="dot" id="dot"></span> <span id="health">…</span></b><span class="mut" id="version"></span></div>
-<div class="card"><span class="lbl">رم پنل (دقیق)</span><b id="rss">…</b><span class="mut" id="mem"></span></div>
-<div class="card"><span class="lbl">لود سرور</span><b id="load">…</b><span class="mut" id="uptime"></span></div>
-<div class="card"><span class="lbl">سوییچ‌های فعال</span><b id="toggles">…</b><span class="mut">از ۳۸ سوییچ</span></div>
-</div>
-<section class="card" id="auto"><h2>اتصال خودکار</h2>
-<p class="mut">گروه <b>auto</b> اول ساب است و هر ۱۵ کانفیگ داخلش هستند: هر مسیری روی شبکه فعلی کار کند، خودش وصل می‌شود؛ سریع‌ترین سالم انتخاب می‌شود و با قطع/فیلتر شدن، خودکار سوییچ می‌کند. هلث‌چک: generate_204 هر ۶۰ ثانیه.</p>
-<button onclick="load()">تازه‌سازی زنده</button></section>
-<section class="card" id="configs"><h2>کانفیگ‌های دقیق ۱۵</h2>
-<table><thead><tr><th>نام</th><th>کشور</th><th>پروتکل</th><th>نقش</th></tr></thead><tbody id="rows"><tr><td colspan="4">در حال بارگذاری…</td></tr></tbody></table>
-<p class="mut">برچسب کشور باید با کشور خروجی واقعی یکی باشد؛ بعد از هر تغییر خروجی را تست کنید.</p></section>
-</main></div>
-<script>
-const $=id=>document.getElementById(id);
-async function j(u){const r=await fetch(u);if(!r.ok)throw new Error(u);return r.json()}
-async function load(){
- try{await j('/api/health');$('dot').classList.add('on');$('health').textContent='سالم';}catch(e){$('health').textContent='قطع'}
- try{const s=await j('/api/system');$('rss').textContent=s.rss_mb+' MB';
-  $('mem').textContent='رم آزاد سیستم: '+Math.round(s.mem_available_kb/1024)+' MB';
-  $('load').textContent=s.load1;$('uptime').textContent='آپتایم پنل: '+s.uptime_s+' ثانیه';
-  $('version').textContent='نسخه '+s.version;}catch(e){}
- try{const t=await j('/api/toggles');$('toggles').textContent=Object.values(t).filter(v=>v===true).length;}catch(e){}
- try{const c=await j('/api/configs15');$('rows').innerHTML=c.configs.map(x=>
-  '<tr><td>'+x.name_fa+'</td><td>'+x.country+'</td><td>'+x.protocol+'/'+x.transport+'</td><td>'+x.role+'</td></tr>').join('');}
- catch(e){$('rows').innerHTML='<tr><td colspan="4">API کانفیگ در دسترس نیست</td></tr>'}
-}
-load();setInterval(load,5000);
-</script></html>
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>وضعیت سرور | Grandgetta</title>
+  <link rel="stylesheet" href="/panel.css">
+  <script src="/panel.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="/admin" aria-label="Grandgetta، وضعیت سرور">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span lang="en" dir="ltr">Grandgetta</span>
+      </a>
+      <nav aria-label="صفحات گرندگتا">
+        <a href="/subscription.html">اشتراک من</a>
+        <a href="/admin" aria-current="page">وضعیت سرور</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell" data-dashboard>
+    <section class="hero hero-dashboard" aria-labelledby="page-title">
+      <div class="hero-content">
+        <h1 id="page-title">وضعیت سرور</h1>
+        <p>سلامت هسته، مصرف حافظه و بار سیستم را بررسی کنید.</p>
+        <p class="health" id="health" data-state="waiting" role="status">در حال بررسی هسته…</p>
+      </div>
+      <div class="orbit-art" aria-hidden="true">
+        <span class="orbit orbit-one"></span><span class="orbit orbit-two"></span>
+        <span class="orbit orbit-three"></span><span class="orb"></span>
+        <span class="satellite satellite-one"></span><span class="satellite satellite-two"></span>
+      </div>
+    </section>
+
+    <section class="metrics metrics-dashboard" aria-label="شاخص‌های سرور">
+      <div class="metric"><span>حافظهٔ پنل</span><strong id="rss" dir="auto">—</strong><small id="memory"></small></div>
+      <div class="metric"><span>بار یک‌دقیقه‌ای</span><strong id="load">—</strong><small id="uptime"></small></div>
+      <div class="metric"><span>گزینه‌های فعال</span><strong id="toggles">—</strong><small id="toggle-total"></small></div>
+      <div class="metric"><span>نسخهٔ هسته</span><strong id="version" dir="ltr">—</strong></div>
+    </section>
+
+    <section class="surface" id="configs" aria-labelledby="routes-title">
+      <div class="section-head">
+        <div>
+          <h2 id="routes-title">مسیرهای تعریف‌شده</h2>
+          <p id="routes-description">پروفایل مسیرها و گروه انتخاب خودکار</p>
+        </div>
+        <button class="button button-outline" id="refresh" type="button">تازه‌سازی <span aria-hidden="true">↻</span></button>
+      </div>
+      <div class="dashboard-meta" id="dashboard-meta" hidden>
+        <span>گروه انتخاب خودکار <b id="auto-tag" dir="auto">—</b></span>
+        <a href="/subscription.html">باز کردن صفحهٔ اشتراک <span aria-hidden="true">←</span></a>
+      </div>
+      <p class="list-status" id="route-status" role="status">در حال بارگذاری مسیرها…</p>
+      <div id="route-list" class="route-list" hidden>
+        <div class="route-grid route-head" aria-hidden="true"><span>مسیر</span><span>پروتکل</span><span>نقش</span><span></span></div>
+        <ul class="routes" id="rows"></ul>
+      </div>
+    </section>
+  </main>
+
+  <dialog class="route-dialog" id="route-dialog" aria-labelledby="detail-title">
+    <div class="dialog-head">
+      <h2 id="detail-title"></h2>
+      <form method="dialog"><button class="button button-outline" autofocus>بستن</button></form>
+    </div>
+    <dl id="detail-values"></dl>
+  </dialog>
+  <footer class="shell footer" lang="en" dir="ltr">Powered by Grandgetta · Gak</footer>
+</body>
+</html>

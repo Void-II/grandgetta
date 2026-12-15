@@ -201,18 +201,19 @@ set_service() { # name command — replace or add one services.conf line
 
 install_user() {
   init
+  local panel_file
   local src="$(cd "$(dirname "$0")/.." && pwd)"
   fetch_grandgetta "$src" || return 1
+  # The standalone panel uses shared styles and scripts from ui/.
+  for panel_file in ui/preview.html ui/subscription.html ui/panel.css ui/panel.js docs/index.html; do
+    if [ ! -s "$src/$panel_file" ]; then
+      echo "$panel_file missing in $src — aborting install" >&2
+      return 1
+    fi
+  done
   chmod +x "$BASE/bin/grandgetta"
   mkdir -p "$BASE/ui" "$BASE/assets" "$BASE/docs"
-  cp -a "$src/ui/." "$BASE/ui/"
-  # Panel UI is the original Sanaei 3x-ui UI (root install). This
-  # no-root core serves its plain status/subscription pages from ui/;
-  # docs/index.html is the intro page. Fail loudly if either is missing
-  # instead of silently shipping a 404 page.
-  if [ ! -s "$src/ui/subscription.html" ] || [ ! -s "$src/docs/index.html" ]; then
-    echo "ui/subscription.html or docs/index.html missing in $src — aborting install" >&2; return 1
-  fi
+  cp -a "$src/ui/." "$BASE/ui/" || return 1
   cp -a "$src/docs/index.html" "$BASE/docs/index.html"
   [ -s "$BASE/docs/index.html" ] || { echo "UI copy failed: $BASE/docs/index.html empty" >&2; return 1; }
   cp -a "$src/assets/grandgetta.webp" "$BASE/assets/" 2>/dev/null || true

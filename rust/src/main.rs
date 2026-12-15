@@ -709,9 +709,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str) -> std::io
         ("200 OK", "application/json", Arc::new(HEALTH_BODY.to_vec()), "no-store")
     } else {
         let rel = if path == "/" || path == "/admin" { "preview.html" } else { path.trim_start_matches('/') };
-        // Panel UI is the original Sanaei 3x-ui UI (root install);
-        // this standalone core only serves its plain status pages
-        // (ui/preview.html, ui/subscription.html) — no custom theme.
+        // This server serves Grandgetta's standalone dashboard and subscription UI.
         let (key, file) = if let Some(asset) = rel.strip_prefix("assets/") {
             (rel.to_string(), root.join("../assets").join(asset))
         } else {
