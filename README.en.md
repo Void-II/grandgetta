@@ -12,7 +12,7 @@
 [![Stars](https://img.shields.io/github/stars/tastk90/grandgetta?style=social)](https://github.com/tastk90/grandgetta/stargazers)
 
 [Star on GitHub](https://github.com/tastk90/grandgetta) ·
-[Intro site](https://tastk90.github.io/grandgetta/) ·
+[Intro site](https://grandgetta.xmx.lat/) ·
 [Persian](README.fa_IR.md) · [Russian](README.ru_RU.md)
 
 </div>
@@ -119,7 +119,7 @@ Exact guide for simple language models: [docs/AI-GUIDE.md](docs/AI-GUIDE.md). Na
 
 - [Configuration reference](docs/CONFIGURATION.md)
 - [Exact guide for simple language models and beginners](docs/AI-GUIDE.md)
-- [Intro site](https://tastk90.github.io/grandgetta/) (GitHub Pages, `docs/index.html`)
+- [Intro site](https://grandgetta.xmx.lat/) (GitHub Pages, `site/`, custom domain grandgetta.xmx.lat)
 - [Changelog](CHANGELOG.md) · [Releases](https://github.com/tastk90/grandgetta/releases)
 - [Contributing](CONTRIBUTING.md) · [License](LICENSE.md)
 
