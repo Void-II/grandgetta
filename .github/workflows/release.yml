@@ -1,0 +1,86 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and upload binaries for (for example v1.0.5)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and upload release binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Check out the tagged source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Determine and verify version
+        run: |
+          version="${TAG#v}"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "Building Grandgetta $version for tag $TAG"
+          file_version="$(tr -d ' \t\r\n' < VERSION)"
+          if [ "$file_version" != "$version" ]; then
+            echo "VERSION file ($file_version) does not match tag $TAG" >&2
+            exit 1
+          fi
+          grep -q "version = \"$version\"" rust/Cargo.toml
+
+      - name: Install musl toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+
+      - name: Build Linux x86_64 (glibc) binary
+        working-directory: rust
+        run: cargo build --release
+
+      - name: Build Linux x86_64 musl static binary
+        working-directory: rust
+        run: cargo build --release --target x86_64-unknown-linux-musl
+
+      - name: Package binaries and checksums
+        run: |
+          mkdir -p dist
+          install -m 0755 rust/target/release/grandgetta "dist/grandgetta-${VERSION}-linux-x86_64"
+          install -m 0755 rust/target/x86_64-unknown-linux-musl/release/grandgetta "dist/grandgetta-${VERSION}-linux-x86_64-musl-static"
+          strip "dist/grandgetta-${VERSION}-linux-x86_64" || true
+          strip "dist/grandgetta-${VERSION}-linux-x86_64-musl-static" || true
+          timeout 10 "./dist/grandgetta-${VERSION}-linux-x86_64" version
+          timeout 10 "./dist/grandgetta-${VERSION}-linux-x86_64-musl-static" version
+          file dist/*
+          ls -lh dist/
+          cd dist && sha256sum "grandgetta-${VERSION}-linux-x86_64" "grandgetta-${VERSION}-linux-x86_64-musl-static" > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: grandgetta-${{ env.VERSION }}-linux-x86_64
+          path: dist/
+          if-no-files-found: error
+
+      - name: Create release if needed and upload binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            printf 'Grandgetta %s\n\nSee CHANGELOG.md for the full notes.\n\nDownloads: Linux x86_64 (glibc), Linux x86_64 musl static, and SHA256SUMS.txt. Verify with: sha256sum -c SHA256SUMS.txt\n' "$VERSION" > /tmp/release-notes.md
+            gh release create "$TAG" --title "Grandgetta $VERSION" --notes-file /tmp/release-notes.md
+          fi
+          gh release upload "$TAG" dist/* --clobber
+          gh release view "$TAG"
