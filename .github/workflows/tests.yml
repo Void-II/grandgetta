@@ -1,0 +1,21 @@
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust tests
+        run: cargo test --manifest-path rust/Cargo.toml
+      - name: Shell syntax
+        run: bash -n install.sh scripts/gak_user_mode.sh tests/run-tests.sh
+      - name: Repo tests
+        run: bash tests/run-tests.sh
+      - name: Build release binary
+        run: cargo build --release --manifest-path rust/Cargo.toml
