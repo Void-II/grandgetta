@@ -1,0 +1,244 @@
+"use strict";
+
+const byId = (id) => document.getElementById(id);
+const number = new Intl.NumberFormat("fa-IR", { maximumFractionDigits: 2 });
+const dashboard = document.querySelector("[data-dashboard]");
+const refresh = byId("refresh");
+const search = byId("search");
+const protocol = byId("protocol");
+const routeDialog = byId("route-dialog");
+const dash = "—";
+
+const countries = {
+  Canada: ["CA", "کانادا"],
+  America: ["US", "آمریکا"],
+  Germany: ["DE", "آلمان"],
+  Sweden: ["SE", "سوئد"],
+  Japan: ["JP", "ژاپن"],
+  France: ["FR", "فرانسه"],
+  Finland: ["FI", "فنلاند"],
+  Italy: ["IT", "ایتالیا"],
+  Britain: ["GB", "انگلیس"],
+  Turkey: ["TR", "ترکیه"],
+};
+
+const roles = {
+  main: "مسیر اصلی",
+  "heavy-filter-backup": "مسیر پشتیبان",
+  "fast-udp": "مسیر UDP",
+  "cdn-ready": "سازگار با CDN",
+  "tls-fallback": "پشتیبان TLS",
+  "gaming-low-ping": "مسیر بازی",
+};
+
+let configs = [];
+let refreshing = false;
+let metricsRequest;
+
+function element(tag, value, className) {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  if (className) node.className = className;
+  return node;
+}
+
+async function request(path) {
+  const response = await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+  if (!response.ok) {
+    throw new Error(response.status === 401 ? "unauthorized" : "unavailable");
+  }
+  return response.json();
+}
+
+function setText(id, value) {
+  const node = byId(id);
+  if (node) node.textContent = value;
+}
+
+function localeName(config) {
+  return config.name_fa || config.city || config.id || dash;
+}
+
+function countryName(config) {
+  return (Object.hasOwn(countries, config.country) && countries[config.country][1]) || config.country || dash;
+}
+
+function roleName(config) {
+  return (Object.hasOwn(roles, config.role) && roles[config.role]) || config.role || dash;
+}
+
+function protocolName(config) {
+  return [config.protocol, config.transport].filter(Boolean).join(" / ").toUpperCase() || dash;
+}
+
+function normalized(value) {
+  return String(value ?? "").toLowerCase().normalize("NFKC")
+    .replace(/[يى]/g, "ی").replace(/ك/g, "ک")
+    .replace(/[‌\s]+/g, " ").trim();
+}
+
+function showDetails(config) {
+  setText("detail-title", localeName(config));
+  const fields = [
+    ["کشور", countryName(config)],
+    ["شهر", config.city],
+    ["پروتکل", config.protocol?.toUpperCase()],
+    ["انتقال", config.transport?.toUpperCase()],
+    ["نقش", roleName(config)],
+    ["امنیت", config.security?.toUpperCase()],
+    ["پورت", config.port == null ? null : number.format(config.port)],
+    ["شناسه", config.id],
+  ];
+  const entries = fields.filter(([, value]) => value).map(([label, value]) => {
+    const row = element("div", "", "detail-row");
+    const text = element("bdi", value);
+    const description = document.createElement("dd");
+    description.append(text);
+    row.append(element("dt", label), description);
+    return row;
+  });
+  byId("detail-values").replaceChildren(...entries);
+  routeDialog.showModal();
+}
+
+function routeRow(config) {
+  const row = element("li", "", "route route-grid");
+  const name = element("div", "", "route-name");
+  const code = Object.hasOwn(countries, config.country) ? countries[config.country][0] : "·";
+  const mark = element("span", code, "country-code");
+  mark.setAttribute("aria-hidden", "true");
+  name.append(mark, element("bdi", localeName(config), "route-label"));
+
+  const protocolLabel = element("bdi", protocolName(config), "protocol-tag");
+  const details = element("button", "جزئیات", "button button-outline details-button");
+  details.type = "button";
+  details.setAttribute("aria-label", `جزئیات ${localeName(config)}`);
+  details.addEventListener("click", () => showDetails(config));
+  row.append(name, protocolLabel, element("bdi", roleName(config), "route-role"), details);
+  return row;
+}
+
+function renderRoutes() {
+  const query = normalized(search?.value);
+  const selected = protocol?.value;
+  const visible = configs.filter((config) => {
+    const label = [localeName(config), countryName(config), config.country, config.city, config.id,
+      protocolName(config), roleName(config)].map(normalized).join(" ");
+    return (!selected || selected === config.protocol) && label.includes(query);
+  });
+
+  byId("rows").replaceChildren(...visible.map(routeRow));
+  byId("route-list").hidden = visible.length === 0;
+  setText("route-status", visible.length
+    ? `نمایش ${number.format(visible.length)} از ${number.format(configs.length)} مسیر`
+    : configs.length ? "مسیری مطابق جست‌وجو پیدا نشد." : "هیچ مسیری در پروفایل تعریف نشده است.");
+}
+
+function updateProtocols() {
+  if (!protocol) return;
+  const selected = protocol.value;
+  const values = [...new Set(configs.map((config) => config.protocol).filter(Boolean))].sort();
+  protocol.replaceChildren(
+    new Option("همهٔ پروتکل‌ها", ""),
+    ...values.map((value) => new Option(value.toUpperCase(), value))
+  );
+  protocol.value = values.includes(selected) ? selected : "";
+}
+
+async function loadRoutes() {
+  const status = byId("route-status");
+  status.removeAttribute("data-error");
+  try {
+    const profile = await request("/api/configs15");
+    if (!Array.isArray(profile.configs)) throw new Error("unavailable");
+    configs = profile.configs;
+    const auto = profile.auto_switch?.selector_default;
+    setText("route-count", number.format(configs.length));
+    setText("country-count", number.format(new Set(configs.map((config) => config.country).filter(Boolean)).size));
+    setText("auto-tag", auto || dash);
+    setText("routes-description", profile.metadata_only
+      ? "این فهرست مشخصات مسیرها را نشان می‌دهد. برای اتصال، لینک اشتراک را از ارائه‌دهنده بگیرید."
+      : "مشخصات هر مسیر را در جزئیات آن ببینید.");
+    if (dashboard) byId("dashboard-meta").hidden = !auto;
+    if (search) byId("filters").hidden = configs.length === 0;
+    updateProtocols();
+    renderRoutes();
+  } catch (error) {
+    configs = [];
+    setText("route-count", dash);
+    setText("country-count", dash);
+    setText("auto-tag", dash);
+    byId("route-list").hidden = true;
+    byId("rows").replaceChildren();
+    if (dashboard) byId("dashboard-meta").hidden = true;
+    if (search) byId("filters").hidden = true;
+    status.setAttribute("data-error", "");
+    status.textContent = error.message === "unauthorized"
+      ? "دسترسی به مسیرها نیاز به احراز هویت دارد."
+      : "بارگذاری مسیرها انجام نشد. دوباره تازه‌سازی کنید.";
+  }
+}
+
+function updateHealth(data) {
+  const node = byId("health");
+  const healthy = data?.ok === true;
+  const state = healthy ? "healthy" : "unavailable";
+  if (node.dataset.state !== state) {
+    node.dataset.state = state;
+    node.textContent = healthy ? "هسته در دسترس است" : "هسته در دسترس نیست";
+  }
+}
+
+function formatUptime(seconds) {
+  const units = [[86400, "روز"], [3600, "ساعت"], [60, "دقیقه"]];
+  const [size, label] = units.find(([size]) => seconds >= size) || [1, "ثانیه"];
+  return `${number.format(Math.floor(seconds / size))} ${label}`;
+}
+
+function updateSystem(data) {
+  setText("rss", data ? `${number.format(data.rss_mb)} MB` : dash);
+  setText("memory", data ? `حافظهٔ در دسترس سیستم: ${number.format(Math.round(data.mem_available_kb / 1024))} مگابایت` : "");
+  setText("load", data ? number.format(data.load1) : dash);
+  setText("uptime", data ? `زمان کارکرد: ${formatUptime(data.uptime_s)}` : "");
+  setText("version", data?.version || dash);
+}
+
+function updateToggles(data) {
+  const values = Object.values(data ?? {});
+  setText("toggles", data ? number.format(values.filter((value) => value === true).length) : dash);
+  setText("toggle-total", data ? `از ${number.format(values.filter((value) => typeof value === "boolean").length)} گزینهٔ روشن/خاموش` : "");
+}
+
+function loadMetrics() {
+  if (!metricsRequest) {
+    metricsRequest = Promise.all([
+      request("/api/health").then(updateHealth, () => updateHealth()),
+      request("/api/system").then(updateSystem, () => updateSystem()),
+      request("/api/toggles").then(updateToggles, () => updateToggles()),
+    ]).finally(() => { metricsRequest = undefined; });
+  }
+  return metricsRequest;
+}
+
+async function refreshPage() {
+  if (refreshing) return;
+  refreshing = true;
+  refresh.setAttribute("aria-disabled", "true");
+  try {
+    await Promise.all([loadRoutes(), dashboard ? loadMetrics() : undefined]);
+  } finally {
+    refresh.removeAttribute("aria-disabled");
+    refreshing = false;
+  }
+}
+
+byId("filters")?.addEventListener("submit", (event) => event.preventDefault());
+search?.addEventListener("input", renderRoutes);
+protocol?.addEventListener("change", renderRoutes);
+refresh.addEventListener("click", refreshPage);
+refreshPage();
+if (dashboard) {
+  setInterval(() => {
+    if (!document.hidden) loadMetrics();
+  }, 5000);
+}

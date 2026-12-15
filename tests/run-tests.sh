@@ -281,21 +281,26 @@ bash scripts/apply-theme.sh >/tmp/gak-apply-theme.log 2>&1 \
   && grep -q 'Nothing to apply' /tmp/gak-apply-theme.log \
   && pass "apply-theme.sh is a stock-UI no-op" || { fail "apply-theme no-op"; cat /tmp/gak-apply-theme.log; }
 ! grep -R -qiE 'DLN|Liquid Circle' ui docs/index.html README.md README.en.md README.fa_IR.md README.ru_RU.md llms.txt docs/en/panel.md docs/fa/panel.md \
-  && pass "no custom-UI claims in shipped surfaces" || fail "custom-UI claim left behind"
+  && pass "legacy theme branding is absent" || fail "legacy theme branding left behind"
 grep -qi 'original Sanaei 3x-ui' README.md && grep -q 'رابط اصلی ثنایی' README.fa_IR.md \
   && grep -qi 'original Sanaei' docs/index.html \
   && pass "stock Sanaei UI documented fa/en + intro site" || fail "stock UI docs"
 
-# 5. Standalone status/subscription pages (no-root/shared-hosting Rust
-# core only): plain, small, live API data, no sample/fake data.
-grep -q 'پنل مدیریت' ui/preview.html && grep -q '/api/configs15' ui/preview.html \
-  && grep -q '/api/system' ui/preview.html && grep -q 'UI اصلی ثنایی' ui/preview.html \
-  && pass "standalone status page + live API" || fail "status page"
-grep -q '/api/configs15' ui/subscription.html && grep -q 'UI اصلی ثنایی' ui/subscription.html \
-  && pass "standalone subscription page + live API" || fail "subscription page"
+# 5. Standalone Rust panel pages and their shared live-data assets.
+if command -v node >/dev/null 2>&1; then
+  node --check ui/panel.js && pass "node --check panel.js" || fail "panel JavaScript syntax"
+fi
+for page in ui/preview.html ui/subscription.html; do
+  grep -q 'lang="fa" dir="rtl"' "$page" \
+    && grep -q 'href="/panel.css"' "$page" && grep -q 'src="/panel.js"' "$page" \
+    && [ -s ui/panel.css ] && [ -s ui/panel.js ] \
+    && pass "$page loads shared RTL panel assets" || fail "standalone panel assets for $page"
+done
+grep -qF '/api/configs15' ui/panel.js && grep -qF '/api/system' ui/panel.js \
+  && pass "standalone panel uses live Rust APIs" || fail "standalone panel API wiring"
 [ "$(wc -c < ui/preview.html)" -lt 20000 ] && [ "$(wc -c < ui/subscription.html)" -lt 20000 ] \
   && [ "$(wc -c < docs/index.html)" -lt 20000 ] \
-  && pass "UI pages small (no embedded custom UI bundle)" || fail "UI page size"
+  && pass "UI HTML pages are small" || fail "UI page size"
 
 "$BIN" configs15 2>/dev/null | grep -q '"auto_switch"' \
   && "$BIN" configs15 2>/dev/null | grep -q '"first_in_sub":true' \
