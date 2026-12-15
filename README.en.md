@@ -17,7 +17,7 @@
 
 </div>
 
-![Grandgetta dashboard](assets/screenshot.png)
+![Grandgetta dashboard](assets/screenshot.svg)
 
 **Fully free for everyone** — personal and commercial use alike, no paid tier, no per-server fee, no user cap from us. Please keep the Gak credit / “Powered by Grandgetta”.
 

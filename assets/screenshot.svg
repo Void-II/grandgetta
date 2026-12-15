@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675">
+<rect width="1200" height="675" fill="#0d1117"/>
+<rect x="60" y="60" width="1080" height="555" rx="24" fill="#161b22" stroke="#30363d" stroke-width="2"/>
+<text x="100" y="145" font-family="sans-serif" font-size="54" font-weight="bold" fill="#e6edf3">Grandgetta</text>
+<text x="100" y="195" font-family="sans-serif" font-size="30" fill="#8b949e">Fully free, smart, multilayer proxy/VPN panel</text>
+<g font-family="sans-serif" font-size="24">
+<rect x="100" y="240" width="1000" height="62" rx="12" fill="#0d1117" stroke="#30363d"/><text x="130" y="280" fill="#58a6ff">Core</text><text x="330" y="280" fill="#e6edf3">Rust · low RAM · zero dependencies</text>
+<rect x="100" y="318" width="1000" height="62" rx="12" fill="#0d1117" stroke="#30363d"/><text x="130" y="358" fill="#58a6ff">Configs</text><text x="330" y="358" fill="#e6edf3">15 auto-switching · health-checked</text>
+<rect x="100" y="396" width="1000" height="62" rx="12" fill="#0d1117" stroke="#30363d"/><text x="130" y="436" fill="#58a6ff">Privacy</text><text x="330" y="436" fill="#e6edf3">Encrypted inbounds · DoH/DoT · no-log by default</text>
+<rect x="100" y="474" width="1000" height="62" rx="12" fill="#0d1117" stroke="#30363d"/><text x="130" y="514" fill="#58a6ff">Install</text><text x="330" y="514" fill="#e6edf3">One command · weak / no-root servers</text>
+</g></svg>
