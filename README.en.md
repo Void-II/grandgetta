@@ -6,7 +6,7 @@
 
 **A smart, fully free, multilayer proxy/VPN panel — built by Gak**
 
-[![Version](https://img.shields.io/badge/version-v1.0.1-blue)](VERSION)
+[![Version](https://img.shields.io/badge/version-v1.0.2-blue)](VERSION)
 [![Free](https://img.shields.io/badge/free-for%20everyone-brightgreen)](LICENSE.md)
 [![Rust](https://img.shields.io/badge/core-Rust-orange)](rust/)
 [![Stars](https://img.shields.io/github/stars/tastk90/grandgetta?style=social)](https://github.com/tastk90/grandgetta/stargazers)
@@ -21,7 +21,7 @@
 
 **Fully free for everyone** — personal and commercial use alike, no paid tier, no per-server fee, no user cap from us. Please keep the Gak credit / “Powered by Grandgetta”.
 
-Grandgetta is a smart, agent-friendly proxy/VPN panel built on the Sanaei 3x-ui fork (GPL-3.0 core; see [LICENSE.md](LICENSE.md)). Current version: **v1.0.1** (see [CHANGELOG.md](CHANGELOG.md) and [Releases](https://github.com/tastk90/grandgetta/releases)).
+Grandgetta is a smart, agent-friendly proxy/VPN panel built on the Sanaei 3x-ui fork (GPL-3.0 core; see [LICENSE.md](LICENSE.md)). Current version: **v1.0.2** (see [CHANGELOG.md](CHANGELOG.md) and [Releases](https://github.com/tastk90/grandgetta/releases)).
 
 ## Highlights
 

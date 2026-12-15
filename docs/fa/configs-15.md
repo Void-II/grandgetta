@@ -1,6 +1,6 @@
 # دقیقاً همان ۱۵ کانفیگ — پروفایل کیفیت
 
-لیست دقیق کسرا، نه اضافه نه کم. بدون اسم اپراتور.
+لیست دقیق Gak، نه اضافه نه کم. بدون اسم اپراتور.
 
 | # | کانفیگ | نقش | پروتکل |
 |---|---|---|---|
@@ -20,7 +20,23 @@
 | ۱۴ | ترکیه · استانبول 01 | گیم، پینگ پایین | VLESS + Reality + Vision، پورت 443 |
 | ۱۵ | ترکیه · استانبول 02 | گیم، پینگ پایین | Hysteria2 (QUIC/UDP، BBR) |
 
-پروفایل ماشینی: `grandgetta configs15` (JSON).
+پروفایل ماشینی: `grandgetta configs15` (JSON، فقط متادیتا — سرور/کلید
+ندارد و خودش وصل نمی‌شود).
+
+کانفیگ واقعی کلاینت از ۱۵ لینک اشتراک (دقیقاً ۱۵ تا لازم است؛ کمتر/بیشتر
+خطاست، هیچ‌وقت گروه auto ناقص ساخته نمی‌شود):
+
+```bash
+grandgetta configs15 --sub-file links.txt --format clash    # هر ۱۵ تا با XHTTP (Mihomo)
+grandgetta configs15 --sub-file links.txt --format singbox  # ۱۵ خروجی + auto
+```
+
+هر دو ۱۵ پروکسی/خروجی واقعی + گروه `auto`/`AUTO` با هر ۱۵ کانفیگ
+می‌سازند (هلث‌چک generate_204 هر ۶۰ ثانیه، تحمل 50ms) و اسم‌های گروه
+دقیقاً با اسم/تگ پروکسی‌ها یکی‌اند. sing-box ترانسپورت XHTTP ندارد؛
+پس `--format singbox` با خطای صریح و لیست آن اسلات‌ها متوقف می‌شود و
+کانفیگ خراب نمی‌سازد — برای هر ۱۵ تا از Clash/Mihomo یا کلاینت Xray
+استفاده کنید.
 
 ## قانون‌های کیفیت
 
@@ -42,3 +58,34 @@
 ترکیه از ایران کم‌پینگ‌ترین خروجی است؛ آمریکا و ژاپن برای محتوا هستند نه گیم.
 Hysteria2 به UDP فورواردشده نیاز دارد — روی سرور NAT بدون UDP کار نمی‌کند،
 آنجا از کانفیگ‌های TCP استفاده کن.
+
+## کانفیگ نامحدود، هر سبک و روشی (`grandgetta configs`)
+
+پروفایل دقیق ۱۵تایی بالا سر جایش است. جدا از آن، می‌توانید **هر چقدر
+خواستید کانفیگ، با هر سبک و روشی** اضافه کنید و همه‌شان داخل یک گروه
+AUTO قرار می‌گیرند (سریع‌ترین سالم وصل می‌شود، مرده/فیلترشده خودکار
+عوض می‌شود):
+
+```bash
+# --link را هر چقدر خواستید تکرار کنید؛ هر اسکیمی
+grandgetta configs --link 'vless://...' --link 'vmess://...' \
+  --link 'trojan://...' --link 'hysteria2://...' --format clash
+
+# فایل‌ها و اشتراک‌ها روی هم جمع می‌شوند (ساده یا base64) + stdin
+grandgetta configs --sub-file a.txt --sub-file b.txt \
+  --sub https://example.com/sub --stdin --format singbox
+
+# خام، هر پروتکلی که کلاینت بشناسد، عیناً
+grandgetta configs --sub-file links.txt \
+  --singbox-outbound-file outbounds.json --format singbox
+grandgetta configs --sub-file links.txt \
+  --clash-proxy-file proxies.yaml --format clash
+```
+
+اسکیم‌ها: vless، vmess (کلاسیک base64-JSON و سبک جدید)، trojan، ss،
+hysteria2، tuic، anytls، socks5، http، https. فرمت‌ها: `clash`،
+`singbox`، `links`، `json`. گزینه‌ها: `--out FILE`، `--privacy`،
+`--ultra tor`، `--auto-interval SECONDS` (پیش‌فرض ۶۰)، `--strict`
+(خروجی ناقص sing-box را قبول نمی‌کند، مثل XHTTP). دستور
+`grandgetta gen` هم همین ورودی نامحدود را می‌گیرد و هر دو فایل
+sing-box و Clash را می‌نویسد. API پنل: `GET /api/configs`.

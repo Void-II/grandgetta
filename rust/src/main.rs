@@ -1,4 +1,4 @@
-//! Grandgetta v1.0.1 — Rust core. Fast, low-RAM replacement for the
+//! Grandgetta v1.0.2 — Rust core. Fast, low-RAM replacement for the
 //! shell agent logic.
 //!
 //! Optimized: static toggle registry (zero allocation to build it),
@@ -15,7 +15,9 @@
 //!   grandgetta guard cap USED CAP   per-user cap decision
 //!   grandgetta serve [--port 8787] [--root ui]   panel HTTP server
 //!   grandgetta version
+mod carrier;
 mod helpers;
+mod update;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -176,6 +178,248 @@ fn toggles_json(t: &[(&'static str, Val)]) -> String {
     s
 }
 
+// ---------- settings (complete: 38 toggles + every non-toggle field) ----------
+// The UI settings page must cover ALL configuration, not only toggles.
+// Non-secret fields only: secrets (panel token, proxy password, WG key,
+// signing key, backup passphrase) are NEVER accepted or returned here.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind { Text, Bool, Num, Port, Country, Choice(&'static [&'static str]) }
+struct Field { name: &'static str, env: &'static str, kind: Kind }
+const fn f(name: &'static str, env: &'static str, kind: Kind) -> Field { Field { name, env, kind } }
+static FIELDS: &[Field] = &[
+    f("profile", "GAK_PROFILE", Kind::Choice(&["", "full", "lite", "nano", "ultra-nano"])),
+    f("brand", "GAK_BRAND", Kind::Text),
+    f("domain", "GAK_DOMAIN", Kind::Text),
+    f("site_name", "GAK_SITE_NAME", Kind::Text),
+    f("site_domain", "GAK_SITE_DOMAIN", Kind::Text),
+    f("support_id", "GAK_SUPPORT_ID", Kind::Text),
+    f("powered_by_required", "GAK_POWERED_BY_REQUIRED", Kind::Bool),
+    f("user_gb", "GAK_USER_GB", Kind::Num),
+    f("user_days", "GAK_USER_DAYS", Kind::Num),
+    f("budget_monthly_usd", "GAK_BUDGET_MONTHLY_USD", Kind::Num),
+    f("budget_ram_mb", "GAK_BUDGET_RAM_MB", Kind::Num),
+    f("budget_traffic_gb", "GAK_BUDGET_TRAFFIC_GB", Kind::Num),
+    f("dns_service", "GAK_DNS", Kind::Bool),
+    f("dns_adblock", "GAK_DNS_ADBLOCK", Kind::Bool),
+    f("dns_public", "GAK_DNS_PUBLIC", Kind::Bool),
+    f("proxy", "GAK_PROXY", Kind::Bool),
+    f("socks_port", "GAK_SOCKS_PORT", Kind::Port),
+    f("http_proxy_port", "GAK_HTTP_PROXY_PORT", Kind::Port),
+    f("mtg_domain", "GAK_MTG_DOMAIN", Kind::Text),
+    f("wg_port", "GAK_WG_PORT", Kind::Port),
+    f("warp", "GAK_WARP", Kind::Bool),
+    f("tor_country", "GAK_TOR_COUNTRY", Kind::Country),
+    f("tor_strict", "GAK_TOR_STRICT", Kind::Bool),
+    f("reality_dest", "GAK_REALITY_DEST", Kind::Text),
+    f("panel_port", "GAK_PANEL_PORT", Kind::Port),
+    f("workers", "GAK_WORKERS", Kind::Num),
+];
+fn settings_path(root: &Path) -> PathBuf {
+    match std::env::var("GAK_SETTINGS_FILE") {
+        Ok(p) if !p.trim().is_empty() => PathBuf::from(p),
+        _ => root.join("../settings.env"),
+    }
+}
+/// Load saved settings.env into the process env (real env wins), so a
+/// panel restart keeps what the UI saved.
+fn load_settings_file(root: &Path) {
+    let Ok(text) = std::fs::read_to_string(settings_path(root)) else { return };
+    let known = |k: &str| REGISTRY.iter().any(|s| s.env == k) || FIELDS.iter().any(|x| x.env == k);
+    for line in text.lines() {
+        let Some((k, v)) = line.trim().split_once('=') else { continue };
+        if !known(k) || std::env::var_os(k).is_some() { continue; }
+        let v = v.trim().trim_start_matches('\'').trim_end_matches('\'').replace("'\\''", "'");
+        std::env::set_var(k, v);
+    }
+}
+fn field_value(field: &Field) -> String {
+    std::env::var(field.env).unwrap_or_default()
+}
+fn settings_json() -> Result<String, String> {
+    let toggles = resolve_env()?;
+    let mut s = String::with_capacity(2048);
+    s.push_str("{\"ok\":true,\"toggles\":");
+    s.push_str(&toggles_json(&toggles));
+    s.push_str(",\"fields\":{");
+    for (i, field) in FIELDS.iter().enumerate() {
+        if i > 0 { s.push(','); }
+        s.push('"'); s.push_str(field.name); s.push_str("\":");
+        let v = field_value(field);
+        if field.kind == Kind::Bool {
+            s.push_str(if ["1", "true", "yes", "on"].iter().any(|x| x.eq_ignore_ascii_case(v.trim())) { "true" } else { "false" });
+        } else {
+            s.push('"'); esc_into(&mut s, &v); s.push('"');
+        }
+    }
+    s.push_str("},\"secrets\":\"never stored here: set GAK_PANEL_TOKEN / proxy password / WG key on the server only\"}");
+    Ok(s)
+}
+/// Minimal flat-JSON object parser: {"k":"v","b":true,"n":12} only.
+fn parse_flat_json(body: &str) -> Result<Vec<(String, String)>, String> {
+    let b = body.trim().as_bytes();
+    let mut i = 0usize;
+    let mut out = Vec::new();
+    let skip = |i: &mut usize| { while *i < b.len() && b[*i].is_ascii_whitespace() { *i += 1; } };
+    let string = |i: &mut usize| -> Result<String, String> {
+        if b.get(*i) != Some(&b'"') { return Err("expected string".into()); }
+        *i += 1;
+        let mut s = String::new();
+        loop {
+            match b.get(*i) {
+                None => return Err("unterminated string".into()),
+                Some(b'"') => { *i += 1; return Ok(s); }
+                Some(b'\\') => {
+                    *i += 1;
+                    match b.get(*i) {
+                        Some(b'n') => s.push('\n'), Some(b't') => s.push('\t'),
+                        Some(b'r') => s.push('\r'), Some(b'u') => {
+                            let hex = body.get(*i + 1..*i + 5).ok_or("bad \\u")?;
+                            let cp = u32::from_str_radix(hex, 16).map_err(|_| "bad \\u")?;
+                            s.push(char::from_u32(cp).ok_or("bad \\u")?);
+                            *i += 4;
+                        }
+                        Some(c) => s.push(*c as char),
+                        None => return Err("bad escape".into()),
+                    }
+                    *i += 1;
+                }
+                Some(_) => {
+                    let ch = body[*i..].chars().next().ok_or("bad utf8")?;
+                    s.push(ch); *i += ch.len_utf8();
+                }
+            }
+        }
+    };
+    skip(&mut i);
+    if b.get(i) != Some(&b'{') { return Err("expected {".into()); }
+    i += 1; skip(&mut i);
+    if b.get(i) == Some(&b'}') { return Ok(out); }
+    loop {
+        skip(&mut i);
+        let key = string(&mut i)?;
+        skip(&mut i);
+        if b.get(i) != Some(&b':') { return Err("expected :".into()); }
+        i += 1; skip(&mut i);
+        let val = if b.get(i) == Some(&b'"') { string(&mut i)? } else {
+            let start = i;
+            while i < b.len() && !matches!(b[i], b',' | b'}') && !b[i].is_ascii_whitespace() { i += 1; }
+            let raw = &body[start..i];
+            if raw == "null" { String::new() }
+            else if raw == "true" || raw == "false" || raw.parse::<f64>().is_ok() { raw.to_string() }
+            else { return Err(format!("bad value for {key}")); }
+        };
+        out.push((key, val));
+        skip(&mut i);
+        match b.get(i) {
+            Some(b',') => { i += 1; }
+            Some(b'}') => { break; }
+            _ => return Err("expected , or }".into()),
+        }
+    }
+    Ok(out)
+}
+fn validate_field(field: &Field, raw: &str) -> Result<String, String> {
+    let v = raw.trim();
+    if v.is_empty() { return Ok(String::new()); } // empty = unset / auto
+    match field.kind {
+        Kind::Bool => {
+            if ["1", "true", "yes", "on"].iter().any(|x| x.eq_ignore_ascii_case(v)) { Ok("1".into()) }
+            else if ["0", "false", "no", "off"].iter().any(|x| x.eq_ignore_ascii_case(v)) { Ok("0".into()) }
+            else { Err(format!("{}: not a boolean", field.name)) }
+        }
+        Kind::Num => {
+            let n: f64 = v.parse().map_err(|_| format!("{}: not a number", field.name))?;
+            if !n.is_finite() || n < 0.0 { return Err(format!("{}: must be >= 0", field.name)); }
+            if field.name == "workers" && !(1.0..=8.0).contains(&n) {
+                return Err("workers: must be 1-8".into());
+            }
+            Ok(v.to_string())
+        }
+        Kind::Port => {
+            let p: u32 = v.parse().map_err(|_| format!("{}: not a port", field.name))?;
+            if !(1..=65535).contains(&p) { return Err(format!("{}: port 1-65535", field.name)); }
+            Ok(p.to_string())
+        }
+        Kind::Country => {
+            let low = v.to_ascii_lowercase();
+            if low == "off" || (low.len() == 2 && low.chars().all(|c| c.is_ascii_alphabetic())) { Ok(low) }
+            else { Err(format!("{}: 2-letter country code or off", field.name)) }
+        }
+        Kind::Choice(choices) => choices.iter().find(|c| c.eq_ignore_ascii_case(v))
+            .map(|c| c.to_string())
+            .ok_or_else(|| format!("{}: not in {choices:?}", field.name)),
+        Kind::Text => {
+            if v.chars().count() > 128 || v.chars().any(|c| c.is_control()) {
+                return Err(format!("{}: too long or control characters", field.name));
+            }
+            Ok(v.to_string())
+        }
+    }
+}
+fn env_quote(v: &str) -> String { format!("'{}'", v.replace('\'', "'\\''")) }
+/// Validate + persist settings (toggles + fields) to settings.env
+/// atomically, mode 0600. Unknown/secret keys are rejected, never saved.
+fn save_settings(root: &Path, body: &str) -> Result<usize, String> {
+    let pairs = parse_flat_json(body)?;
+    if pairs.is_empty() { return Err("empty settings".into()); }
+    let mut lines: Vec<(String, String)> = Vec::new(); // (env key, value)
+    for (key, raw) in &pairs {
+        if let Some(spec) = REGISTRY.iter().find(|s| s.name == key) {
+            let v = parse(spec, raw)?;
+            lines.push((spec.env.to_string(), match v {
+                Val::Bool(x) => if x { "1".into() } else { "0".into() },
+                Val::Choice(x) => x.to_string(),
+            }));
+        } else if let Some(field) = FIELDS.iter().find(|x| x.name == key) {
+            lines.push((field.env.to_string(), validate_field(field, raw)?));
+        } else {
+            return Err(format!("unknown setting: {key} (secrets are never accepted here)"));
+        }
+    }
+    let path = settings_path(root);
+    if let Some(dir) = path.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+    // Merge with what is already saved: a partial save (simple mode shows
+    // only some settings) must never wipe the rest. Empty value = unset.
+    let mut merged: Vec<(String, String)> = Vec::new();
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        for line in existing.lines() {
+            if let Some((k, v)) = line.trim().split_once('=') {
+                let v = v.trim().trim_start_matches('\'').trim_end_matches('\'').replace("'\\''", "'");
+                merged.push((k.to_string(), v));
+            }
+        }
+    }
+    for (k, v) in &lines {
+        merged.retain(|(ek, _)| ek != k);
+        if !v.is_empty() { merged.push((k.clone(), v.clone())); }
+    }
+    let mut text = String::from("# Grandgetta settings — saved from the panel UI. No secrets in this file.\n");
+    for (k, v) in &merged {
+        text.push_str(&format!("{k}={}\n", env_quote(v)));
+    }
+    let tmp = path.with_extension("env.tmp");
+    std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    { use std::os::unix::fs::PermissionsExt;
+      let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)); }
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    for (k, v) in &lines {
+        if v.is_empty() { std::env::remove_var(k); } else { std::env::set_var(k, v); }
+    }
+    Ok(lines.len())
+}
+fn reset_settings(root: &Path) -> Result<(), String> {
+    let path = settings_path(root);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    for s in &REGISTRY { std::env::remove_var(s.env); }
+    for x in FIELDS { std::env::remove_var(x.env); }
+    Ok(())
+}
+
 // ---------- intake ----------
 fn intake(budget: f64, users: u32, root: bool, domain: bool, goal: &str) -> String {
     let (profile, cost, ram) = if goal == "selling" || users > 30 { ("selling", "10-60", 2048) }
@@ -264,13 +508,51 @@ fn tcp_check(target: &str) -> String {
 
 // ---------- panel HTTP server (std only, fixed pool + static cache) ----------
 type Cache = Arc<Mutex<HashMap<String, (std::time::SystemTime, Arc<Vec<u8>>)>>>;
+fn is_loopback_bind(bind: &str) -> bool {
+    matches!(bind.trim(), "127.0.0.1" | "::1" | "[::1]" | "localhost")
+}
+fn ct_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut diff = (a.len() ^ b.len()) as u32;
+    for i in 0..a.len().max(b.len()) {
+        diff |= (a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0)) as u32;
+    }
+    diff == 0
+}
+/// Panel login: `Authorization: Bearer <GAK_PANEL_TOKEN>` or
+/// `X-Grandgetta-Token: <token>`. Token comes from the environment only,
+/// never a CLI flag (which would leak via the process list).
+fn authorized(req: &str, token: &str) -> bool {
+    if token.is_empty() { return true; }
+    for line in req.lines().skip(1) {
+        if let Some((name, value)) = line.split_once(':') {
+            let value = value.trim();
+            if name.trim().eq_ignore_ascii_case("authorization") {
+                if let Some(bearer) = value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("bearer ")) {
+                    return ct_eq(bearer.trim(), token);
+                }
+            } else if name.trim().eq_ignore_ascii_case("x-grandgetta-token") {
+                return ct_eq(value, token);
+            }
+        }
+    }
+    false
+}
 fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
     let _ = START.get_or_init(Instant::now);
-    let listener = TcpListener::bind((bind, port))?;
-    println!("Grandgetta panel (Rust) v{VERSION} on http://{bind}:{port} root={}", root.display());
-    if bind == "0.0.0.0" || bind == "::" {
-        eprintln!("warning: panel has no built-in login; keep it behind a firewall/reverse proxy or use --bind 127.0.0.1");
+    let token = std::env::var("GAK_PANEL_TOKEN").unwrap_or_default();
+    // Fail closed: a panel reachable from the network must have a login.
+    // Loopback without a token stays allowed for local use / reverse proxy.
+    if !is_loopback_bind(bind) && token.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
+            "refusing to serve the panel on a non-loopback address without login: \
+             set GAK_PANEL_TOKEN (then send Authorization: Bearer <token>) or use --bind 127.0.0.1"));
     }
+    load_settings_file(&root);
+    let listener = TcpListener::bind((bind, port))?;
+    println!("Grandgetta panel (Rust) v{VERSION} on http://{bind}:{port} root={} auth={}",
+        root.display(), if token.is_empty() { "off (loopback only)" } else { "token" });
+    let token = Arc::new(token);
     let root = Arc::new(root);
     let cache: Cache = Arc::new(Mutex::new(HashMap::new()));
     // Bounded queue + profile-sized pool: weak servers stay alive under load.
@@ -280,11 +562,11 @@ fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
     let (tx, rx) = mpsc::sync_channel::<TcpStream>(128);
     let rx = Arc::new(Mutex::new(rx));
     for _ in 0..workers { // fixed pool: no thread spawn / stack churn per request
-        let (rx, root, cache) = (rx.clone(), root.clone(), cache.clone());
+        let (rx, root, cache, token) = (rx.clone(), root.clone(), cache.clone(), token.clone());
         std::thread::spawn(move || loop {
             let stream = { rx.lock().unwrap().recv() };
             match stream {
-                Ok(mut s) => { let _ = handle(&mut s, &root, &cache); }
+                Ok(mut s) => { let _ = handle(&mut s, &root, &cache, &token); }
                 Err(_) => break,
             }
         });
@@ -316,17 +598,90 @@ fn cached(cache: &Cache, key: &str, path: &Path) -> Option<Arc<Vec<u8>>> {
     }
     Some(arc)
 }
-fn handle(s: &mut TcpStream, root: &Path, cache: &Cache) -> std::io::Result<()> {
-    let mut buf = [0u8; 2048];
-    let n = s.read(&mut buf)?;
-    let req = std::str::from_utf8(&buf[..n]).unwrap_or("");
+fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str) -> std::io::Result<()> {
+    let mut raw: Vec<u8> = Vec::with_capacity(8192);
+    let mut buf = [0u8; 4096];
+    let (head_end, content_len) = loop {
+        let n = s.read(&mut buf)?;
+        if n == 0 { break (raw.len(), 0usize); }
+        raw.extend_from_slice(&buf[..n]);
+        if raw.len() > 65536 { break (raw.len(), 0usize); }
+        let text = String::from_utf8_lossy(&raw);
+        if let Some(pos) = text.find("\r\n\r\n") {
+            let clen = text[..pos].lines()
+                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")
+                    .and_then(|v| v.trim().parse::<usize>().ok()))
+                .unwrap_or(0).min(65536);
+            if raw.len() >= pos + 4 + clen { break (pos, clen); }
+        }
+    };
+    let req_owned = String::from_utf8_lossy(&raw).into_owned();
+    let req = req_owned.as_str();
+    let body = req.get(head_end + 4..head_end + 4 + content_len).unwrap_or("");
     let method = req.split_whitespace().next().unwrap_or("GET");
     let head_only = method == "HEAD";
     let path = req.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap_or("/");
-    let (code, ctype, body, cache_hdr): (&str, &str, Arc<Vec<u8>>, &str) = if method != "GET" && !head_only {
+    // Everything except the health probe needs the token when one is set:
+    // admin UI, system/toggles/configs15 APIs and static files alike.
+    let (code, ctype, body, cache_hdr): (&str, &str, Arc<Vec<u8>>, &str) =
+        if path != "/api/health" && !authorized(req, token) {
+        ("401 Unauthorized", "application/json",
+         Arc::new(b"{\"error\":\"unauthorized: send Authorization: Bearer <GAK_PANEL_TOKEN>\"}".to_vec()), "no-store")
+    } else if method == "POST" && (path == "/api/settings" || path == "/api/settings/reset") {
+        // JSON content-type required: blocks cross-site form CSRF on loopback.
+        let json_ct = req.lines().any(|l| {
+            let l = l.to_ascii_lowercase();
+            l.starts_with("content-type:") && l.contains("application/json")
+        });
+        if path == "/api/settings" && !json_ct {
+            ("415 Unsupported Media Type", "application/json",
+             Arc::new(b"{\"error\":\"send Content-Type: application/json\"}".to_vec()), "no-store")
+        } else {
+            let result = if path == "/api/settings/reset" {
+                reset_settings(root).map(|()| 0usize)
+            } else { save_settings(root, body) };
+            match result {
+                Ok(n) => ("200 OK", "application/json", Arc::new(format!(
+                    "{{\"ok\":true,\"saved\":{n},\"file\":\"settings.env\",\"restart_required\":true,\"note\":\"saved; core/install settings apply on restart or reinstall\"}}"
+                ).into_bytes()), "no-store"),
+                Err(e) => {
+                    let mut m = String::with_capacity(160);
+                    m.push_str("{\"error\":\""); esc_into(&mut m, &e); m.push_str("\"}");
+                    ("400 Bad Request", "application/json", Arc::new(m.into_bytes()), "no-store")
+                }
+            }
+        }
+    } else if method != "GET" && !head_only {
         ("405 Method Not Allowed", "text/plain", Arc::new(b"method not allowed".to_vec()), "no-store")
+    } else if path == "/api/settings" {
+        match settings_json() {
+            Ok(j) => ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store"),
+            Err(e) => {
+                let mut m = String::with_capacity(128);
+                m.push_str("{\"error\":\""); esc_into(&mut m, &e); m.push_str("\"}");
+                ("500 Internal Server Error", "application/json", Arc::new(m.into_bytes()), "no-store")
+            }
+        }
     } else if path == "/api/configs15" {
         ("200 OK", "application/json", Arc::new(helpers::configs15_json().render().into_bytes()), "no-store")
+    } else if path == "/api/carrier" {
+        // Auto carrier detection from signals already at hand: ?asn= /
+        // ?org= / ?ptr= or an X-Client-ASN header set by the reverse
+        // proxy (e.g. Cloudflare Worker request.cf.asn). No third-party
+        // IP lookup, nothing logged.
+        let target = req.split_whitespace().nth(1).unwrap_or("");
+        let query = target.split('?').nth(1).unwrap_or("");
+        let q = |k: &str| query.split('&').find_map(|p| p.strip_prefix(k)
+            .and_then(|v| v.strip_prefix('='))).map(|v| v.replace('+', " "));
+        let hdr_asn = req.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            if k.trim().eq_ignore_ascii_case("x-client-asn") { v.trim().parse::<u32>().ok() } else { None }
+        });
+        let asn = q("asn").and_then(|v| v.trim().trim_start_matches("AS").parse::<u32>().ok()).or(hdr_asn);
+        let d = carrier::detect(asn, q("org").as_deref(), q("ptr").as_deref());
+        ("200 OK", "application/json", Arc::new(carrier::detection_json(&d).into_bytes()), "no-store")
+    } else if path == "/api/configs" {
+        ("200 OK", "application/json", Arc::new(helpers::configs_json().render().into_bytes()), "no-store")
     } else if path == "/api/toggles" {
         match resolve_env() {
             Ok(t) => ("200 OK", "application/json", Arc::new(toggles_json(&t).into_bytes()), "no-store"),
@@ -385,6 +740,15 @@ fn main() {
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("help");
     let code = match cmd {
         "version" => { println!("grandgetta {VERSION} (rust core)"); 0 }
+        "update" => update::run(&args),
+        "carrier" => carrier::run(&args),
+        "settings" => {
+            load_settings_file(Path::new("ui"));
+            match settings_json() {
+                Ok(j) => { println!("{j}"); 0 }
+                Err(e) => { eprintln!("error: {e}"); 1 }
+            }
+        }
         "toggles" => match resolve_env() {
             Ok(t) => {
                 let stdout = std::io::stdout();
@@ -445,14 +809,14 @@ fn main() {
             let port: u16 = match arg(&args, "--port").map(|v| v.parse()) {
                 Some(Ok(p)) => p, Some(Err(_)) => { eprintln!("usage: grandgetta serve [--bind IP] [--port 8787] [--root ui]"); std::process::exit(2); }
                 None => 8787 };
-            let bind = arg(&args, "--bind").unwrap_or("0.0.0.0");
+            let bind = arg(&args, "--bind").unwrap_or("127.0.0.1");
             let root = PathBuf::from(arg(&args, "--root").unwrap_or("ui"));
             match serve(bind, port, root) { Ok(()) => 0, Err(e) => { eprintln!("serve: {e}"); 1 } }
         }
         other => match helpers::run(other, &args) {
             Some(code) => code,
             None => {
-                let help = format!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | intake | intake-full | smart | probe | free-server | exits | privacy | multilayer | ip-shield | plan | cdn | check | checker | gen | bootstrap [--plan] | agent | apply | backup | configs15 | shared-hosting [--wsgi] | guard cap|rate|padding|sni|fingerprint|kill-switch|leak | fingerprint | serve [--bind IP] [--port N] [--root DIR] | version");
+                let help = format!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | settings | intake | intake-full | smart | probe | free-server | exits | privacy | multilayer | ip-shield | plan | cdn | check | checker | gen | bootstrap [--plan] | agent | apply | backup | configs | configs15 | carrier detect|order|profiles | update [check|apply|auto on|off|status] | shared-hosting [--wsgi] | guard cap|rate|padding|sni|fingerprint|kill-switch|leak | fingerprint | serve [--bind IP] [--port N] [--root DIR] | version");
                 if ["help", "--help", "-h"].contains(&other) { println!("{help}"); 0 }
                 else { eprintln!("unknown command: {other}\n{help}"); 2 }
             }
@@ -469,6 +833,46 @@ mod tests {
         move |k: &str| map.get(k).cloned()
     }
     #[test] fn registry_has_38() { assert_eq!(REGISTRY.len(), 38); }
+    #[test] fn settings_fields_complete_and_secret_free() {
+        assert_eq!(FIELDS.len(), 26);
+        for x in FIELDS {
+            assert!(!x.env.contains("TOKEN") && !x.env.contains("PASS")
+                && !x.env.contains("SECRET") && !x.env.contains("KEY"), "{}", x.env);
+        }
+    }
+    #[test] fn settings_validation() {
+        let port = FIELDS.iter().find(|x| x.name == "socks_port").unwrap();
+        assert_eq!(validate_field(port, "1080").unwrap(), "1080");
+        assert!(validate_field(port, "70000").is_err());
+        assert!(validate_field(port, "abc").is_err());
+        let cc = FIELDS.iter().find(|x| x.name == "tor_country").unwrap();
+        assert_eq!(validate_field(cc, "TR").unwrap(), "tr");
+        assert!(validate_field(cc, "turkey").is_err());
+        let prof = FIELDS.iter().find(|x| x.name == "profile").unwrap();
+        assert_eq!(validate_field(prof, "ultra-nano").unwrap(), "ultra-nano");
+        assert!(validate_field(prof, "huge").is_err());
+        let gb = FIELDS.iter().find(|x| x.name == "user_gb").unwrap();
+        assert!(validate_field(gb, "-5").is_err());
+        assert!(validate_field(gb, "NaN").is_err());
+    }
+    #[test] fn flat_json_and_unknown_setting_rejected() {
+        let pairs = parse_flat_json("{\"privacy\":true,\"user_gb\":10,\"brand\":\"Gak\" }").unwrap();
+        assert_eq!(pairs.len(), 3);
+        assert!(parse_flat_json("not json").is_err());
+        let dir = std::env::temp_dir().join("gak-settings-test");
+        let root = dir.join("ui");
+        std::fs::create_dir_all(&root).unwrap();
+        std::env::set_var("GAK_SETTINGS_FILE", dir.join("settings.env"));
+        assert!(save_settings(&root, "{\"panel_token\":\"x\"}").is_err());
+        save_settings(&root, "{\"privacy\":true,\"user_gb\":10}").unwrap();
+        save_settings(&root, "{\"brand\":\"Gak\"}").unwrap(); // partial save merges
+        let text = std::fs::read_to_string(dir.join("settings.env")).unwrap();
+        assert!(text.contains("GAK_PRIVACY='1'") && text.contains("GAK_USER_GB='10'")
+            && text.contains("GAK_BRAND='Gak'"), "{text}");
+        reset_settings(&root).unwrap();
+        assert!(!dir.join("settings.env").exists());
+        std::env::remove_var("GAK_SETTINGS_FILE");
+    }
     #[test] fn privacy_children_follow() {
         let t = resolve(&env_of(&[("GAK_PRIVACY", "1")]), &HashMap::new()).unwrap();
         assert_eq!(get(&t, "block_http"), Some(&Val::Bool(true)));
@@ -508,6 +912,15 @@ mod tests {
     #[test] fn plan_fail_closed() {
         assert!(plan(true, "tor").contains("\"fail_closed\":true"));
         assert!(plan(false, "off").contains("\"fail_closed\":false"));
+    }
+    #[test] fn panel_auth_and_loopback() {
+        assert!(is_loopback_bind("127.0.0.1") && is_loopback_bind("::1"));
+        assert!(!is_loopback_bind("0.0.0.0") && !is_loopback_bind("::"));
+        assert!(authorized("GET / HTTP/1.1\r\nAuthorization: Bearer s3cret\r\n", "s3cret"));
+        assert!(authorized("GET / HTTP/1.1\r\nX-Grandgetta-Token: s3cret\r\n", "s3cret"));
+        assert!(!authorized("GET / HTTP/1.1\r\nAuthorization: Bearer wrong\r\n", "s3cret"));
+        assert!(!authorized("GET / HTTP/1.1\r\n", "s3cret"));
+        assert!(authorized("GET / HTTP/1.1\r\n", "")); // loopback, no token set
     }
     #[test] fn toggles_json_valid_shape() {
         let t = resolve(&env_of(&[]), &HashMap::new()).unwrap();

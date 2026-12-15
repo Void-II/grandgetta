@@ -25,4 +25,4 @@ grandgetta shared-hosting          # پلن به‌صورت JSON
 grandgetta shared-hosting --wsgi   # شیم WSGI برای ادغام در www/app.py
 ```
 بعد سایت را در ادمین alwaysdata ری‌استارت کنید. نمونه زنده:
-`https://kasra-jamali.alwaysdata.net/grandgetta`
+`https://<your-account>.alwaysdata.net/grandgetta`

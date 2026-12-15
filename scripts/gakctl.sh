@@ -17,6 +17,8 @@
 #   user ...    no-root mode (gak_user_mode.sh init/start/stop/status)
 #   agent ...   agent control plane (grandgetta agent): plan/budget/health/
 #               doctor/explain/carriers/prompt — JSON, cost+budget before acting
+#   update [check|apply]  self-update from GitHub (backup + rollback built in)
+#   auto-update on|off|status  daily auto-update (systemd timer / cron)
 set -uo pipefail
 cmd="${1:-status}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -126,12 +128,14 @@ case "$cmd" in
   verify) need_bin; exec "$GAK_BIN" backup verify "${@:2}" ;;
   restore-full) need_bin; exec "$GAK_BIN" backup restore "${@:2}" ;;
   user) exec bash "$HERE/gak_user_mode.sh" "${@:2}" ;;
+  update) need_bin; exec "$GAK_BIN" update "${@:2}" ;;
+  auto-update) need_bin; exec "$GAK_BIN" update auto "${@:2}" ;;
   agent|plan|budget|doctor|explain|carriers|prompt)
     need_bin
     if [ "$cmd" = agent ]; then exec "$GAK_BIN" agent "${@:2}";
     else exec "$GAK_BIN" agent "$cmd" "${@:2}"; fi
     ;;
   *)
-    echo "Usage: $0 {status|health|check|links|dns|speed|tor-new-ip|tor-ip|warp-ip|backup|restore <dir>|probe|backup-full|verify <f>|restore-full <f>|user <cmd>|restart|logs [svc]|agent <plan|budget|health|doctor|explain|carriers|prompt> ...}" >&2
+    echo "Usage: $0 {status|health|check|links|dns|speed|tor-new-ip|tor-ip|warp-ip|backup|restore <dir>|probe|backup-full|verify <f>|restore-full <f>|user <cmd>|restart|logs [svc]|update [check|apply]|auto-update on|off|status|agent <plan|budget|health|doctor|explain|carriers|prompt|update> ...}" >&2
     exit 1 ;;
 esac

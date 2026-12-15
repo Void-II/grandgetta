@@ -1,4 +1,4 @@
-# Grandgetta — панель прокси/VPN (v1.0.1)
+# Grandgetta — панель прокси/VPN (v1.0.2)
 
 ![Gak](https://github.com/tastk90.png)
 

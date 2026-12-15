@@ -11,8 +11,11 @@ fail() { printf 'FAIL  %s\n' "$*"; FAIL=$((FAIL + 1)); }
 for f in install.sh scripts/gakctl.sh scripts/healthcheck.sh scripts/apply-theme.sh scripts/autoheal.sh scripts/gak_user_mode.sh; do
   bash -n "$f" 2>/dev/null && pass "bash -n $f" || fail "bash -n $f"
 done
-command -v shellcheck >/dev/null 2>&1 && shellcheck -S error install.sh scripts/*.sh \
-  && pass "shellcheck (error level)" || echo "SKIP  shellcheck not installed / warnings only"
+if command -v shellcheck >/dev/null 2>&1; then
+  shellcheck -S error install.sh scripts/*.sh && pass "shellcheck (error level)" || fail "shellcheck (error level)"
+else
+  echo "SKIP  shellcheck not installed"
+fi
 
 # 2. Rust unit tests + CLI smoke tests (no Python in this repo)
 BIN=""
@@ -42,9 +45,79 @@ if [ -n "$BIN" ]; then
     && [ -s /tmp/gak-gen-out/gak-dns-doh.mobileconfig ] && grep -q 'tg://proxy' /tmp/gak-gen.log \
     && pass "gen e2e (sing-box/clash/ios-dns/tg links)" \
     || { fail "gen e2e"; cat /tmp/gak-gen.log; }
+  rm -rf /tmp/gak-gen-many
+  "$BIN" gen --link 'vless://u1@10.0.0.1:443?security=reality&sni=www.microsoft.com&pbk=PK&sid=ab#A' \
+      --link 'trojan://pw@10.0.0.2:443?sni=example.com#B' --link 'anytls://pw@10.0.0.3:443?sni=example.com#C' \
+      --out-dir /tmp/gak-gen-many >/tmp/gak-gen-many.log 2>&1 \
+    && grep -q '"A"' /tmp/gak-gen-many/clash.yaml && grep -q '"B"' /tmp/gak-gen-many/clash.yaml \
+    && grep -q '"C"' /tmp/gak-gen-many/clash.yaml \
+    && pass "gen repeated --link accumulates (unlimited)" || { fail "gen repeated --link"; cat /tmp/gak-gen-many.log; }
   "$BIN" configs15 >/tmp/gak-c15.json 2>&1 \
     && grep -q '"count":15' /tmp/gak-c15.json && grep -q 'gaming-low-ping' /tmp/gak-c15.json \
+    && grep -q '"metadata_only":true' /tmp/gak-c15.json \
     && pass "configs15 exact 15 + Turkey gaming" || { fail "configs15"; cat /tmp/gak-c15.json; }
+  # configs15 real client: 15 links -> 15 proxies + AUTO (60s); partial input fails
+  : > /tmp/gak-links15.txt
+  for id in ca-toronto-01 us-newyork-01 us-losangeles-02 us-chicago-03 de-frankfurt-01 de-frankfurt-02 de-berlin-03 se-stockholm-01 jp-tokyo-01 fr-paris-01 fi-helsinki-01 it-milan-01 gb-london-01 tr-istanbul-01 tr-istanbul-02; do
+    printf 'vless://11111111-2222-3333-4444-555555555555@10.0.0.1:443?security=reality&sni=www.microsoft.com&pbk=PK&sid=ab#%s\n' "$id" >> /tmp/gak-links15.txt
+  done
+  "$BIN" configs15 --sub-file /tmp/gak-links15.txt --format clash >/tmp/gak-c15-clash.yaml 2>&1 \
+    && [ "$(grep -c 'type: vless' /tmp/gak-c15-clash.yaml)" = "15" ] \
+    && grep -q 'interval: 60' /tmp/gak-c15-clash.yaml \
+    && pass "configs15 clash: 15 real proxies + AUTO 60s" || { fail "configs15 clash"; cat /tmp/gak-c15-clash.yaml; }
+  "$BIN" configs15 --sub-file /tmp/gak-links15.txt --format singbox >/tmp/gak-c15-sb.json 2>&1 \
+    && grep -q '"tag":"auto"' /tmp/gak-c15-sb.json && grep -q '"tag":"tr-istanbul-02"' /tmp/gak-c15-sb.json \
+    && grep -q '"detour":"auto"' /tmp/gak-c15-sb.json \
+    && pass "configs15 singbox: 15 outbounds + auto + DNS detour" || { fail "configs15 singbox"; cat /tmp/gak-c15-sb.json; }
+  head -14 /tmp/gak-links15.txt > /tmp/gak-links14.txt
+  "$BIN" configs15 --sub-file /tmp/gak-links14.txt --format clash >/dev/null 2>&1 \
+    && fail "configs15 partial input must fail" || pass "configs15 partial input fails loudly"
+  # Unlimited configs, any style/method: 25 mixed links + raw extras,
+  # repeated inputs accumulate, ALL land in AUTO.
+  : > /tmp/gak-many.txt
+  for i in $(seq 1 25); do
+    printf 'vless://11111111-2222-3333-4444-5555555555%02d@10.0.0.%d:443?security=reality&sni=www.microsoft.com&pbk=PK&sid=ab#M%d\n' "$i" "$i" "$i" >> /tmp/gak-many.txt
+  done
+  printf '[{"type":"wireguard","tag":"WG-raw","server":"10.9.9.9","server_port":51820}]' > /tmp/gak-raw-sb.json
+  printf '  - name: "RAW-CLASH"\n    type: wireguard\n    server: "10.9.9.9"\n    port: 51820\n' > /tmp/gak-raw-clash.yaml
+  "$BIN" configs --sub-file /tmp/gak-many.txt --link 'trojan://pw@10.1.1.1:443?sni=example.com#T1' \
+      --clash-proxy-file /tmp/gak-raw-clash.yaml --format clash --auto-interval 30 >/tmp/gak-many.yaml 2>&1 \
+    && [ "$(grep -c 'type: vless' /tmp/gak-many.yaml)" = "25" ] \
+    && grep -q 'RAW-CLASH' /tmp/gak-many.yaml && grep -q 'interval: 30' /tmp/gak-many.yaml \
+    && pass "configs unlimited clash (25+trojan+raw, AUTO 30s)" || { fail "configs unlimited clash"; cat /tmp/gak-many.yaml; }
+  "$BIN" configs --sub-file /tmp/gak-many.txt --singbox-outbound-file /tmp/gak-raw-sb.json \
+      --format singbox >/tmp/gak-many.json 2>&1 \
+    && grep -q '"tag":"WG-raw"' /tmp/gak-many.json && grep -q '"tag":"M25"' /tmp/gak-many.json \
+    && pass "configs unlimited singbox (+raw outbound)" || { fail "configs unlimited singbox"; cat /tmp/gak-many.json; }
+  "$BIN" configs --sub-file /tmp/gak-many.txt --format json 2>/dev/null | grep -q '"count":25' \
+    && pass "configs json count" || fail "configs json count"
+  "$BIN" configs 2>/dev/null | grep -q 'configs-unlimited' \
+    && pass "configs help (no limit)" || fail "configs help"
+  # Checker honesty: bad timeout rejected, UDP never reported ok
+  "$BIN" checker --timeout -1 --link 'vless://u@127.0.0.1:443#x' >/dev/null 2>&1 \
+    && fail "checker negative timeout must fail" || pass "checker rejects negative timeout"
+  "$BIN" checker --timeout abc --link 'vless://u@127.0.0.1:443#x' >/dev/null 2>&1 \
+    && fail "checker bad timeout must fail" || pass "checker rejects bad timeout"
+  "$BIN" checker --link 'hysteria2://pw@127.0.0.1:443?sni=example.com#HY2' --json >/tmp/gak-udp.json 2>&1
+  grep -q '"status":"unverified"' /tmp/gak-udp.json && ! grep -q '"ok":1' /tmp/gak-udp.json \
+    && pass "checker UDP unverified (not false ok)" || { fail "checker UDP honesty"; cat /tmp/gak-udp.json; }
+  # Backup safety: --keep 0 and --encrypt without passphrase create nothing
+  rm -rf /tmp/gak-bk && mkdir -p /tmp/gak-bk/src && echo hello > /tmp/gak-bk/src/f.txt
+  "$BIN" backup create --include /tmp/gak-bk/src --out /tmp/gak-bk --keep 0 >/dev/null 2>&1 \
+    && fail "backup --keep 0 must fail" || pass "backup rejects --keep 0"
+  env -u GAK_BACKUP_PASSPHRASE "$BIN" backup create --include /tmp/gak-bk/src --out /tmp/gak-bk --encrypt >/dev/null 2>&1 \
+    && fail "backup --encrypt without passphrase must fail" || pass "backup encrypt needs passphrase"
+  [ -z "$(ls -A /tmp/gak-bk | grep -v '^src$' || true)" ] \
+    && pass "failed backup left no plaintext archive" || fail "plaintext archive left behind"
+  GAK_BACKUP_PASSPHRASE=test-pass-123 "$BIN" backup create --include /tmp/gak-bk/src --out /tmp/gak-bk --encrypt >/dev/null 2>&1 \
+    && ls /tmp/gak-bk/*.tar.gz.enc >/dev/null 2>&1 \
+    && GAK_BACKUP_PASSPHRASE=test-pass-123 "$BIN" backup verify /tmp/gak-bk/*.tar.gz.enc >/dev/null 2>&1 \
+    && pass "backup encrypt+verify roundtrip" || fail "backup encrypt roundtrip"
+  # Ultra DNS must detour through ultra, never proxy/direct
+  "$BIN" gen --sub-file /tmp/gak-links.txt --privacy --ultra tor --out-dir /tmp/gak-gen-ultra >/dev/null 2>&1 \
+    && grep -q '"detour":"ultra"' /tmp/gak-gen-ultra/sing-box.json \
+    && ! grep -q '"detour":"direct"' /tmp/gak-gen-ultra/sing-box.json \
+    && pass "ultra DNS detour (no leak to layer 1)" || fail "ultra DNS detour"
   # Regression: invalid input must fail loudly, never silently succeed
   "$BIN" no-such-command >/dev/null 2>&1 && fail "unknown command exit" || pass "unknown command exits nonzero"
   "$BIN" plan --ultra mars >/dev/null 2>&1 && fail "plan invalid ultra" || pass "plan rejects invalid ultra"
@@ -54,24 +127,72 @@ if [ -n "$BIN" ]; then
     && pass "help lists free-server + exits" || fail "help incomplete"
   # Panel API smoke: health/system/toggles/configs15 + HEAD/POST semantics
   if command -v curl >/dev/null 2>&1; then
-    "$BIN" serve --bind 127.0.0.1 --port 18790 --root ui >/tmp/gak-panel.log 2>&1 &
+    rm -f /tmp/gak-settings-test.env
+    GAK_SETTINGS_FILE=/tmp/gak-settings-test.env "$BIN" serve --bind 127.0.0.1 --port 18790 --root ui >/tmp/gak-panel.log 2>&1 &
     PANEL_PID=$!
     sleep 1
     API_OK=1
-    for route in /api/health /api/system /api/toggles /api/configs15; do
+    for route in /api/health /api/system /api/toggles /api/configs15 /api/configs; do
       curl -sf "http://127.0.0.1:18790$route" >/dev/null || API_OK=0
     done
     curl -sf http://127.0.0.1:18790/api/configs15 | grep -q '"count":15' || API_OK=0
+    curl -sf http://127.0.0.1:18790/api/configs | grep -q 'configs-unlimited' || API_OK=0
     [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18790/)" = "405" ] || API_OK=0
+    # Complete settings: GET = 38 toggles + 26 fields; POST saves+merges to
+    # settings.env (600); secrets/bad values rejected; reset clears.
+    curl -sf http://127.0.0.1:18790/api/settings | grep -q '"tor_country"' || API_OK=0
+    curl -sf -X POST -H 'Content-Type: application/json' -d '{"privacy":true,"user_gb":10,"tor_country":"tr"}' http://127.0.0.1:18790/api/settings >/dev/null || API_OK=0
+    curl -sf -X POST -H 'Content-Type: application/json' -d '{"brand":"Gak"}' http://127.0.0.1:18790/api/settings >/dev/null || API_OK=0
+    grep -q "GAK_PRIVACY='1'" /tmp/gak-settings-test.env && grep -q "GAK_BRAND='Gak'" /tmp/gak-settings-test.env || API_OK=0
+    [ "$(stat -c %a /tmp/gak-settings-test.env 2>/dev/null || stat -f %Lp /tmp/gak-settings-test.env)" = "600" ] || API_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"panel_token":"x"}' http://127.0.0.1:18790/api/settings)" = "400" ] || API_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"socks_port":70000}' http://127.0.0.1:18790/api/settings)" = "400" ] || API_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: text/plain' -d '{"privacy":true}' http://127.0.0.1:18790/api/settings)" = "415" ] || API_OK=0
+    curl -sf -X POST http://127.0.0.1:18790/api/settings/reset >/dev/null && [ ! -e /tmp/gak-settings-test.env ] || API_OK=0
     [ "$(curl -s -I http://127.0.0.1:18790/api/health | tr -d '\r' | grep -ci '^content-length: 25')" = "1" ] || API_OK=0
     kill "$PANEL_PID" 2>/dev/null || true
     [ "$API_OK" = "1" ] && pass "panel API + method semantics" || fail "panel API smoke"
+    # Panel login: non-loopback without token must refuse to start;
+    # with GAK_PANEL_TOKEN, APIs need the bearer token (health stays open)
+    if GAK_PANEL_TOKEN= "$BIN" serve --bind 0.0.0.0 --port 18791 --root ui >/tmp/gak-panel-public.log 2>&1; then
+      fail "panel public bind without token must refuse"
+    else
+      grep -q 'GAK_PANEL_TOKEN' /tmp/gak-panel-public.log \
+        && pass "panel refuses public bind without login" || fail "panel public bind refusal message"
+    fi
+    GAK_PANEL_TOKEN=test-token-123 "$BIN" serve --bind 127.0.0.1 --port 18792 --root ui >/tmp/gak-panel-auth.log 2>&1 &
+    PANEL_PID=$!
+    sleep 1
+    AUTH_OK=1
+    [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18792/api/system)" = "401" ] || AUTH_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer wrong' http://127.0.0.1:18792/api/system)" = "401" ] || AUTH_OK=0
+    curl -sf -H 'Authorization: Bearer test-token-123' http://127.0.0.1:18792/api/system >/dev/null || AUTH_OK=0
+    curl -sf http://127.0.0.1:18792/api/health >/dev/null || AUTH_OK=0
+    kill "$PANEL_PID" 2>/dev/null || true
+    [ "$AUTH_OK" = "1" ] && pass "panel token login (401 without, 200 with)" || fail "panel token login"
   fi
   # No-root layout: keepalive must point at the real script, torrc at real paths
   rm -rf /tmp/gak-noroot && GAK_HOME=/tmp/gak-noroot bash scripts/gak_user_mode.sh init >/dev/null 2>&1 \
     && grep -q 'scripts/gak_user_mode.sh" start' /tmp/gak-noroot/keepalive.sh \
     && grep -q 'DataDirectory /tmp/gak-noroot/db/tor' /tmp/gak-noroot/etc/torrc.example \
     && pass "no-root keepalive/torrc paths" || fail "no-root layout paths"
+  # No-root install (offline: local binary, no sing-box download): exact
+  # subscription UI must be copied and the panel service registered.
+  if [ -x "$BIN" ]; then
+    rm -rf /tmp/gak-noroot-install
+    GAK_HOME=/tmp/gak-noroot-install GAK_NO_SINGBOX=1 GAK_NO_DOWNLOAD=1 GAK_NO_SURVIVAL=1 \
+      bash scripts/gak_user_mode.sh install >/tmp/gak-noroot-install.log 2>&1 \
+      && cmp -s docs/index.html /tmp/gak-noroot-install/docs/index.html \
+      && grep -q '^panel|' /tmp/gak-noroot-install/services.conf \
+      && pass "no-root install copies exact UI + registers panel" \
+      || { fail "no-root install"; cat /tmp/gak-noroot-install.log; }
+  fi
+  # Binary fetch chain + real sing-box setup must stay in the script
+  grep -q 'releases/download' scripts/gak_user_mode.sh \
+    && grep -q 'generate reality-keypair' scripts/gak_user_mode.sh \
+    && grep -q 'client-link.txt' scripts/gak_user_mode.sh \
+    && pass "no-root binary fetch + sing-box Reality setup present" \
+    || fail "no-root fetch/sing-box setup missing"
   GAK_DOMAIN=panel.example.com GAK_WARP=1 "$BIN" bootstrap --plan >/tmp/gak-plan.json 2>&1 \
     && grep -q '"inbounds"' /tmp/gak-plan.json \
     && pass "bootstrap --plan JSON" || { fail "bootstrap --plan"; cat /tmp/gak-plan.json; }
@@ -84,7 +205,9 @@ grep -q "fully free for everyone" LICENSE.md && grep -q "کاملاً رایگا
 # 3. Installer dry-run (plan only, must not need root, must change nothing)
 GAK_DRY_RUN=1 bash install.sh >/tmp/gak-dryrun.log 2>&1 \
   && grep -q "Nothing was changed" /tmp/gak-dryrun.log \
-  && pass "install.sh dry-run" || { fail "install.sh dry-run"; cat /tmp/gak-dryrun.log; }
+  && grep -q "docs/ + assets/ + config/" /tmp/gak-dryrun.log \
+  && grep -q "ONLY the enabled" /tmp/gak-dryrun.log \
+  && pass "install.sh dry-run (docs/assets + enabled-only firewall)" || { fail "install.sh dry-run"; cat /tmp/gak-dryrun.log; }
 
 # 4. i18n: key parity across all languages + dir correctness (node if present)
 if command -v node >/dev/null 2>&1; then
@@ -117,16 +240,28 @@ done
 [ "$(tr -cd '{' < "$CSS" | wc -c)" = "$(tr -cd '}' < "$CSS" | wc -c)" ] || CSS_OK=0
 [ "$CSS_OK" = 1 ] && pass "CSS component coverage" || fail "CSS component coverage"
 
-# 6. Exact DLN Liquid Circle UI has ONE source (docs/index.html);
-# admin panel is distinct and small; subscription is a tiny loader.
+# 6. DLN Liquid Circle UI has ONE source (docs/index.html): Gak's design
+# and water physics untouched; the settings page is complete (38 toggles
+# + 26 fields, real save/reset via /api/settings) at his order.
+# ONE UI, two modes (msg 3543): Liquid for strong phones, Simple (flat,
+# no canvas/blur/animation, same settings) for weak ones; early detector
+# (cores/memory/saveData/reduced-motion) + FPS benchmark in Auto, manual
+# Auto/Liquid/Simple override persisted and never fought by auto re-check.
+# Admin panel is distinct and small; subscription is a tiny loader.
 f=docs/index.html
-[ "$(grep -o 'class="sub-row"' "$f" | wc -l)" = 15 ] \
-  && grep -q 'id="water"' "$f" && grep -q 'id="tideA"' "$f" \
-  && grep -q 'کانادا' "$f" && grep -q 'ژاپن' "$f" && grep -q 'ایتالیا' "$f" \
-  && [ "$(grep -o 'ترکیه · استانبول' "$f" | wc -l)" = 2 ] \
-  && grep -q 'گیم · پینگ پایین' "$f" \
+[ "$(wc -c < "$f")" = 189948 ] \
+  && grep -q 'id="uiMode"' "$f" && grep -q 'grandgetta.circle.uiMode' "$f" \
+  && grep -q 'hardwareConcurrency' "$f" && grep -q 'deviceMemory' "$f" \
+  && grep -q 'saveData' "$f" && grep -q 'prefers-reduced-motion' "$f" \
+  && grep -q 'function benchmarkUi' "$f" && grep -q '#lake.simple' "$f" \
+  && grep -q '<title>Grandgetta · DLN Liquid Circle</title>' "$f" \
+  && grep -q 'id="lake"' "$f" && grep -q 'id="water"' "$f" \
+  && grep -q 'id="tideA"' "$f" && grep -q 'GAK_ULTRA' "$f" \
+  && grep -q 'var FIELDS=' "$f" && grep -q 'saveSettings' "$f" \
+  && grep -q 'api/settings' "$f" && grep -q 'resetSettings' "$f" \
+  && [ "$(grep -oE '"GAK_[A-Z_]+","(text|bool|num|port|country|choice)"' "$f" | wc -l)" = "26" ] \
   && ! grep -qE 'همراه اول|مخابرات|آپارات|ایرانسل|رایتل|ثنایی|Sanaei' "$f" \
-  && pass "docs/index.html exact DLN Liquid Circle UI + 15 configs" || fail "DLN UI"
+  && pass "docs/index.html DLN Liquid Circle UI + complete settings" || fail "DLN UI"
 grep -q 'پنل مدیریت' ui/preview.html && grep -q '/api/configs15' ui/preview.html \
   && grep -q '/api/system' ui/preview.html && ! cmp -s ui/preview.html docs/index.html \
   && pass "admin panel distinct + live API" || fail "admin panel"

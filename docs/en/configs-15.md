@@ -1,6 +1,6 @@
 # The exact 15 configs — quality profile
 
-Kasra's exact list, nothing added, nothing removed. No operator names.
+Gak's exact list, nothing added, nothing removed. No operator names.
 
 | # | Config | Role | Protocol |
 |---|---|---|---|
@@ -20,7 +20,23 @@ Kasra's exact list, nothing added, nothing removed. No operator names.
 | 14 | Turkey · Istanbul 01 | gaming, low ping | VLESS + Reality + Vision, TCP 443 |
 | 15 | Turkey · Istanbul 02 | gaming, low ping | Hysteria2 (QUIC/UDP, BBR) |
 
-Machine-readable profile: `grandgetta configs15` (JSON).
+Machine-readable profile: `grandgetta configs15` (JSON, metadata only —
+it contains no servers/keys and cannot connect by itself).
+
+Real client config from the 15 subscription links (exactly 15 required;
+fewer/more is an error, never a partial auto group):
+
+```bash
+grandgetta configs15 --sub-file links.txt --format clash    # all 15 incl. XHTTP (Mihomo)
+grandgetta configs15 --sub-file links.txt --format singbox  # 15 outbounds + auto urltest
+```
+
+Both build 15 real proxies/outbounds plus an `auto`/`AUTO` url-test
+group containing all 15 (generate_204 every 60s, tolerance 50ms), with
+group members matching the proxy names/tags exactly. sing-box cannot
+run XHTTP transport, so `--format singbox` fails loudly listing those
+slots instead of emitting a broken config — use Clash/Mihomo or an
+Xray client for the full 15.
 
 ## Quality rules
 
@@ -44,3 +60,34 @@ Quality settings cannot beat physics: ping depends on distance and the
 user's route. Turkey is the lowest-ping exit from Iran; America and Japan
 are for content, not gaming. Hysteria2 needs forwarded UDP — on a NAT
 server without UDP it cannot work, use the TCP configs there.
+
+## Unlimited configs, any style/method (`grandgetta configs`)
+
+The exact-15 profile above stays exact. Separately, you can add **as
+many configs as you want, in any style or method**, and all of them go
+into one AUTO url-test group (fastest healthy wins, dead/filtered
+switches automatically):
+
+```bash
+# repeat --link forever; any scheme
+grandgetta configs --link 'vless://...' --link 'vmess://...' \
+  --link 'trojan://...' --link 'hysteria2://...' --format clash
+
+# files and subscriptions accumulate (plain or base64), plus stdin
+grandgetta configs --sub-file a.txt --sub-file b.txt \
+  --sub https://example.com/sub --stdin --format singbox
+
+# raw, any protocol the client knows, pasted verbatim
+grandgetta configs --sub-file links.txt \
+  --singbox-outbound-file outbounds.json --format singbox
+grandgetta configs --sub-file links.txt \
+  --clash-proxy-file proxies.yaml --format clash
+```
+
+Schemes: vless, vmess (classic base64-JSON and new style), trojan, ss,
+hysteria2, tuic, anytls, socks5, http, https. Formats: `clash`,
+`singbox`, `links`, `json`. Options: `--out FILE`, `--privacy`,
+`--ultra tor`, `--auto-interval SECONDS` (default 60), `--strict`
+(refuse partial sing-box output, e.g. XHTTP). `grandgetta gen` accepts
+the same unlimited inputs and writes both sing-box and Clash files.
+Panel API: `GET /api/configs`.

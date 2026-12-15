@@ -23,10 +23,19 @@
 #   GAK_SOCKS_PORT / GAK_HTTP_PROXY_PORT   (default: 1080 / 2081)
 #   GAK_DOMAIN       domain for HTTPS/CDN configs       (default: empty)
 #   GAK_FORK_REPO    owner/repo of 3x-ui fork           (default: MHSanaei/3x-ui)
-#   GAK_REPO         owner/repo of THIS repo (fetch scripts+ui when curl-piped)
+#   GAK_REPO         owner/repo of THIS repo (fetch full tree when curl-piped)
+#   GAK_REPO_REF     branch/tag for the curl-pipe tarball   (default: main)
+#   GAK_REPO_SHA256 / GAK_3XUI_INSTALL_SHA256 / GAK_MTG_SHA256 /
+#   GAK_DNSPROXY_SHA256   expected sha256 for downloads; mismatch = abort.
+#                    Unset = warn unverified (release checksums.txt is
+#                    still checked for mtg/dnsproxy when upstream has one)
+#   GAK_INSTALL_RUST 1 = install cargo via package manager to build the
+#                    Rust core when no prebuilt binary exists (default: 0)
 #   GAK_BOOTSTRAP    1 = run bootstrap after install (Rust core default,
 #                    Rust core only)
 #   GAK_SKIP_PANEL   1 = tuning+exits only              (default: 0)
+#   GAK_AUTO_UPDATE  1 = daily self-update cron 04:23 (default: 1;
+#                    0 = manual only: grandgetta update check|apply)
 #   GAK_DRY_RUN      1 = plan only, no root, no changes (default: 0)
 #
 # Supported: Ubuntu/Debian (apt) ⭐, RHEL-family (dnf), Alpine (apk, best-effort).
@@ -66,9 +75,12 @@ HTTP_PROXY_PORT="${GAK_HTTP_PROXY_PORT:-2081}"
 DOMAIN="${GAK_DOMAIN:-}"
 FORK_REPO="${GAK_FORK_REPO:-MHSanaei/3x-ui}"
 REPO="${GAK_REPO:-}"
+REPO_REF="${GAK_REPO_REF:-main}"
+INSTALL_RUST="${GAK_INSTALL_RUST:-0}"
 BOOTSTRAP="${GAK_BOOTSTRAP:-1}"
 SKIP_PANEL="${GAK_SKIP_PANEL:-0}"
 DRY_RUN="${GAK_DRY_RUN:-0}"
+AUTO_UPDATE="${GAK_AUTO_UPDATE:-1}"
 SUMMARY="/root/gak-panel-summary.txt"
 SHARE_DIR="/usr/local/share/gak-panel"
 
@@ -76,6 +88,29 @@ log()  { printf '\n\033[1;36m[Grandgetta]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[Grandgetta] WARN:\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m[Grandgetta] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 run()  { if [ "$DRY_RUN" = 1 ]; then printf '  [dry-run] %s\n' "$*"; else "$@"; fi; }
+
+# Download integrity: a pinned sha256 (env) is enforced hard; without one
+# we warn loudly instead of silently trusting the network. Release
+# assets additionally check upstream checksums.txt when it exists.
+verify_sha256() { # file expected label
+  if [ -z "$2" ]; then warn "$3 downloaded WITHOUT a pinned sha256 (set the GAK_*_SHA256 env to enforce)."; return 0; fi
+  if ! command -v sha256sum >/dev/null 2>&1; then die "sha256sum missing — cannot verify $3."; fi
+  _got="$(sha256sum "$1" | awk '{print $1}')"
+  [ "$_got" = "$2" ] || die "$3 sha256 mismatch (expected $2, got $_got) — refusing to use it."
+  log "$3 sha256 verified."
+}
+verify_release_asset() { # file url env_expected label
+  if [ -n "$3" ]; then verify_sha256 "$1" "$3" "$4"; return 0; fi
+  _base="$(basename "$2")"; _dir="$(dirname "$2")"
+  for _sum_name in checksums.txt sha256sums.txt SHA256SUMS; do
+    if curl -fsSL --max-time 15 "${_dir}/${_sum_name}" -o "$1.sums" 2>/dev/null; then
+      _expected="$(grep -E "[[:space:]]\*?${_base}$" "$1.sums" | awk '{print $1}' | head -1 || true)"
+      rm -f "$1.sums"
+      if [ -n "$_expected" ]; then verify_sha256 "$1" "$_expected" "$4 (upstream ${_sum_name})"; return 0; fi
+    fi
+  done
+  warn "$4 downloaded without checksum (no upstream checksums file found; pin GAK_*_SHA256 to enforce)."
+}
 
 # ---------- 0. Preflight: detect everything, decide, report ----------
 OS_ID="unknown"; OS_VER=""
@@ -99,6 +134,44 @@ UDP_OK="unknown"
 log "Preflight — OS: ${OS_ID} ${OS_VER} | arch: ${ARCH} | pkg: ${PKG} | RAM: ${RAM_MB}MB | free disk: ${DISK_GB}GB | systemd: ${HAS_SYSTEMD} | UDP: ${UDP_OK}"
 log "Plan — privacy=${PRIVACY} profile=${PROFILE} brand=${BRAND} tor=${TOR_COUNTRY} warp=${WARP} mtproto=${MTPROTO} dns=${DNS_SVC} proxy=${PROXY} domain=${DOMAIN:-none} panel=$([ "$SKIP_PANEL" = 1 ] && echo skip || echo "$FORK_REPO")"
 case "$ARCH" in x86_64|aarch64|arm64) ;; *) warn "Arch ${ARCH}: upstream panel binaries may not exist — agent must verify before promising.";; esac
+# No-root switch comes BEFORE the package-manager check: a free server
+# without root often has no apt/dnf/apk access either, and the user-space
+# install needs none of them. Dry-run stays a plan-only report.
+if [ "$(id -u)" -ne 0 ] && [ "$DRY_RUN" != 1 ]; then
+  log "No root detected — switching to no-root user-space install (high ports, no systemd required)."
+  _self_dir="$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)"
+  if [ -f "$_self_dir/scripts/gak_user_mode.sh" ]; then
+    exec bash "$_self_dir/scripts/gak_user_mode.sh" install
+  fi
+  # curl-pipe install: only install.sh arrived, so fetch the full repo
+  # tarball into a directory under HOME (kept, not /tmp: the keepalive
+  # cron points at its scripts/gak_user_mode.sh) and run its installer.
+  _noroot_repo="${REPO:-tastk90/grandgetta}"
+  case "$_noroot_repo" in
+    */*/*|*[!A-Za-z0-9_./-]*|'') die "GAK_REPO must be owner/repo (got: ${_noroot_repo})." ;;
+  esac
+  command -v tar >/dev/null 2>&1 || die "tar is required for the no-root curl-pipe install."
+  _noroot_tmp="$(mktemp -d "${HOME:-/tmp}/.grandgetta-install.XXXXXX")" \
+    || die "Could not create a temp directory under ${HOME:-/tmp}."
+  log "Fetching ${_noroot_repo}@${REPO_REF} into ${_noroot_tmp} …"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "https://codeload.github.com/${_noroot_repo}/tar.gz/refs/heads/${REPO_REF}" \
+      -o "$_noroot_tmp/repo.tgz" || die "Could not download the repo tarball from ${_noroot_repo}@${REPO_REF}."
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$_noroot_tmp/repo.tgz" \
+      "https://codeload.github.com/${_noroot_repo}/tar.gz/refs/heads/${REPO_REF}" \
+      || die "Could not download the repo tarball from ${_noroot_repo}@${REPO_REF}."
+  else
+    die "curl or wget is required for the no-root curl-pipe install."
+  fi
+  verify_sha256 "$_noroot_tmp/repo.tgz" "${GAK_REPO_SHA256:-}" "Grandgetta repo tarball (${_noroot_repo}@${REPO_REF})"
+  tar -xzf "$_noroot_tmp/repo.tgz" -C "$_noroot_tmp" \
+    || die "Could not extract the repo tarball from ${_noroot_repo}."
+  _noroot_src="$(find "$_noroot_tmp" -mindepth 1 -maxdepth 1 -type d | head -1)"
+  [ -n "$_noroot_src" ] && [ -f "$_noroot_src/scripts/gak_user_mode.sh" ] \
+    || die "Repo tarball from ${_noroot_repo} did not contain scripts/gak_user_mode.sh."
+  exec bash "$_noroot_src/scripts/gak_user_mode.sh" install
+fi
 [ "$PKG" = none ] && die "No apt/dnf/apk found. Follow README.md manually with your agent for this distro."
 [ "$RAM_MB" -gt 0 ] && [ "$RAM_MB" -lt 400 ] && warn "Very low RAM (${RAM_MB}MB): panel+Tor will be tight; swap will be added."
 [ "$DISK_GB" -gt 0 ] && [ "$DISK_GB" -lt 2 ] && warn "Low free disk (${DISK_GB}GB): logs/backups need rotation (enabled below)."
@@ -114,19 +187,19 @@ if [ "$DRY_RUN" = 1 ]; then
   6. MTProto mtg FakeTLS service (currently ${MTPROTO})
   6b. Encrypted DNS service dnsproxy (currently ${DNS_SVC}; local 5353,
       DoH/DoT when a domain+cert exist, public UDP/53 only if GAK_DNS_PUBLIC=1)
-  7. Firewall: SSH + 443 + 8443-8446 + 2053 + 8388 + SOCKS/HTTP proxy + panel
-  8. Fetch/copy ui/ + scripts/ to ${SHARE_DIR}; log rotation; backup +
-     checker (15m) + autoheal (5m) crons
+  7. Firewall: SSH + ONLY the enabled services' ports (core 443/8443/
+     2053/8388; Tor/WARP/MTProto/CDN/proxy/DNS ports only when enabled)
+  8. Fetch/copy ui/ + scripts/ + docs/ + assets/ + config/ to
+     ${SHARE_DIR} (curl-pipe: full repo tarball incl. Rust source,
+     sha256-verified when pinned); log rotation; backup +
+     checker (15m) + autoheal (5m) + daily auto-update (04:23,
+     GAK_AUTO_UPDATE=${AUTO_UPDATE:-1}) crons
   9. grandgetta bootstrap (Rust core): inbound matrix (privacy=${PRIVACY}: encrypted
      only, block 80/53, No-Log; else incl. SOCKS5/HTTP proxy ${PROXY})
  10. Write ${SUMMARY} (chmod 600) and print next steps
 [dry-run] Nothing was changed.
 EOF
   exit 0
-fi
-if [ "$(id -u)" -ne 0 ]; then
-  log "No root detected — switching to no-root user-space install (high ports, no systemd required)."
-  exec bash "$(cd "$(dirname "$0")" && pwd)/scripts/gak_user_mode.sh" install
 fi
 
 pkg_install() {
@@ -194,6 +267,7 @@ else
   TMP_INSTALL="$(mktemp /tmp/gak-3xui-install.XXXXXX.sh)"
   curl -fsSL "https://raw.githubusercontent.com/${FORK_REPO}/master/install.sh" -o "$TMP_INSTALL" \
     || die "Could not download the 3x-ui installer from ${FORK_REPO}."
+  verify_sha256 "$TMP_INSTALL" "${GAK_3XUI_INSTALL_SHA256:-}" "3x-ui installer"
   XUI_NONINTERACTIVE=1 bash "$TMP_INSTALL" || die "3x-ui installer failed — see output above. SSH untouched."
   rm -f "$TMP_INSTALL"
 fi
@@ -272,7 +346,9 @@ if [ "$MTPROTO" = 1 ] && [ "$HAS_SYSTEMD" = 1 ]; then
         | grep -oE "https://[^\"]*linux-${MTG_ARCH}[^\"]*\.tar\.gz" | head -1 || true)"
       if [ -n "$MTG_URL" ]; then
         TMPD="$(mktemp -d)"
-        curl -fsSL "$MTG_URL" -o "$TMPD/mtg.tgz" && tar -xzf "$TMPD/mtg.tgz" -C "$TMPD" \
+        curl -fsSL "$MTG_URL" -o "$TMPD/mtg.tgz" \
+          && verify_release_asset "$TMPD/mtg.tgz" "$MTG_URL" "${GAK_MTG_SHA256:-}" "mtg" \
+          && tar -xzf "$TMPD/mtg.tgz" -C "$TMPD" \
           && install -m 755 "$(find "$TMPD" -name mtg -type f | head -1)" /usr/local/bin/mtg \
           || warn "mtg download/extract failed — MTProto skipped, rest continues."
         rm -rf "$TMPD"
@@ -331,7 +407,9 @@ if [ "$DNS_SVC" = 1 ] && [ "$HAS_SYSTEMD" = 1 ]; then
         | grep -oE "https://[^\"]*linux-${DNS_ARCH}[^\"]*\.tar\.gz" | head -1 || true)"
       if [ -n "$DNS_URL" ]; then
         TMPD="$(mktemp -d)"
-        curl -fsSL "$DNS_URL" -o "$TMPD/dnsproxy.tgz" && tar -xzf "$TMPD/dnsproxy.tgz" -C "$TMPD" \
+        curl -fsSL "$DNS_URL" -o "$TMPD/dnsproxy.tgz" \
+          && verify_release_asset "$TMPD/dnsproxy.tgz" "$DNS_URL" "${GAK_DNSPROXY_SHA256:-}" "dnsproxy" \
+          && tar -xzf "$TMPD/dnsproxy.tgz" -C "$TMPD" \
           && install -m 755 "$(find "$TMPD" -name dnsproxy -type f | head -1)" /usr/local/bin/dnsproxy \
           || warn "dnsproxy download/extract failed — DNS service skipped, rest continues."
         rm -rf "$TMPD"
@@ -382,26 +460,40 @@ fi
 log "7/9 Firewall…"
 SSH_PORT="$(ss -tlnp 2>/dev/null | grep -E 'sshd' | grep -oE ':[0-9]+' | head -1 | tr -d ':' || true)"
 SSH_PORT="${SSH_PORT:-22}"
-PORTS_TCP="443 8443 8444 8445 8446 2053 2083 2087 8388 ${SOCKS_PORT} ${HTTP_PROXY_PORT}"
-[ -n "$DOMAIN" ] && PORTS_TCP="$PORTS_TCP 853 8447"
-[ "$DNS_PUBLIC" = 1 ] && PORTS_TCP="$PORTS_TCP 53"
+# Only open ports for services that are actually enabled. Opening the
+# full matrix unconditionally exposed Tor/WARP/MTProto/CDN/proxy ports
+# on installs where those services do not exist.
+PORTS_TCP="443 8443 2053 8388"
+PORTS_UDP="443 8388"
+[ "$TOR_COUNTRY" != off ] && PORTS_TCP="$PORTS_TCP 8444"
+[ "$WARP" = 1 ] && PORTS_TCP="$PORTS_TCP 8445"
+[ "$MTPROTO" = 1 ] && PORTS_TCP="$PORTS_TCP 8446"
+if [ -n "$DOMAIN" ]; then
+  PORTS_TCP="$PORTS_TCP 2083 2087"
+  [ "$DNS_SVC" = 1 ] && PORTS_TCP="$PORTS_TCP 853 8447"
+fi
+if [ "$PROXY" = 1 ] && [ "$PRIVACY" != 1 ]; then
+  PORTS_TCP="$PORTS_TCP ${SOCKS_PORT} ${HTTP_PROXY_PORT}"
+  PORTS_UDP="$PORTS_UDP ${SOCKS_PORT}"
+fi
+[ "${GAK_WG:-0}" = 1 ] && PORTS_UDP="$PORTS_UDP ${GAK_WG_PORT:-51820}"
+if [ "$DNS_PUBLIC" = 1 ]; then PORTS_TCP="$PORTS_TCP 53"; PORTS_UDP="$PORTS_UDP 53"; fi
 if command -v ufw >/dev/null 2>&1; then
   ufw allow "${SSH_PORT}/tcp" >/dev/null
   for p in $PORTS_TCP; do ufw allow "${p}/tcp" >/dev/null; done
-  ufw allow 443/udp >/dev/null; ufw allow 8388/udp >/dev/null; ufw allow "${SOCKS_PORT}/udp" >/dev/null
-  [ "$DNS_PUBLIC" = 1 ] && ufw allow 53/udp >/dev/null
+  for p in $PORTS_UDP; do ufw allow "${p}/udp" >/dev/null; done
   [ -n "$PANEL_PORT" ] && ufw allow "${PANEL_PORT}/tcp" >/dev/null
   ufw --force enable >/dev/null
   log "ufw on. SSH ${SSH_PORT} kept open — test a SECOND SSH session before closing this one."
 elif command -v firewall-cmd >/dev/null 2>&1; then
   firewall-cmd --permanent --add-port="${SSH_PORT}/tcp" >/dev/null || true
   for p in $PORTS_TCP; do firewall-cmd --permanent --add-port="${p}/tcp" >/dev/null || true; done
-  firewall-cmd --permanent --add-port=443/udp >/dev/null || true
+  for p in $PORTS_UDP; do firewall-cmd --permanent --add-port="${p}/udp" >/dev/null || true; done
   [ -n "$PANEL_PORT" ] && firewall-cmd --permanent --add-port="${PANEL_PORT}/tcp" >/dev/null || true
   firewall-cmd --reload >/dev/null || true
   log "firewalld configured. SSH ${SSH_PORT} kept open — test a SECOND session."
 else
-  warn "No ufw/firewalld — agent must open ports manually: SSH ${SSH_PORT}, TCP ${PORTS_TCP}, panel ${PANEL_PORT:-?}, UDP 443."
+  warn "No ufw/firewalld — agent must open ports manually: SSH ${SSH_PORT}, TCP ${PORTS_TCP}, panel ${PANEL_PORT:-?}, UDP ${PORTS_UDP}."
 fi
 # fail2ban for SSH (best-effort, never blocks install)
 if command -v fail2ban-client >/dev/null 2>&1; then
@@ -416,42 +508,82 @@ EOF
   svc enable fail2ban; svc restart fail2ban
 fi
 
-# ---------- 8. Theme + scripts + log rotation + backups ----------
-log "8/9 Theme, scripts, log rotation…"
-mkdir -p "$SHARE_DIR/ui" "$SHARE_DIR/scripts"
+# ---------- 8. Theme + scripts + docs/assets + log rotation + backups ----------
+log "8/9 Theme, scripts, docs, assets, log rotation…"
+mkdir -p "$SHARE_DIR/ui" "$SHARE_DIR/scripts" "$SHARE_DIR/docs" "$SHARE_DIR/assets" "$SHARE_DIR/config"
 SRC_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)"
-if [ -f "$SRC_DIR/ui/gak-theme.css" ]; then
-  cp -a "$SRC_DIR/ui/." "$SHARE_DIR/ui/" 2>/dev/null || true
-  cp -a "$SRC_DIR/scripts/." "$SHARE_DIR/scripts/" 2>/dev/null || true
-  log "Copied ui/ + scripts/ from local checkout to ${SHARE_DIR}."
+# Copy the WHOLE product, not just ui+scripts: subscription/admin pages
+# reference docs/index.html (exact DLN UI) and assets/grandgetta.webp,
+# and config/ holds the Tor templates — omitting them broke the panel.
+copy_tree() { # src_dir
+  for d in ui scripts docs assets config; do
+    if [ -d "$1/$d" ]; then
+      mkdir -p "$SHARE_DIR/$d"
+      cp -a "$1/$d/." "$SHARE_DIR/$d/" 2>/dev/null || warn "Could not copy $d/ from $1."
+    fi
+  done
+  for f in README.md README.fa_IR.md README.en.md README.ru_RU.md \
+           LICENSE.md LICENSE.fa.md CHANGELOG.md CHANGELOG.fa.md \
+           CONTRIBUTING.md VERSION llms.txt install.sh; do
+    [ -f "$1/$f" ] && cp -a "$1/$f" "$SHARE_DIR/$f" 2>/dev/null || true
+  done
+}
+build_rust_core() { # src_dir
   # Rust core = default path for helpers (bootstrap/checker/agent/backup/...).
-  # Use a prebuilt binary from the checkout, else build if cargo exists;
-  if [ -x "$SRC_DIR/rust/target/release/grandgetta" ]; then
-    cp "$SRC_DIR/rust/target/release/grandgetta" "$SHARE_DIR/grandgetta"
-  elif [ -f "$SRC_DIR/rust/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
-    mkdir -p "$SHARE_DIR/rust"
-    cp -a "$SRC_DIR/rust/Cargo.toml" "$SRC_DIR/rust/src" "$SHARE_DIR/rust/" 2>/dev/null || true
-    (cd "$SHARE_DIR/rust" && cargo build --release >/dev/null 2>&1 \
-      && cp target/release/grandgetta "$SHARE_DIR/grandgetta") \
-      || warn "Rust build failed — install cargo or provide a prebuilt grandgetta binary."
+  if [ -x "$1/rust/target/release/grandgetta" ]; then
+    cp "$1/rust/target/release/grandgetta" "$SHARE_DIR/grandgetta"
+  elif [ -f "$1/rust/Cargo.toml" ]; then
+    if ! command -v cargo >/dev/null 2>&1 && [ "$INSTALL_RUST" = 1 ]; then
+      log "Installing cargo (GAK_INSTALL_RUST=1) to build the Rust core…"
+      pkg_install cargo || warn "cargo install failed."
+    fi
+    if command -v cargo >/dev/null 2>&1; then
+      mkdir -p "$SHARE_DIR/rust"
+      cp -a "$1/rust/Cargo.toml" "$SHARE_DIR/rust/" 2>/dev/null || true
+      [ -f "$1/rust/Cargo.lock" ] && cp -a "$1/rust/Cargo.lock" "$SHARE_DIR/rust/" 2>/dev/null || true
+      cp -a "$1/rust/src" "$SHARE_DIR/rust/" 2>/dev/null || true
+      (cd "$SHARE_DIR/rust" && cargo build --release >/dev/null 2>&1 \
+        && cp target/release/grandgetta "$SHARE_DIR/grandgetta") \
+        || warn "Rust build failed — install cargo or provide a prebuilt grandgetta binary."
+    fi
   fi
   if [ -x "$SHARE_DIR/grandgetta" ]; then
     chmod +x "$SHARE_DIR/grandgetta"
     ln -sf "$SHARE_DIR/grandgetta" /usr/local/bin/grandgetta 2>/dev/null || true
     log "Rust core installed: $("$SHARE_DIR/grandgetta" version 2>/dev/null || echo grandgetta)"
   else
-    warn "No Rust binary (no prebuilt, no cargo) — helpers unavailable until cargo/prebuilt binary is provided."
+    warn "No Rust binary (no prebuilt, no cargo) — helpers/bootstrap unavailable. Re-run with GAK_INSTALL_RUST=1 or provide a prebuilt grandgetta binary."
   fi
+}
+if [ -f "$SRC_DIR/ui/gak-theme.css" ]; then
+  copy_tree "$SRC_DIR"
+  log "Copied ui/ + scripts/ + docs/ + assets/ + config/ from local checkout to ${SHARE_DIR}."
+  build_rust_core "$SRC_DIR"
 elif [ -n "$REPO" ]; then
-  for f in ui/gak-theme.css ui/gak-i18n.js ui/preview.html ui/subscription.html \
-           scripts/gakctl.sh scripts/healthcheck.sh scripts/apply-theme.sh \
-           scripts/autoheal.sh scripts/gak_user_mode.sh; do
-    curl -fsSL "https://raw.githubusercontent.com/${REPO}/main/${f}" -o "${SHARE_DIR}/${f}" \
-      || warn "Could not fetch ${f} from ${REPO}."
-  done
-  log "Fetched ui/ + scripts/ from ${REPO}."
+  # curl-pipe install: fetch the FULL repo tarball (ui, scripts, docs,
+  # assets, config AND Rust source) instead of a hand-listed subset
+  # that silently missed files and could never build the Rust core.
+  TMP_REPO="$(mktemp -d)"
+  if curl -fsSL "https://codeload.github.com/${REPO}/tar.gz/refs/heads/${REPO_REF}" -o "$TMP_REPO/repo.tgz"; then
+    verify_sha256 "$TMP_REPO/repo.tgz" "${GAK_REPO_SHA256:-}" "Grandgetta repo tarball (${REPO}@${REPO_REF})"
+    if tar -xzf "$TMP_REPO/repo.tgz" -C "$TMP_REPO" 2>/dev/null; then
+      REPO_SRC="$(find "$TMP_REPO" -mindepth 1 -maxdepth 1 -type d | head -1)"
+      if [ -n "$REPO_SRC" ] && [ -f "$REPO_SRC/ui/gak-theme.css" ]; then
+        copy_tree "$REPO_SRC"
+        log "Fetched full tree from ${REPO}@${REPO_REF} to ${SHARE_DIR}."
+        build_rust_core "$REPO_SRC"
+      else
+        warn "Repo tarball from ${REPO} did not contain ui/gak-theme.css — theme/bootstrap not copied."
+      fi
+    else
+      warn "Could not extract repo tarball from ${REPO}."
+    fi
+  else
+    warn "Could not download repo tarball from ${REPO}@${REPO_REF}."
+  fi
+  rm -rf "$TMP_REPO"
 else
-  warn "No local ui/scripts and GAK_REPO unset — theme/bootstrap not copied. Set GAK_REPO=<owner>/gak-panel or run from a checkout."
+  warn "No local ui/scripts and GAK_REPO unset — theme/bootstrap not copied. Set GAK_REPO=<owner>/grandgetta or run from a checkout."
 fi
 chmod +x "$SHARE_DIR/scripts/"*.sh 2>/dev/null || true
 if [ -d /etc/logrotate.d ]; then
@@ -469,10 +601,16 @@ fi
 # Weekly backup cron (panel DB + torrc + summary), keeps 4 weeks.
 if [ -x "$SHARE_DIR/scripts/gakctl.sh" ]; then
   mkdir -p /var/log/gak-panel
-  ( crontab -l 2>/dev/null | grep -vE 'gakctl.sh backup|grandgetta checker --self|autoheal.sh' || true
+  ( crontab -l 2>/dev/null | grep -vE 'gakctl.sh backup|grandgetta checker --self|autoheal.sh|grandgetta auto-update' || true
     echo "17 4 * * 1 bash $SHARE_DIR/scripts/gakctl.sh backup >/dev/null 2>&1 # gakctl.sh backup"
     if [ -x "$SHARE_DIR/grandgetta" ]; then
       echo "*/15 * * * * $SHARE_DIR/grandgetta checker --self --quiet >>/var/log/gak-panel/checker.log 2>&1 # gak checker"
+      # Daily self-update (backup + rollback inside `update apply`;
+      # no service restart, so users are never disconnected).
+      # Opt out: GAK_AUTO_UPDATE=0, or later: grandgetta update auto off
+      if [ "$AUTO_UPDATE" = 1 ]; then
+        echo "23 4 * * * $SHARE_DIR/grandgetta update apply --dir $SHARE_DIR >>/var/log/gak-panel/update.log 2>&1 # grandgetta auto-update"
+      fi
     fi
     echo "*/5 * * * * bash $SHARE_DIR/scripts/autoheal.sh >>/var/log/gak-panel/autoheal.log 2>&1 # gak autoheal"
   ) | crontab - 2>/dev/null || warn "Could not install crons (no crontab?) — set them up manually."
@@ -506,8 +644,9 @@ SERVER_IP="$(curl -s --max-time 5 https://api.ipify.org || hostname -I 2>/dev/nu
   echo "DNS service:      $([ "$DNS_SVC" = 1 ] && echo "127.0.0.1:5353 (+DoH/DoT with domain; public53=${DNS_PUBLIC})" || echo off)"
   echo "App proxies:      $([ "$PROXY" = 1 ] && echo "SOCKS5 :${SOCKS_PORT} + HTTP :${HTTP_PROXY_PORT} (auth; creds in panel)" || echo off)"
   echo "Checker/autoheal: cron 15m/5m, logs /var/log/gak-panel/ — test: gakctl.sh check"
+  echo "Auto-update:      daily 04:23 (GAK_AUTO_UPDATE=${AUTO_UPDATE}); manual: grandgetta update check|apply, off: grandgetta update auto off"
   echo "Domain:           ${DOMAIN:-none yet — README §5 free domains}"
-  echo "Theme/scripts:    ${SHARE_DIR} (ui/gak-theme.css, scripts/gakctl.sh, healthcheck.sh)"
+  echo "Theme/scripts:    ${SHARE_DIR} (ui/, scripts/, docs/, assets/, config/)"
   echo "Bootstrap:        ${BOOT_RESULT}"
   echo ""
   echo "Next: verify README §8 checklist from a real client; deliver subscription"

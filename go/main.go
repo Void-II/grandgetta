@@ -1,11 +1,12 @@
-// Grandgetta v1.0.1 — Go core option (panel server + toggles).
-// Same API as the Rust core: /api/health, /api/toggles, static ui/.
+// Grandgetta v1.0.2 — Go core option (panel server + toggles).
+// Panel API: /api/health, /api/system, /api/toggles, /api/settings, /api/configs, static ui/.
 // Go wins on concurrency ergonomics (goroutine per connection,
 // net/http keep-alive); Rust wins on binary size and RAM. Measured
 // numbers: docs/en/rust-vs-go.md. Zero dependencies, stdlib only.
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "1.0.1"
+const version = "1.0.2"
 
 var startTime = time.Now()
 
@@ -161,12 +162,31 @@ func mime(p string) string {
 	return "text/plain"
 }
 
-func serve(port int, root string) error {
+func isLoopbackBind(bind string) bool {
+	switch strings.TrimSpace(bind) {
+	case "127.0.0.1", "::1", "[::1]", "localhost":
+		return true
+	}
+	return false
+}
+
+func serve(bind string, port int, root string) error {
+	token := os.Getenv("GAK_PANEL_TOKEN")
+	// Fail closed, same as the Rust core: no public panel without login.
+	if !isLoopbackBind(bind) && token == "" {
+		return fmt.Errorf("refusing to serve the panel on a non-loopback address without login: set GAK_PANEL_TOKEN (then send Authorization: Bearer <token>) or use --bind 127.0.0.1")
+	}
 	mux := http.NewServeMux()
+	registerSettings(mux, root)
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		fmt.Fprintf(w, `{"ok":true,"core":"go","version":%q}`, version)
+	})
+	mux.HandleFunc("/api/configs", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		fmt.Fprint(w, `{"profile":"configs-unlimited","limit":"none — add as many configs as you want, any style/method","cli":"grandgetta configs --link L --link L2 --sub-file F --sub URL --stdin --format clash|singbox|links|json","exact15":"grandgetta configs15 is the separate exact-15 profile"}`)
 	})
 	mux.HandleFunc("/api/system", func(w http.ResponseWriter, r *http.Request) {
 		rssKB := 0
@@ -245,8 +265,27 @@ func serve(port int, root string) error {
 		w.Header().Set("Content-Length", strconv.Itoa(len(b)))
 		w.Write(b)
 	})
-	fmt.Printf("Grandgetta panel (Go) v%s on http://0.0.0.0:%d root=%s\n", version, port, root)
-	return http.ListenAndServe(fmt.Sprintf(":%d", port), mux)
+	auth := "off (loopback only)"
+	if token != "" {
+		auth = "token"
+	}
+	fmt.Printf("Grandgetta panel (Go) v%s on http://%s:%d root=%s auth=%s\n", version, bind, port, root, auth)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if token != "" && r.URL.Path != "/api/health" {
+			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if got == r.Header.Get("Authorization") {
+				got = r.Header.Get("X-Grandgetta-Token")
+			}
+			if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(401)
+				fmt.Fprint(w, `{"error":"unauthorized: send Authorization: Bearer <GAK_PANEL_TOKEN>"}`)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+	return http.ListenAndServe(fmt.Sprintf("%s:%d", bind, port), handler)
 }
 
 func main() {
@@ -268,8 +307,11 @@ func main() {
 			fmt.Printf("%s=%v\n", s.name, t[s.name])
 		}
 	case "serve":
-		port, root := 8787, "ui"
+		bind, port, root := "127.0.0.1", 8787, "ui"
 		for i := 1; i+1 < len(args); i++ {
+			if args[i] == "--bind" {
+				bind = args[i+1]
+			}
 			if args[i] == "--port" {
 				port, _ = strconv.Atoi(args[i+1])
 			}
@@ -277,7 +319,7 @@ func main() {
 				root = args[i+1]
 			}
 		}
-		if err := serve(port, root); err != nil {
+		if err := serve(bind, port, root); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

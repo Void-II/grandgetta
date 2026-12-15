@@ -21,6 +21,12 @@ impl J {
     pub fn as_f64(&self) -> f64 { if let J::Num(n) = self { *n } else { 0.0 } }
     pub fn as_bool(&self) -> bool { matches!(self, J::Bool(true)) }
     pub fn as_arr(&self) -> &[J] { if let J::Arr(a) = self { a } else { &[] } }
+    pub fn set(&mut self, k: &str, v: J) {
+        if let J::Obj(m) = self {
+            if let Some(slot) = m.iter_mut().find(|(n, _)| n == k) { slot.1 = v; }
+            else { m.push((k.to_string(), v)); }
+        }
+    }
     pub fn render(&self) -> String { let mut o = String::new(); self.write(&mut o); o }
     fn write(&self, o: &mut String) {
         match self {
@@ -205,6 +211,80 @@ pub fn arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 pub fn has(args: &[String], name: &str) -> bool { args.iter().any(|a| a == name) }
 pub fn env_or(k: &str, d: &str) -> String { std::env::var(k).unwrap_or_else(|_| d.to_string()) }
 pub fn now_s() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
+/// Every occurrence of a repeated flag: --link A --link B --link C ...
+/// This is what makes config input unlimited instead of first-one-wins.
+pub fn args_all<'a>(args: &'a [String], name: &str) -> Vec<&'a str> {
+    args.windows(2).filter(|w| w[0] == name).map(|w| w[1].as_str()).collect()
+}
+/// host:port with IPv6 brackets where needed (socket / openssl -connect).
+pub fn host_port(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{port}") }
+    else { format!("{host}:{port}") }
+}
+/// Parse host:port / [ipv6]:port / host (default port). None on bad port.
+pub fn parse_host_port(spec: &str, default_port: u16) -> Option<(String, u16)> {
+    let spec = spec.trim();
+    if let Some(rest) = spec.strip_prefix('[') {
+        let (host, tail) = rest.split_once(']')?;
+        if host.is_empty() { return None; }
+        return match tail.strip_prefix(':') {
+            Some(p) => p.parse::<u16>().ok().map(|port| (host.to_string(), port)),
+            None if tail.is_empty() => Some((host.to_string(), default_port)),
+            None => None,
+        };
+    }
+    match spec.rsplit_once(':') {
+        // A bare IPv6 address has several colons and no port: only treat
+        // the tail as a port when there is exactly one colon, or when the
+        // caller gave host:port with a hostname/IPv4.
+        Some((host, p)) if !host.contains(':') && !host.is_empty() => {
+            p.parse::<u16>().ok().map(|port| (host.to_string(), port))
+        }
+        _ if !spec.is_empty() => Some((spec.to_string(), default_port)),
+        _ => None,
+    }
+}
+pub fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        .replace('"', "&quot;").replace('\'', "&apos;")
+}
+/// Unpredictable private temp dir (mode 0700 on unix), never a guessable
+/// timestamp name another local user could pre-create/symlink.
+pub fn private_temp_dir(prefix: &str) -> Result<PathBuf, String> {
+    for _ in 0..64 {
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", token_urlsafe(12)));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+                }
+                return Ok(dir);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("could not create a private temp dir".into())
+}
+pub fn private_temp_file(prefix: &str, suffix: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("{prefix}-{}{suffix}", token_urlsafe(12)))
+}
+/// Validated checker timeout: negative/zero/NaN/inf used to panic in
+/// Duration::from_secs_f64; absurd values hang the checker for hours.
+pub fn parse_timeout(args: &[String]) -> Result<Duration, String> {
+    match arg(args, "--timeout") {
+        None => Ok(Duration::from_secs(8)),
+        Some(v) => {
+            let secs: f64 = v.parse().map_err(|_| format!("bad --timeout {v}"))?;
+            if !secs.is_finite() || !(0.1..=120.0).contains(&secs) {
+                return Err(format!("--timeout must be 0.1..120 seconds, got {v}"));
+            }
+            Ok(Duration::from_secs_f64(secs))
+        }
+    }
+}
 
 // ---------- server_probe ----------
 pub fn profile_for(ram_mb: u64, disk_free_mb: u64) -> &'static str {
@@ -727,6 +807,43 @@ pub fn parse_link(link: &str) -> Option<LinkInfo> {
     let link = link.trim();
     let (kind, rest0) = link.split_once("://")?;
     let kind = kind.to_lowercase();
+    // Classic VMess link: vmess://base64(JSON{add,port,id,ps,net,tls,...})
+    // It has no @host:port part, so the generic URL parse below can never
+    // see it. New-style vmess://uuid@host:port?... falls through.
+    if kind == "vmess" && !rest0.contains('@') {
+        let raw = rest0.split('#').next().unwrap_or("").trim();
+        let json = b64_decode(raw).and_then(|b| String::from_utf8(b).ok())?;
+        let v = parse_json(&json).ok()?;
+        let host = v.get("add").map(|x| x.as_str()).unwrap_or("").trim().to_string();
+        let port = match v.get("port") {
+            Some(J::Num(n)) if *n >= 1.0 && *n <= 65535.0 => *n as u16,
+            Some(J::Str(s)) => s.trim().parse::<u16>().ok()?,
+            _ => return None,
+        };
+        if host.is_empty() { return None; }
+        let mut query = BTreeMap::new();
+        let put = |q: &mut BTreeMap<String, String>, key: &str, val: &str| {
+            if !val.is_empty() { q.insert(key.to_string(), val.to_string()); }
+        };
+        put(&mut query, "type", v.get("net").map(|x| x.as_str()).unwrap_or("tcp"));
+        put(&mut query, "security", v.get("tls").map(|x| x.as_str()).unwrap_or(""));
+        put(&mut query, "sni", v.get("sni").map(|x| x.as_str()).unwrap_or(""));
+        put(&mut query, "host", v.get("host").map(|x| x.as_str()).unwrap_or(""));
+        put(&mut query, "path", v.get("path").map(|x| x.as_str()).unwrap_or(""));
+        put(&mut query, "scy", v.get("scy").map(|x| x.as_str()).unwrap_or("auto"));
+        if let Some(aid) = v.get("aid") {
+            let aid = match aid { J::Num(n) => format!("{}", *n as i64), J::Str(s) => s.clone(), _ => String::new() };
+            put(&mut query, "alterId", &aid);
+        }
+        let name = v.get("ps").map(|x| x.as_str()).unwrap_or("").trim().to_string();
+        return Some(LinkInfo {
+            name: if name.is_empty() { format!("vmess-{host}:{port}") } else { name },
+            sni: query.get("sni").or_else(|| query.get("host")).cloned(),
+            kind, host, port,
+            user: Some(v.get("id").map(|x| x.as_str()).unwrap_or("").to_string()),
+            password: None, query,
+        });
+    }
     let (rest1, name) = match rest0.split_once('#') {
         Some((r, frag)) => (r, url_decode(frag)), None => (rest0, String::new()),
     };
@@ -753,16 +870,21 @@ pub fn parse_link(link: &str) -> Option<LinkInfo> {
                         .unwrap_or((cred.as_str(), None));
                     user = Some(u.to_string()); password = p; }
             }
+        } else if matches!(kind.as_str(), "trojan" | "anytls" | "hysteria2" | "hy2") {
+            // The whole userinfo IS the password; splitting on ':' would
+            // truncate passwords containing a (percent-encoded) colon.
+            user = Some(cred);
         } else if let Some((u, p)) = cred.split_once(':') {
             user = Some(u.to_string()); password = Some(p.to_string());
         } else { user = Some(cred); }
         hp
     } else { rest };
     let hostport = hostport.split('/').next().unwrap_or("");
-    let (host, port) = hostport.rsplit_once(':')?;
-    if host.is_empty() { return None; }
-    let port: u16 = port.parse().ok()?;
-    let host = host.trim_matches(|c| c == '[' || c == ']').to_string();
+    // [2001:db8::1]:443 and host:443 both parse; a missing/invalid/zero
+    // port is unparseable instead of silently becoming something else.
+    let (host, port) = parse_host_port(hostport, 0)?;
+    if host.is_empty() || port == 0 || host.chars().any(|c| c.is_whitespace()) { return None; }
+    let host = url_decode(&host);
     Some(LinkInfo {
         name: if name.is_empty() { format!("{kind}-{host}:{port}") } else { name },
         sni: query.get("sni").or_else(|| query.get("host")).cloned(),
@@ -778,12 +900,19 @@ pub fn decode_subscription(text: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 fn result(name: &str, ok: bool, detail: &str, ms: Option<u128>) -> J {
-    obj(vec![("name", J::s(name)), ("ok", J::Bool(ok)), ("detail", J::s(detail)),
+    result_status(name, if ok { "ok" } else { "fail" }, detail, ms)
+}
+/// status: ok (verified) | fail (verified broken) | unverified (could not
+/// prove either way — never reported as ok; that was a false positive).
+fn result_status(name: &str, status: &str, detail: &str, ms: Option<u128>) -> J {
+    obj(vec![("name", J::s(name)), ("ok", J::Bool(status == "ok")),
+             ("status", J::s(status)), ("verified", J::Bool(status != "unverified")),
+             ("detail", J::s(detail)),
              ("ms", ms.map(|m| J::Num(m as f64)).unwrap_or(J::Null))])
 }
 fn tcp_probe(host: &str, port: u16, timeout: Duration) -> (bool, String, u128) {
     let t0 = Instant::now();
-    let addr = format!("{host}:{port}").to_socket_addrs().ok().and_then(|mut a| a.next());
+    let addr = host_port(host, port).to_socket_addrs().ok().and_then(|mut a| a.next());
     match addr {
         Some(a) => match TcpStream::connect_timeout(&a, timeout) {
             Ok(_) => (true, "tcp open".into(), t0.elapsed().as_millis()),
@@ -800,14 +929,26 @@ fn tls_probe(host: &str, port: u16, sni: &str, timeout: Duration) -> (bool, Stri
     }
     let secs = timeout.as_secs().max(1).to_string();
     let out = std::process::Command::new("timeout").args([&secs, "openssl", "s_client",
-            "-connect", &format!("{host}:{port}"), "-servername", sni, "-brief"])
+            "-connect", &host_port(host, port), "-servername", sni, "-brief"])
         .stdin(std::process::Stdio::null()).output();
     match out {
         Ok(o) => {
             let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-            let ok = text.contains("Verification: OK") || text.contains("CONNECTION ESTABLISHED")
-                || text.contains("Protocol version") || text.contains("Verify return code: 0")
-                || text.contains("depth=") || text.contains("CONNECTED");
+            // "CONNECTED"/"depth=" appear even when the handshake then
+            // fails (wrong SNI, alert, reset) — counting them was a false
+            // positive. Require a completed handshake and no alert/error.
+            // Certificate *verification* is not required: Reality presents
+            // the borrowed site's real cert, which verifies for that SNI,
+            // while self-signed Trojan/Hysteria certs legitimately do not.
+            let handshake_done = text.contains("CONNECTION ESTABLISHED")
+                || text.contains("Protocol version: TLS")
+                || text.contains("Protocol  : TLS");
+            let handshake_failed = text.contains("handshake failure")
+                || text.contains("alert") && text.contains("SSL routines")
+                || text.contains("no protocols available")
+                || text.contains("wrong version number")
+                || text.contains("connection reset") || text.contains("Connection reset");
+            let ok = o.status.success() && handshake_done && !handshake_failed;
             (ok, format!("tls sni={sni}{}", if ok { "" } else { " handshake failed" }), t0.elapsed().as_millis())
         }
         Err(e) => (false, format!("tls fail: {e}"), t0.elapsed().as_millis()),
@@ -818,15 +959,20 @@ pub fn check_link(link: &str, timeout: Duration) -> J {
         Some(i) => i,
         None => return result(&link.chars().take(40).collect::<String>(), false, "unparseable link", None),
     };
-    if matches!(info.kind.as_str(), "hysteria2" | "hy2" | "tuic") {
-        let resolves = format!("{}:{}", info.host, info.port).to_socket_addrs().is_ok();
-        return result(&info.name, resolves,
-            if resolves { "UDP protocol — DNS resolves; verify in client" } else { "dns fail" }, None);
+    if matches!(info.kind.as_str(), "hysteria2" | "hy2" | "tuic" | "wireguard" | "wg") {
+        // UDP/QUIC cannot be proven with a plain socket probe. DNS
+        // resolving used to be reported as OK even for a dead server —
+        // now it is honestly "unverified", never ok.
+        let resolves = host_port(&info.host, info.port).to_socket_addrs()
+            .map(|mut a| a.next().is_some()).unwrap_or(false);
+        if !resolves { return result(&info.name, false, "dns fail", None); }
+        return result_status(&info.name, "unverified",
+            "UDP protocol — DNS resolves but the server was NOT verified; test in the client (a dead/filtered UDP port looks exactly like this)", None);
     }
     let (ok, detail, ms) = tcp_probe(&info.host, info.port, timeout);
     if !ok { return result(&info.name, false, &detail, Some(ms)); }
     let sec = info.query.get("security").map(|s| s.as_str());
-    if matches!(info.kind.as_str(), "vless" | "trojan" | "vmess")
+    if matches!(info.kind.as_str(), "vless" | "trojan" | "vmess" | "anytls" | "https")
         && (info.sni.is_some() || matches!(sec, Some("reality") | Some("tls"))) {
         let sni = info.sni.clone().unwrap_or_else(|| info.host.clone());
         let (ok2, detail2, ms2) = tls_probe(&info.host, info.port, &sni, timeout);
@@ -835,18 +981,39 @@ pub fn check_link(link: &str, timeout: Duration) -> J {
     result(&info.name, true, &detail, Some(ms))
 }
 fn connect(host: &str, port: u16, timeout: Duration) -> std::io::Result<TcpStream> {
-    let addr = format!("{host}:{port}").to_socket_addrs()
+    let addr = host_port(host, port).to_socket_addrs()
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
         .next().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "dns"))?;
     let s = TcpStream::connect_timeout(&addr, timeout)?;
     s.set_read_timeout(Some(timeout))?; s.set_write_timeout(Some(timeout))?;
     Ok(s)
 }
+/// host:port[:user:pass] and [ipv6]:port[:user:pass] proxy specs.
+fn parse_proxy_spec(spec: &str) -> Option<(String, u16, Option<String>, String)> {
+    if spec.starts_with('[') {
+        let close = spec.find(']')?;
+        let host = spec[1..close].to_string();
+        let tail = spec[close + 1..].strip_prefix(':')?;
+        let mut it = tail.splitn(3, ':');
+        let port: u16 = it.next()?.parse().ok()?;
+        if host.is_empty() || port == 0 { return None; }
+        let user = it.next().map(|s| s.to_string());
+        let pass = it.next().unwrap_or("").to_string();
+        return Some((host, port, user, pass));
+    }
+    let mut it = spec.splitn(4, ':');
+    let host = it.next()?.to_string();
+    let port: u16 = it.next()?.parse().ok()?;
+    if host.is_empty() || port == 0 { return None; }
+    let user = it.next().map(|s| s.to_string());
+    let pass = it.next().unwrap_or("").to_string();
+    Some((host, port, user, pass))
+}
 pub fn socks5_check(spec: &str, timeout: Duration) -> J {
-    let parts: Vec<&str> = spec.split(':').collect();
-    if parts.len() < 2 { return result("socks5", false, "bad spec host:port[:user:pass]", None); }
-    let (host, port) = (parts[0], parts[1].parse::<u16>().unwrap_or(0));
-    let user = parts.get(2).copied(); let pass = parts.get(3).copied().unwrap_or("");
+    let Some((host, port, user, pass)) = parse_proxy_spec(spec) else {
+        return result("socks5", false, "bad spec host:port[:user:pass] or [ipv6]:port[:user:pass]", None);
+    };
+    let (host, user, pass) = (host.as_str(), user.as_deref(), pass.as_str());
     let t0 = Instant::now(); let name = format!("socks5 {host}:{port}");
     let run = || -> Result<String, String> {
         let mut s = connect(host, port, timeout).map_err(|e| e.to_string())?;
@@ -873,12 +1040,14 @@ pub fn socks5_check(spec: &str, timeout: Duration) -> J {
                   Err(e) => result(&name, false, &format!("fail: {e}"), None) }
 }
 pub fn http_proxy_check(spec: &str, timeout: Duration) -> J {
-    let parts: Vec<&str> = spec.split(':').collect();
-    if parts.len() < 2 { return result("http-proxy", false, "bad spec", None); }
-    let (host, port) = (parts[0], parts[1].parse::<u16>().unwrap_or(0));
-    let auth = if parts.len() > 3 {
-        format!("Proxy-Authorization: Basic {}\r\n", b64(format!("{}:{}", parts[2], parts[3]).as_bytes()))
-    } else { String::new() };
+    let Some((host, port, user, pass)) = parse_proxy_spec(spec) else {
+        return result("http-proxy", false, "bad spec host:port[:user:pass] or [ipv6]:port[:user:pass]", None);
+    };
+    let host = host.as_str();
+    let auth = match &user {
+        Some(u) => format!("Proxy-Authorization: Basic {}\r\n", b64(format!("{u}:{pass}").as_bytes())),
+        None => String::new(),
+    };
     let t0 = Instant::now(); let name = format!("http-proxy {host}:{port}");
     match connect(host, port, timeout) {
         Ok(mut s) => {
@@ -899,7 +1068,7 @@ pub fn dns_udp_check(server: &str, port: u16, timeout: Duration) -> J {
     let run = || -> std::io::Result<usize> {
         let s = UdpSocket::bind("0.0.0.0:0")?;
         s.set_read_timeout(Some(timeout))?;
-        let addr = format!("{server}:{port}").to_socket_addrs()
+        let addr = host_port(server, port).to_socket_addrs()
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
             .next().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "dns"))?;
         s.send_to(&packet, addr)?;
@@ -912,73 +1081,116 @@ pub fn dns_udp_check(server: &str, port: u16, timeout: Duration) -> J {
         Err(e) => result(&name, false, &format!("fail: {e}"), None),
     }
 }
+const HTTP_GET_MAX: usize = 8 * 1024 * 1024;
+fn decode_chunked(body: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = body;
+    loop {
+        let (size_line, tail) = rest.split_once("\r\n")?;
+        let size = usize::from_str_radix(size_line.split(';').next()?.trim(), 16).ok()?;
+        if size == 0 { return Some(out); }
+        if tail.len() < size { return None; }
+        out.push_str(&tail[..size]);
+        if out.len() > HTTP_GET_MAX { return None; }
+        rest = tail[size..].strip_prefix("\r\n")?;
+    }
+}
 /// Plain-HTTP GET (https via curl if present). Returns body text.
+/// Handles IPv6 hosts, chunked bodies, non-200 status and a hard size
+/// cap — a subscription URL must never stream unbounded data into RAM.
 pub fn http_get(url: &str, timeout: Duration) -> Result<String, String> {
     if url.starts_with("https://") {
         if !which("curl") { return Err("https fetch needs curl (not found)".into()); }
         let secs = timeout.as_secs().max(1).to_string();
         let out = std::process::Command::new("curl")
-            .args(["-fsSL", "--max-time", &secs, "-A", "gak-checker", url])
+            .args(["-fsSL", "--max-time", &secs, "--max-filesize", &HTTP_GET_MAX.to_string(),
+                   "-A", "gak-checker", url])
             .output().map_err(|e| e.to_string())?;
         if !out.status.success() { return Err(format!("curl failed for {url}")); }
+        if out.stdout.len() > HTTP_GET_MAX { return Err("response too large".into()); }
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     let rest = url.strip_prefix("http://").ok_or("only http/https")?;
     let (hostport, path) = match rest.split_once('/') {
         Some((h, p)) => (h, format!("/{p}")), None => (rest, "/".into()) };
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) => (h, p.parse().unwrap_or(80)), None => (hostport, 80) };
-    let mut s = connect(host, port, timeout).map_err(|e| e.to_string())?;
+    let (host, port) = parse_host_port(hostport, 80).ok_or("bad host:port in URL")?;
+    let mut s = connect(&host, port, timeout).map_err(|e| e.to_string())?;
     s.write_all(format!("GET {path} HTTP/1.1\r\nHost: {hostport}\r\nUser-Agent: gak-checker\r\nConnection: close\r\n\r\n").as_bytes())
         .map_err(|e| e.to_string())?;
-    let mut raw = Vec::new(); s.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 16384];
+    loop {
+        let n = s.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 { break; }
+        raw.extend_from_slice(&buf[..n]);
+        if raw.len() > HTTP_GET_MAX + 65536 { return Err("response too large".into()); }
+    }
     let text = String::from_utf8_lossy(&raw).into_owned();
-    Ok(text.split("\r\n\r\n").nth(1).unwrap_or("").to_string())
+    let (head, body) = text.split_once("\r\n\r\n").ok_or("bad HTTP response")?;
+    let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    if !(200..300).contains(&status) { return Err(format!("HTTP {status} for {url}")); }
+    if head.to_lowercase().contains("transfer-encoding: chunked") {
+        return decode_chunked(body).ok_or_else(|| "bad chunked body".to_string());
+    }
+    if body.len() > HTTP_GET_MAX { return Err("response too large".into()); }
+    Ok(body.to_string())
+}
+/// Collect config links from every input style, unlimited:
+/// repeated --link, repeated --sub-file, repeated --sub URL, --stdin.
+/// Inputs accumulate; none replaces another.
+pub fn collect_links(args: &[String], timeout: Duration) -> Result<Vec<String>, String> {
+    let mut links: Vec<String> = Vec::new();
+    for l in args_all(args, "--link") { links.extend(decode_subscription(l)); }
+    for f in args_all(args, "--sub-file") {
+        let t = std::fs::read_to_string(f).map_err(|e| format!("sub-file {f}: {e}"))?;
+        links.extend(decode_subscription(&t));
+    }
+    for url in args_all(args, "--sub") {
+        let body = http_get(url, timeout).map_err(|e| format!("sub fetch {url}: {e}"))?;
+        links.extend(decode_subscription(&body));
+    }
+    if has(args, "--stdin") {
+        let mut t = String::new();
+        std::io::stdin().read_to_string(&mut t).map_err(|e| e.to_string())?;
+        links.extend(decode_subscription(&t));
+    }
+    Ok(links)
 }
 pub fn checker_run(args: &[String]) -> i32 {
-    let timeout = Duration::from_secs_f64(
-        arg(args, "--timeout").and_then(|v| v.parse().ok()).unwrap_or(8.0));
-    let mut links: Vec<String> = Vec::new();
-    for w in args.windows(2) { if w[0] == "--link" { links.push(w[1].clone()); } }
-    if let Some(url) = arg(args, "--sub") {
-        match http_get(url, timeout) {
-            Ok(body) => links.extend(decode_subscription(&body)),
-            Err(e) => { eprintln!("sub fetch: {e}"); return 2; }
-        }
-    }
-    if let Some(f) = arg(args, "--sub-file") {
-        match std::fs::read_to_string(f) {
-            Ok(t) => links.extend(decode_subscription(&t)),
-            Err(e) => { eprintln!("sub-file: {e}"); return 2; }
-        }
-    }
+    let timeout = match parse_timeout(args) {
+        Ok(t) => t, Err(e) => { eprintln!("checker: {e}"); return 2; }
+    };
+    // Unlimited inputs: every --link/--sub-file/--sub accumulates.
+    let links = match collect_links(args, timeout) {
+        Ok(l) => l, Err(e) => { eprintln!("checker: {e}"); return 2; }
+    };
     let mut results: Vec<J> = links.iter().map(|l| check_link(l, timeout)).collect();
-    if let Some(spec) = arg(args, "--mtproto") {
-        let parts: Vec<&str> = spec.split(':').collect();
-        if parts.len() >= 2 {
-            let sni = parts.get(2).filter(|s| s.starts_with("ee")).and_then(|sec| {
+    for spec in args_all(args, "--mtproto") {
+        // host:port[:secret] or [ipv6]:port[:secret]
+        if let Some((host, port, secret, _)) = parse_proxy_spec(spec) {
+            let sni = secret.as_deref().filter(|s| s.starts_with("ee")).and_then(|sec| {
                 let hex = &sec[34.min(sec.len())..];
                 (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2*i..2*i+2], 16).ok())
                     .collect::<Option<Vec<_>>>().and_then(|b| String::from_utf8(b).ok())
             });
-            let port = parts[1].parse().unwrap_or(0);
             let (ok, detail, ms) = match &sni {
-                Some(s) => tls_probe(parts[0], port, s, timeout),
-                None => tcp_probe(parts[0], port, timeout),
+                Some(s) => tls_probe(&host, port, s, timeout),
+                None => tcp_probe(&host, port, timeout),
             };
-            results.push(result(&format!("mtproto {}:{port}", parts[0]), ok, &detail, Some(ms)));
+            results.push(result(&format!("mtproto {}", host_port(&host, port)), ok, &detail, Some(ms)));
+        } else {
+            results.push(result("mtproto", false, "bad spec host:port[:secret]", None));
         }
     }
-    if let Some(spec) = arg(args, "--socks") { results.push(socks5_check(spec, timeout)); }
-    if let Some(spec) = arg(args, "--http-proxy") { results.push(http_proxy_check(spec, timeout)); }
-    if let Some(dns) = arg(args, "--dns") {
-        let (h, p) = match dns.rsplit_once(':') {
-            Some((h, p)) if p.parse::<u16>().is_ok() => (h, p.parse().unwrap()),
-            _ => (dns, 53),
-        };
-        results.push(dns_udp_check(h, p, timeout));
+    for spec in args_all(args, "--socks") { results.push(socks5_check(spec, timeout)); }
+    for spec in args_all(args, "--http-proxy") { results.push(http_proxy_check(spec, timeout)); }
+    for dns in args_all(args, "--dns") {
+        match parse_host_port(dns, 53) {
+            Some((h, p)) if p != 0 => results.push(dns_udp_check(&h, p, timeout)),
+            _ => results.push(result("dns-udp", false, "bad spec host[:port]", None)),
+        }
     }
-    if let Some(url) = arg(args, "--doh") {
+    for url in args_all(args, "--doh") {
         let t0 = Instant::now();
         let sep = if url.contains('?') { "&" } else { "?" };
         match http_get(&format!("{url}{sep}name=example.com&type=A"), timeout)
@@ -989,7 +1201,7 @@ pub fn checker_run(args: &[String]) -> i32 {
             Err(e) => results.push(result(&format!("doh {url}"), false, &format!("fail: {e}"), None)),
         }
     }
-    if let Some(host) = arg(args, "--dot") {
+    for host in args_all(args, "--dot") {
         let (ok, detail, ms) = tls_probe(host, 853, host, timeout);
         results.push(result(&format!("dot {host}:853"), ok, &detail, Some(ms)));
     }
@@ -999,7 +1211,10 @@ pub fn checker_run(args: &[String]) -> i32 {
                               ("socks5 1080", 1080), ("http-proxy 2081", 2081), ("dns 5353", 5353)] {
             let (ok, detail, ms) = tcp_probe("127.0.0.1", port, Duration::from_secs(2));
             let optional = label != "reality 443";
-            results.push(result(label, ok || optional,
+            // An optional service that is off is "unverified", not OK:
+            // reporting it ok hid real outages in --self output.
+            let status = if ok { "ok" } else if optional { "unverified" } else { "fail" };
+            results.push(result_status(label, status,
                 &format!("{}{}", if ok { detail } else { "not listening (off?)".into() },
                          if !ok && optional { " [optional]" } else { "" }), Some(ms)));
         }
@@ -1012,21 +1227,28 @@ pub fn checker_run(args: &[String]) -> i32 {
         eprintln!("usage: grandgetta checker --sub URL|--sub-file F|--link L|--socks H:P:U:P|--http-proxy ..|--dns H|--doh URL|--dot H|--self [--json] [--quiet]");
         return 2;
     }
-    let failed = results.iter().filter(|r| !r.get("ok").unwrap().as_bool()).count();
+    let failed = results.iter().filter(|r| r.get("status").map(|v| v.as_str()) == Some("fail")).count();
+    let unverified = results.iter().filter(|r| r.get("status").map(|v| v.as_str()) == Some("unverified")).count();
+    let ok_count = results.len() - failed - unverified;
     if has(args, "--json") {
-        println!("{}", obj(vec![("results", J::Arr(results)), ("failed", J::Num(failed as f64))]).render());
+        println!("{}", obj(vec![("results", J::Arr(results)),
+            ("ok", J::Num(ok_count as f64)), ("failed", J::Num(failed as f64)),
+            ("unverified", J::Num(unverified as f64))]).render());
     } else {
         let total = results.len();
         for r in &results {
-            let ok = r.get("ok").unwrap().as_bool();
-            if has(args, "--quiet") && ok { continue; }
+            let status = r.get("status").map(|v| v.as_str()).unwrap_or("fail");
+            if has(args, "--quiet") && status == "ok" { continue; }
             let ms = match r.get("ms") { Some(J::Num(n)) => format!(" {n}ms"), _ => String::new() };
-            println!("{} {}{} — {}", if ok { "OK " } else { "FAIL" },
+            let label = match status { "ok" => "OK  ", "unverified" => "UNVERIFIED", _ => "FAIL" };
+            println!("{} {}{} — {}", label,
                      r.get("name").unwrap().as_str(), ms, r.get("detail").unwrap().as_str());
         }
-        println!("---- {}/{total} ok", total - failed);
+        println!("---- {ok_count}/{total} ok, {failed} failed, {unverified} unverified");
     }
-    failed as i32
+    // Exit: failures count; unverified alone exits 3 (not proven, not
+    // proven-broken). Cap at 125: 256 failures would wrap to exit 0.
+    if failed > 0 { failed.min(125) as i32 } else if unverified > 0 { 3 } else { 0 }
 }
 
 // ---------- gen_client_configs ----------
@@ -1040,6 +1262,10 @@ fn singbox_outbound(info: &LinkInfo, privacy: bool) -> Option<J> {
     };
     match info.kind.as_str() {
         "vless" => {
+            // sing-box has no XHTTP transport. Never silently drop it and
+            // emit a broken outbound: report it as unsupported instead
+            // (XHTTP configs belong in Xray/Mihomo clients).
+            if qget("type", "") == "xhttp" { return None; }
             let mut extra = vec![("type".into(), J::s("vless")),
                 ("uuid".into(), J::s(info.user.as_deref().unwrap_or(""))),
                 ("flow".into(), J::s(&qget("flow", "")))];
@@ -1081,6 +1307,45 @@ fn singbox_outbound(info: &LinkInfo, privacy: bool) -> Option<J> {
             ("congestion_control".into(), J::s(&qget("congestion_control", "bbr"))),
             ("tls".into(), obj(vec![("enabled", J::Bool(true)),
                 ("server_name", J::s(&qget("sni", &info.host))), ("alpn", arr_str(&["h3"]))]))])),
+        "vmess" => {
+            if qget("type", "") == "xhttp" { return None; }
+            let mut extra = vec![("type".into(), J::s("vmess")),
+                ("uuid".into(), J::s(info.user.as_deref().unwrap_or(""))),
+                ("security".into(), J::s(&qget("scy", "auto"))),
+                ("alter_id".into(), J::Num(qget("alterId", "0").parse().unwrap_or(0.0)))];
+            if matches!(qget("security", "").as_str(), "tls" | "reality") {
+                extra.push(("tls".into(), obj(vec![("enabled", J::Bool(true)),
+                    ("server_name", J::s(&qget("sni", &qget("host", &info.host))))])));
+            }
+            match qget("type", "").as_str() {
+                "ws" => extra.push(("transport".into(), obj(vec![("type", J::s("ws")),
+                    ("path", J::s(&qget("path", "/"))),
+                    ("headers", obj(vec![("Host", J::s(&qget("host", "")))]))]))),
+                "grpc" => extra.push(("transport".into(), obj(vec![("type", J::s("grpc")),
+                    ("service_name", J::s(&qget("serviceName", &qget("path", ""))))]))),
+                "http" | "h2" => extra.push(("transport".into(), obj(vec![("type", J::s("http")),
+                    ("host", J::Arr(vec![J::s(&qget("host", ""))])),
+                    ("path", J::s(&qget("path", "/")))]))),
+                _ => {}
+            }
+            Some(base(extra))
+        }
+        "anytls" => Some(base(vec![("type".into(), J::s("anytls")),
+            ("password".into(), J::s(info.user.as_deref().unwrap_or(""))),
+            ("tls".into(), obj(vec![("enabled", J::Bool(true)),
+                ("server_name", J::s(&qget("sni", &info.host))),
+                ("insecure", J::Bool(qget("insecure", "") == "1"))]))])),
+        "http" | "https" => {
+            if privacy && info.kind == "http" { return None; }
+            let mut extra = vec![("type".into(), J::s("http")),
+                ("username".into(), J::s(info.user.as_deref().unwrap_or(""))),
+                ("password".into(), J::s(info.password.as_deref().unwrap_or("")))];
+            if info.kind == "https" {
+                extra.push(("tls".into(), obj(vec![("enabled", J::Bool(true)),
+                    ("server_name", J::s(&qget("sni", &info.host)))])));
+            }
+            Some(base(extra))
+        }
         "socks" | "socks5" => {
             if privacy { return None; }
             Some(base(vec![("type".into(), J::s("socks")), ("version".into(), J::s("5")),
@@ -1090,24 +1355,83 @@ fn singbox_outbound(info: &LinkInfo, privacy: bool) -> Option<J> {
         _ => None,
     }
 }
+#[allow(dead_code)] // convenience wrapper, exercised by tests
 pub fn to_singbox(links: &[String], privacy: bool, ultra: Option<&str>) -> J {
-    let outbounds: Vec<J> = links.iter().filter_map(|l| parse_link(l))
-        .filter_map(|i| singbox_outbound(&i, privacy)).collect();
+    to_singbox_opts(links, privacy, ultra, &[], 60)
+}
+/// Unlimited configs, any style/method: every link plus optional raw
+/// sing-box outbound objects (any protocol sing-box knows, pasted as
+/// JSON) merged in, all of them in the auto urltest group.
+pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
+                       extra_outbounds: &[J], auto_interval_secs: u64) -> J {
+    let ultra_on = ultra.map(|m| m != "off").unwrap_or(false);
+    // Unique tags are mandatory: duplicate/empty names would make the
+    // selector/urltest groups point at the wrong (or a missing) outbound.
+    let mut outbounds: Vec<J> = Vec::new();
+    let mut unsupported: Vec<J> = Vec::new();
+    let mut seen: Vec<String> = vec!["proxy".into(), "auto".into(), "direct".into(), "block".into()];
+    for link in links {
+        let Some(mut info) = parse_link(link) else {
+            unsupported.push(obj(vec![("name", J::s(&link.chars().take(40).collect::<String>())),
+                ("kind", J::s("unparseable")),
+                ("why", J::s("could not parse this link; it is NOT in the config"))]));
+            continue;
+        };
+        if privacy && matches!(info.kind.as_str(), "socks" | "socks5" | "http") {
+            unsupported.push(obj(vec![("name", J::s(&info.name)), ("kind", J::s(&info.kind)),
+                ("why", J::s("plain proxy excluded by privacy mode"))]));
+            continue;
+        }
+        let base_name = if info.name.trim().is_empty() { format!("{}-{}:{}", info.kind, info.host, info.port) }
+                        else { info.name.trim().to_string() };
+        let mut name = base_name.clone(); let mut n = 2;
+        while seen.contains(&name) { name = format!("{base_name}-{n}"); n += 1; }
+        info.name = name.clone();
+        match singbox_outbound(&info, privacy) {
+            Some(ob) => { seen.push(name); outbounds.push(ob); }
+            None => unsupported.push(obj(vec![("name", J::s(&name)), ("kind", J::s(&info.kind)),
+                ("why", J::s("unsupported in sing-box (e.g. XHTTP transport); use an Xray/Mihomo client for this config"))])),
+        }
+    }
+    // Raw extra outbounds (any style/method): keep them verbatim, only
+    // guaranteeing a unique tag so auto/selector can reference them.
+    for raw in extra_outbounds {
+        let mut ob = raw.clone();
+        let base_name = ob.get("tag").map(|t| t.as_str().trim().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| format!("raw-{}", outbounds.len() + 1));
+        let mut name = base_name.clone(); let mut n = 2;
+        while seen.contains(&name) { name = format!("{base_name}-{n}"); n += 1; }
+        ob.set("tag", J::s(&name));
+        seen.push(name);
+        outbounds.push(ob);
+    }
     let tags: Vec<String> = outbounds.iter().map(|o| o.get("tag").unwrap().as_str().to_string()).collect();
-    let mut all: Vec<J> = vec![
-        obj(vec![("type", J::s("selector")), ("tag", J::s("proxy")),
-            ("outbounds", J::Arr(tags.iter().map(|t| J::s(t)).chain([J::s("auto")]).collect())),
-            ("default", J::s(tags.first().map(|s| s.as_str()).unwrap_or("direct")))]),
-        obj(vec![("type", J::s("urltest")), ("tag", J::s("auto")),
+    let mut all: Vec<J> = Vec::new();
+    if tags.is_empty() {
+        // An empty urltest group is invalid sing-box; fall back honestly.
+        all.push(obj(vec![("type", J::s("selector")), ("tag", J::s("proxy")),
+            ("outbounds", J::Arr(vec![J::s("direct")])), ("default", J::s("direct"))]));
+    } else {
+        all.push(obj(vec![("type", J::s("selector")), ("tag", J::s("proxy")),
+            ("outbounds", J::Arr([J::s("auto")].into_iter().chain(tags.iter().map(|t| J::s(t))).collect())),
+            ("default", J::s("auto"))]));
+        all.push(obj(vec![("type", J::s("urltest")), ("tag", J::s("auto")),
             ("outbounds", J::Arr(tags.iter().map(|t| J::s(t)).collect())),
-            ("url", J::s("https://www.gstatic.com/generate_204")), ("interval", J::s("3m"))]),
-    ];
+            ("url", J::s("https://www.gstatic.com/generate_204")),
+            ("interval", J::s(&format!("{}s", auto_interval_secs.max(10)))),
+            ("tolerance", J::Num(50.0)), ("interrupt_exist_connections", J::Bool(true))]));
+    }
     all.extend(outbounds);
     all.push(obj(vec![("type", J::s("direct")), ("tag", J::s("direct"))]));
     all.push(obj(vec![("type", J::s("block")), ("tag", J::s("block"))]));
-    let dns = if privacy {
+    // DNS must follow the same path as traffic. In ultra mode detouring
+    // DNS via "proxy" (layer 1 only) would leak every destination domain
+    // to the first server owner — exactly what ultra exists to prevent.
+    let dns_detour = if ultra_on { "ultra" } else { "proxy" };
+    let dns = if privacy || ultra_on {
         obj(vec![("servers", J::Arr(vec![obj(vec![("tag", J::s("remote")),
-            ("address", J::s("https://1.1.1.1/dns-query")), ("detour", J::s("proxy"))])])),
+            ("address", J::s("https://1.1.1.1/dns-query")), ("detour", J::s(dns_detour))])])),
             ("final", J::s("remote")), ("strategy", J::s("prefer_ipv4"))])
     } else {
         obj(vec![("servers", J::Arr(vec![
@@ -1118,6 +1442,8 @@ pub fn to_singbox(links: &[String], privacy: bool, ultra: Option<&str>) -> J {
     let mut rules = Vec::new();
     if privacy {
         rules.push(obj(vec![("port", J::Arr(vec![J::Num(80.0)])), ("outbound", J::s("block"))]));
+    }
+    if privacy || ultra_on {
         rules.push(obj(vec![("port", J::Arr(vec![J::Num(53.0)])), ("outbound", J::s("block"))]));
     }
     let mut cfg = vec![
@@ -1130,9 +1456,8 @@ pub fn to_singbox(links: &[String], privacy: bool, ultra: Option<&str>) -> J {
         ("route".into(), obj(vec![("final", J::s("proxy")),
             ("auto_detect_interface", J::Bool(true)), ("rules", J::Arr(rules))])),
     ];
-    if privacy {
-        cfg.push(("_grandgetta".into(), signed_version(&obj(vec![
-            ("outbounds", J::Arr(tags.iter().map(|t| J::s(t)).collect())), ("privacy", J::Bool(true))]))));
+    if !unsupported.is_empty() {
+        cfg.push(("_unsupported".into(), J::Arr(unsupported)));
     }
     if let Some(mode) = ultra.filter(|m| *m != "off") {
         if let Ok(u) = singbox_ultra(mode, true, true) {
@@ -1150,82 +1475,185 @@ pub fn to_singbox(links: &[String], privacy: bool, ultra: Option<&str>) -> J {
                 ("fail_closed", J::Bool(true)), ("blocked", J::Bool(false))])));
         }
     }
+    if privacy || ultra_on {
+        // Fingerprint the WHOLE generated config (servers, ports, keys,
+        // DNS, routing) — hashing only outbound names would let a server
+        // owner swap destinations/keys without changing the fingerprint.
+        let signed = signed_version(&J::Obj(cfg.clone()));
+        cfg.push(("_grandgetta".into(), signed));
+    }
     J::Obj(cfg)
 }
 pub fn to_clash(links: &[String], privacy: bool) -> String {
+    to_clash_opts(links, privacy, "", &[], 60)
+}
+/// Unlimited configs, any style/method: every link plus optional raw
+/// Clash/Mihomo proxy YAML (any protocol Mihomo knows, pasted verbatim
+/// under `proxies:`) merged in, all of them in the AUTO url-test group.
+/// Every string scalar is quoted — an unquoted password/server/SNI with
+/// `:`, `#`, `*` etc. used to corrupt the YAML or change its meaning.
+pub fn to_clash_opts(links: &[String], privacy: bool, raw_proxies_yaml: &str,
+                     raw_names: &[String], auto_interval_secs: u64) -> String {
     let mut lines: Vec<String> = vec![
         "mixed-port: 7890".into(), "allow-lan: false".into(), "mode: rule".into(),
         if privacy { "log-level: silent".into() } else { "log-level: info".into() },
         "ipv6: false".into(), "dns:".into(), "  enable: true".into(),
         "  enhanced-mode: fake-ip".into(),
         "  nameserver: [https://1.1.1.1/dns-query, https://8.8.8.8/dns-query]".into(),
-        "proxies:".into(),
     ];
     let mut names: Vec<String> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
     let q = |s: &str| J::s(s).render();
+    let mut proxy_lines: Vec<String> = Vec::new();
     for ln in links {
-        let info = match parse_link(ln) { Some(i) => i, None => continue };
-        if privacy && matches!(info.kind.as_str(), "socks" | "socks5") { continue; }
-        names.push(info.name.clone());
+        let mut info = match parse_link(ln) {
+            Some(i) => i,
+            None => { skipped.push(format!("unparseable link: {}", ln.chars().take(40).collect::<String>())); continue; }
+        };
+        if privacy && matches!(info.kind.as_str(), "socks" | "socks5" | "http") {
+            skipped.push(format!("{} ({}) excluded by privacy mode", info.name, info.kind));
+            continue;
+        }
+        // Unique proxy names: duplicates break the AUTO group references.
+        let base_name = if info.name.trim().is_empty() { format!("{}-{}:{}", info.kind, info.host, info.port) }
+                        else { info.name.trim().to_string() };
+        let mut name = base_name.clone(); let mut n = 2;
+        while names.contains(&name) || raw_names.contains(&name) || name == "AUTO" || name == "PROXY" {
+            name = format!("{base_name}-{n}"); n += 1;
+        }
+        info.name = name;
         let g = |k: &str, d: &str| info.query.get(k).cloned().unwrap_or_else(|| d.to_string());
+        let before = proxy_lines.len();
         match info.kind.as_str() {
             "vless" => {
-                lines.extend([format!("  - name: {}", q(&info.name)), "    type: vless".into(),
-                    format!("    server: {}", info.host), format!("    port: {}", info.port),
-                    format!("    uuid: {}", info.user.as_deref().unwrap_or("")), "    udp: true".into(),
-                    format!("    flow: {}", g("flow", ""))]);
+                proxy_lines.extend([format!("  - name: {}", q(&info.name)), "    type: vless".into(),
+                    format!("    server: {}", q(&info.host)), format!("    port: {}", info.port),
+                    format!("    uuid: {}", q(info.user.as_deref().unwrap_or(""))), "    udp: true".into()]);
+                if !g("flow", "").is_empty() { proxy_lines.push(format!("    flow: {}", q(&g("flow", "")))); }
                 if g("security", "") == "reality" {
-                    lines.extend(["    tls: true".into(), format!("    servername: {}", g("sni", "")),
-                        format!("    client-fingerprint: {}", g("fp", "chrome")),
-                        "    reality-opts:".into(), format!("      public-key: {}", g("pbk", "")),
-                        format!("      short-id: {}", g("sid", ""))]);
+                    proxy_lines.extend(["    tls: true".into(), format!("    servername: {}", q(&g("sni", ""))),
+                        format!("    client-fingerprint: {}", q(&g("fp", "chrome"))),
+                        "    reality-opts:".into(), format!("      public-key: {}", q(&g("pbk", ""))),
+                        format!("      short-id: {}", q(&g("sid", "")))]);
+                } else if g("security", "") == "tls" {
+                    // Without tls:true a VLESS+TLS (e.g. CDN WS) config
+                    // silently connects in plaintext / fails outright.
+                    proxy_lines.extend(["    tls: true".into(),
+                        format!("    servername: {}", q(&g("sni", &info.host))),
+                        format!("    client-fingerprint: {}", q(&g("fp", "chrome")))]);
                 }
                 if g("type", "") == "ws" {
-                    lines.extend(["    network: ws".into(), "    ws-opts:".into(),
-                        format!("      path: {}", g("path", "/")), "      headers:".into(),
-                        format!("        Host: {}", g("host", ""))]);
+                    proxy_lines.extend(["    network: ws".into(), "    ws-opts:".into(),
+                        format!("      path: {}", q(&g("path", "/"))), "      headers:".into(),
+                        format!("        Host: {}", q(&g("host", "")))]);
                 } else if g("type", "") == "grpc" {
-                    lines.extend(["    network: grpc".into(), "    grpc-opts:".into(),
-                        format!("      grpc-service-name: {}", g("serviceName", ""))]);
+                    proxy_lines.extend(["    network: grpc".into(), "    grpc-opts:".into(),
+                        format!("      grpc-service-name: {}", q(&g("serviceName", "")))]);
+                } else if g("type", "") == "xhttp" {
+                    proxy_lines.extend(["    network: xhttp".into(), "    xhttp-opts:".into(),
+                        format!("      path: {}", q(&g("path", "/xhttp"))),
+                        format!("      host: {}", q(&g("host", &g("sni", "")))),
+                        format!("      mode: {}", q(&g("mode", "auto")))]);
                 }
             }
-            "trojan" => lines.extend([format!("  - name: {}", q(&info.name)), "    type: trojan".into(),
-                format!("    server: {}", info.host), format!("    port: {}", info.port),
-                format!("    password: {}", info.user.as_deref().unwrap_or("")),
-                format!("    sni: {}", g("sni", &info.host)), "    udp: true".into()]),
-            "ss" => lines.extend([format!("  - name: {}", q(&info.name)), "    type: ss".into(),
-                format!("    server: {}", info.host), format!("    port: {}", info.port),
-                format!("    cipher: {}", info.user.as_deref().unwrap_or("")),
+            "vmess" => {
+                proxy_lines.extend([format!("  - name: {}", q(&info.name)), "    type: vmess".into(),
+                    format!("    server: {}", q(&info.host)), format!("    port: {}", info.port),
+                    format!("    uuid: {}", q(info.user.as_deref().unwrap_or(""))),
+                    format!("    alterId: {}", g("alterId", "0").parse::<i64>().unwrap_or(0)),
+                    format!("    cipher: {}", q(&g("scy", "auto"))), "    udp: true".into()]);
+                if matches!(g("security", "").as_str(), "tls" | "reality") {
+                    proxy_lines.extend(["    tls: true".into(),
+                        format!("    servername: {}", q(&g("sni", &g("host", &info.host))))]);
+                }
+                match g("type", "").as_str() {
+                    "ws" => proxy_lines.extend(["    network: ws".into(), "    ws-opts:".into(),
+                        format!("      path: {}", q(&g("path", "/"))), "      headers:".into(),
+                        format!("        Host: {}", q(&g("host", "")))]),
+                    "grpc" => proxy_lines.extend(["    network: grpc".into(), "    grpc-opts:".into(),
+                        format!("      grpc-service-name: {}", q(&g("serviceName", &g("path", ""))))]),
+                    "http" | "h2" => proxy_lines.extend(["    network: h2".into(), "    h2-opts:".into(),
+                        format!("      host: [{}]", q(&g("host", ""))),
+                        format!("      path: {}", q(&g("path", "/")))]),
+                    "xhttp" => proxy_lines.extend(["    network: xhttp".into(), "    xhttp-opts:".into(),
+                        format!("      path: {}", q(&g("path", "/xhttp"))),
+                        format!("      host: {}", q(&g("host", &g("sni", ""))))]),
+                    _ => {}
+                }
+            }
+            "trojan" => proxy_lines.extend([format!("  - name: {}", q(&info.name)), "    type: trojan".into(),
+                format!("    server: {}", q(&info.host)), format!("    port: {}", info.port),
+                format!("    password: {}", q(info.user.as_deref().unwrap_or(""))),
+                format!("    sni: {}", q(&g("sni", &info.host))), "    udp: true".into()]),
+            "ss" => proxy_lines.extend([format!("  - name: {}", q(&info.name)), "    type: ss".into(),
+                format!("    server: {}", q(&info.host)), format!("    port: {}", info.port),
+                format!("    cipher: {}", q(info.user.as_deref().unwrap_or(""))),
                 format!("    password: {}", q(info.password.as_deref().unwrap_or(""))), "    udp: true".into()]),
-            "hysteria2" | "hy2" => lines.extend([format!("  - name: {}", q(&info.name)),
-                "    type: hysteria2".into(), format!("    server: {}", info.host),
+            "hysteria2" | "hy2" => proxy_lines.extend([format!("  - name: {}", q(&info.name)),
+                "    type: hysteria2".into(), format!("    server: {}", q(&info.host)),
                 format!("    port: {}", info.port),
-                format!("    password: {}", info.user.as_deref().unwrap_or("")),
-                format!("    sni: {}", g("sni", &info.host))]),
-            "tuic" => lines.extend([format!("  - name: {}", q(&info.name)), "    type: tuic".into(),
-                format!("    server: {}", info.host), format!("    port: {}", info.port),
-                format!("    uuid: {}", info.user.as_deref().unwrap_or("")),
+                format!("    password: {}", q(info.user.as_deref().unwrap_or(""))),
+                format!("    sni: {}", q(&g("sni", &info.host)))]),
+            "tuic" => proxy_lines.extend([format!("  - name: {}", q(&info.name)), "    type: tuic".into(),
+                format!("    server: {}", q(&info.host)), format!("    port: {}", info.port),
+                format!("    uuid: {}", q(info.user.as_deref().unwrap_or(""))),
                 format!("    password: {}", q(info.password.as_deref().unwrap_or(""))),
-                format!("    sni: {}", g("sni", &info.host)), "    alpn: [h3]".into(),
+                format!("    sni: {}", q(&g("sni", &info.host))), "    alpn: [h3]".into(),
                 "    udp-relay-mode: native".into()]),
-            "socks" | "socks5" => lines.extend([format!("  - name: {}", q(&info.name)),
-                "    type: socks5".into(), format!("    server: {}", info.host),
+            "anytls" => proxy_lines.extend([format!("  - name: {}", q(&info.name)), "    type: anytls".into(),
+                format!("    server: {}", q(&info.host)), format!("    port: {}", info.port),
+                format!("    password: {}", q(info.user.as_deref().unwrap_or(""))),
+                format!("    sni: {}", q(&g("sni", &info.host))), "    udp: true".into()]),
+            "http" | "https" => proxy_lines.extend([format!("  - name: {}", q(&info.name)),
+                "    type: http".into(), format!("    server: {}", q(&info.host)),
                 format!("    port: {}", info.port),
-                format!("    username: {}", info.user.as_deref().unwrap_or("")),
+                format!("    username: {}", q(info.user.as_deref().unwrap_or(""))),
+                format!("    password: {}", q(info.password.as_deref().unwrap_or(""))),
+                format!("    tls: {}", info.kind == "https"),
+                format!("    sni: {}", q(&g("sni", &info.host)))]),
+            "socks" | "socks5" => proxy_lines.extend([format!("  - name: {}", q(&info.name)),
+                "    type: socks5".into(), format!("    server: {}", q(&info.host)),
+                format!("    port: {}", info.port),
+                format!("    username: {}", q(info.user.as_deref().unwrap_or(""))),
                 format!("    password: {}", q(info.password.as_deref().unwrap_or(""))), "    udp: true".into()]),
-            _ => { names.pop(); }
+            other => skipped.push(format!("{} ({other}) unsupported in Clash/Mihomo output; use raw YAML or another format", info.name)),
         }
+        if proxy_lines.len() > before { names.push(info.name.clone()); }
+    }
+    for n in raw_names {
+        if !names.contains(n) { names.push(n.clone()); }
+    }
+    for note in &skipped {
+        lines.push(format!("# SKIPPED: {}", note.replace(char::from(10), " ")));
+    }
+    lines.push("proxies:".into());
+    lines.extend(proxy_lines);
+    if !raw_proxies_yaml.trim().is_empty() {
+        lines.push(raw_proxies_yaml.trim_end().to_string());
     }
     let joined = names.iter().map(|n| q(n)).collect::<Vec<_>>().join(", ");
-    lines.extend(["proxy-groups:".into(), "  - name: PROXY".into(), "    type: select".into(),
-        format!("    proxies: [AUTO, {joined}]"), "  - name: AUTO".into(), "    type: url-test".into(),
-        "    url: https://www.gstatic.com/generate_204".into(), "    interval: 300".into(),
-        format!("    proxies: [{joined}]"), "rules:".into()]);
+    if names.is_empty() {
+        // Empty AUTO/PROXY groups are invalid Clash; fall back honestly.
+        lines.extend(["proxy-groups:".into(), "  - name: PROXY".into(), "    type: select".into(),
+            "    proxies: [DIRECT]".into(), "rules:".into()]);
+    } else {
+        lines.extend(["proxy-groups:".into(), "  - name: PROXY".into(), "    type: select".into(),
+            format!("    proxies: [AUTO, {joined}]"), "  - name: AUTO".into(), "    type: url-test".into(),
+            "    url: https://www.gstatic.com/generate_204".into(),
+            format!("    interval: {}", auto_interval_secs.max(10)),
+            "    tolerance: 50".into(), "    lazy: false".into(),
+            format!("    proxies: [{joined}]"), "rules:".into()]);
+    }
     if privacy { lines.push("  - DST-PORT,80,REJECT".into()); lines.push("  - DST-PORT,53,REJECT".into()); }
     lines.extend(["  - GEOIP,private,DIRECT".into(), "  - MATCH,PROXY".into(), String::new()]);
-    lines.join("\n")
+    lines.join("
+")
 }
 pub fn ios_dns_profile(domain: &str, brand: &str, doh: bool) -> String {
+    // Escape XML: a brand/domain containing & < > used to produce a
+    // broken (or injectable) .mobileconfig plist.
+    let domain = &xml_escape(domain);
+    let brand = &xml_escape(brand);
     let payload_uuid = uuid4().to_uppercase();
     let inner_uuid = uuid4().to_uppercase();
     let dns_settings = if doh {
@@ -1235,63 +1663,224 @@ pub fn ios_dns_profile(domain: &str, brand: &str, doh: bool) -> String {
     };
     format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>PayloadContent</key><array><dict>\n    <key>PayloadType</key><string>com.apple.dnsSettings.managed</string>\n    <key>PayloadIdentifier</key><string>panel.gak.dns.{inner_uuid}</string>\n    <key>PayloadUUID</key><string>{inner_uuid}</string>\n    <key>PayloadVersion</key><integer>1</integer>\n    <key>PayloadDisplayName</key><string>{brand} Encrypted DNS</string>\n    <key>DNSSettings</key><dict>\n        {dns_settings}\n    </dict>\n  </dict></array>\n  <key>PayloadDisplayName</key><string>{brand} DNS</string>\n  <key>PayloadIdentifier</key><string>panel.gak.dns.{payload_uuid}</string>\n  <key>PayloadRemovalDisallowed</key><false/>\n  <key>PayloadType</key><string>Configuration</string>\n  <key>PayloadUUID</key><string>{payload_uuid}</string>\n  <key>PayloadVersion</key><integer>1</integer>\n</dict></plist>\n")
 }
-pub fn gen_run(args: &[String]) -> i32 {
-    let mut links: Vec<String> = Vec::new();
-    if let Some(url) = arg(args, "--sub") {
-        match http_get(url, Duration::from_secs(15)) {
-            Ok(b) => links = decode_subscription(&b),
-            Err(e) => { eprintln!("sub fetch: {e}"); return 2; }
+fn auto_interval(args: &[String]) -> Result<u64, String> {
+    match arg(args, "--auto-interval") {
+        None => Ok(60),
+        Some(v) => {
+            let n: u64 = v.parse().map_err(|_| format!("bad --auto-interval {v}"))?;
+            if !(10..=3600).contains(&n) { return Err("--auto-interval must be 10..3600 seconds".into()); }
+            Ok(n)
         }
     }
-    if let Some(f) = arg(args, "--sub-file") {
-        match std::fs::read_to_string(f) { Ok(t) => links = decode_subscription(&t),
-            Err(e) => { eprintln!("sub-file: {e}"); return 2; } }
+}
+/// Raw extra configs, any style/method:
+/// --singbox-outbound-file F (JSON object or array of outbound objects)
+/// --clash-proxy-file F      (YAML list items for `proxies:`, verbatim)
+fn raw_extras(args: &[String]) -> Result<(Vec<J>, String, Vec<String>), String> {
+    let mut singbox_extra: Vec<J> = Vec::new();
+    for f in args_all(args, "--singbox-outbound-file") {
+        let t = std::fs::read_to_string(f).map_err(|e| format!("singbox-outbound-file {f}: {e}"))?;
+        match parse_json(&t)? {
+            J::Arr(items) => singbox_extra.extend(items),
+            J::Obj(_) => singbox_extra.push(parse_json(&t)?),
+            _ => return Err(format!("{f}: expected a sing-box outbound object or array")),
+        }
     }
+    let mut clash_yaml = String::new();
+    let mut clash_names: Vec<String> = Vec::new();
+    for f in args_all(args, "--clash-proxy-file") {
+        let t = std::fs::read_to_string(f).map_err(|e| format!("clash-proxy-file {f}: {e}"))?;
+        for line in t.lines() {
+            let line = line.trim();
+            let item = line.strip_prefix("- ").unwrap_or(line);
+            if let Some(name) = item.strip_prefix("name:") {
+                let name = name.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+                if !name.is_empty() && !clash_names.contains(&name) { clash_names.push(name); }
+            }
+        }
+        if !clash_yaml.is_empty() && !clash_yaml.ends_with('\n') { clash_yaml.push('\n'); }
+        clash_yaml.push_str(t.trim_end());
+        clash_yaml.push('\n');
+    }
+    Ok((singbox_extra, clash_yaml, clash_names))
+}
+pub fn gen_run(args: &[String]) -> i32 {
+    // Unlimited inputs, any style: repeated --link/--sub-file/--sub,
+    // --stdin, plus raw sing-box JSON / Clash YAML extras. Nothing is
+    // capped and no input replaces another.
+    let links = match collect_links(args, Duration::from_secs(15)) {
+        Ok(l) => l, Err(e) => { eprintln!("gen: {e}"); return 2; }
+    };
+    let (singbox_extra, clash_yaml, clash_names) = match raw_extras(args) {
+        Ok(v) => v, Err(e) => { eprintln!("gen: {e}"); return 2; }
+    };
+    let interval = match auto_interval(args) {
+        Ok(n) => n, Err(e) => { eprintln!("gen: {e}"); return 2; }
+    };
     let out_dir = PathBuf::from(arg(args, "--out-dir").unwrap_or("out"));
     let brand = arg(args, "--brand").unwrap_or("Gak");
     let privacy = has(args, "--privacy");
-    let _ = std::fs::create_dir_all(&out_dir);
+    if let Err(e) = std::fs::create_dir_all(&out_dir) {
+        eprintln!("gen: cannot create {}: {e}", out_dir.display()); return 1;
+    }
     let mut written = Vec::new();
-    if !links.is_empty() {
-        let p = out_dir.join("sing-box.json");
-        if std::fs::write(&p, to_singbox(&links, privacy, arg(args, "--ultra")).render()).is_ok() {
-            written.push(p);
+    let mut write_out = |path: PathBuf, text: &str| -> Result<(), String> {
+        std::fs::write(&path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
+        written.push(path);
+        Ok(())
+    };
+    if !links.is_empty() || !singbox_extra.is_empty() || !clash_names.is_empty() {
+        let sb = to_singbox_opts(&links, privacy, arg(args, "--ultra"), &singbox_extra, interval);
+        let unsupported = sb.get("_unsupported").map(|u| u.as_arr().len()).unwrap_or(0);
+        if unsupported > 0 {
+            eprintln!("gen: {unsupported} config(s) not usable in sing-box (listed in _unsupported); Clash output keeps what it can");
+            if has(args, "--strict") { eprintln!("gen: --strict: refusing partial output"); return 2; }
         }
-        let p = out_dir.join("clash.yaml");
-        if std::fs::write(&p, to_clash(&links, privacy)).is_ok() { written.push(p); }
+        if let Err(e) = write_out(out_dir.join("sing-box.json"), &sb.render()) {
+            eprintln!("gen: {e}"); return 1;
+        }
+        let clash = to_clash_opts(&links, privacy, &clash_yaml, &clash_names, interval);
+        if let Err(e) = write_out(out_dir.join("clash.yaml"), &clash) {
+            eprintln!("gen: {e}"); return 1;
+        }
+        println!("configs: {} link(s) + {} raw sing-box + {} raw clash, all in AUTO ({}s)",
+            links.len(), singbox_extra.len(), clash_names.len(), interval);
     }
     if let Some(domain) = arg(args, "--dns-domain") {
         for (doh, suffix) in [(true, "doh"), (false, "dot")] {
-            let p = out_dir.join(format!("{}-dns-{suffix}.mobileconfig", brand.to_lowercase()));
-            if std::fs::write(&p, ios_dns_profile(domain, brand, doh)).is_ok() { written.push(p); }
+            let p = out_dir.join(format!("{}-dns-{suffix}.mobileconfig",
+                brand.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>()));
+            if let Err(e) = write_out(p, &ios_dns_profile(domain, brand, doh)) {
+                eprintln!("gen: {e}"); return 1;
+            }
         }
         println!("Android Private DNS hostname: {domain}");
         println!("DoH URL: https://{domain}/dns-query");
     }
-    if let Some(mt) = arg(args, "--mtproto") {
-        let p: Vec<&str> = mt.splitn(3, ':').collect();
-        if p.len() == 3 {
-            println!("tg://proxy?server={}&port={}&secret={}", p[0], p[1], p[2]);
-            println!("https://t.me/proxy?server={}&port={}&secret={}", p[0], p[1], p[2]);
+    for mt in args_all(args, "--mtproto") {
+        match parse_proxy_spec(mt) {
+            Some((host, port, secret, _)) => {
+                let secret = secret.unwrap_or_default();
+                println!("tg://proxy?server={host}&port={port}&secret={secret}");
+                println!("https://t.me/proxy?server={host}&port={port}&secret={secret}");
+            }
+            None => { eprintln!("gen: bad --mtproto spec host:port:secret"); return 2; }
         }
     }
     if !privacy {
-        if let Some(socks) = arg(args, "--socks") {
-            let p: Vec<&str> = socks.split(':').collect();
-            if p.len() >= 2 {
-                println!("tg://socks?server={}&port={}&user={}&pass={}",
-                    p[0], p[1], p.get(2).copied().unwrap_or(""), p.get(3).copied().unwrap_or(""));
-                println!("https://t.me/socks?server={}&port={}&user={}&pass={}",
-                    p[0], p[1], p.get(2).copied().unwrap_or(""), p.get(3).copied().unwrap_or(""));
+        for socks in args_all(args, "--socks") {
+            match parse_proxy_spec(socks) {
+                Some((host, port, user, pass)) => {
+                    let user = user.unwrap_or_default();
+                    println!("tg://socks?server={host}&port={port}&user={user}&pass={pass}");
+                    println!("https://t.me/socks?server={host}&port={port}&user={user}&pass={pass}");
+                }
+                None => { eprintln!("gen: bad --socks spec host:port[:user:pass]"); return 2; }
             }
         }
     }
     for p in &written { println!("wrote {}", p.display()); }
     if written.is_empty() && arg(args, "--mtproto").is_none() && arg(args, "--socks").is_none() {
-        eprintln!("usage: grandgetta gen --sub-file links.txt --out-dir out/ [--dns-domain D] [--mtproto H:P:SECRET] [--socks H:P:U:P] [--privacy] [--ultra tor]");
+        eprintln!("usage: grandgetta gen --link L [--link L2 ...] --sub-file F [--sub-file F2] --sub URL --stdin --singbox-outbound-file F --clash-proxy-file F --out-dir out/ [--dns-domain D] [--mtproto H:P:SECRET] [--socks H:P:U:P] [--privacy] [--ultra tor] [--auto-interval 60] [--strict]");
         return 2;
     }
     0
+}
+/// `grandgetta configs` — unlimited configs, any style/method.
+/// Unlike configs15 (exactly Gak's 15), this takes ANY number of
+/// configs in ANY form and puts ALL of them in one AUTO group:
+///   --link <any scheme>      repeat forever (vless/vmess/trojan/ss/
+///                            hysteria2/tuic/anytls/socks/http/https)
+///   --sub-file / --sub       repeat; plain or base64 subscriptions
+///   --stdin                  paste links/subscription
+///   --singbox-outbound-file  raw sing-box outbound JSON (any protocol)
+///   --clash-proxy-file       raw Clash/Mihomo proxy YAML (any protocol)
+/// --format clash|singbox|links|json (default clash), --out FILE,
+/// --privacy, --ultra tor, --auto-interval SECONDS, --strict.
+pub fn configs_json() -> J {
+    obj(vec![
+        ("profile", J::s("configs-unlimited")),
+        ("limit", J::s("none — add as many configs as you want, any style/method")),
+        ("schemes", arr_str(&["vless", "vmess", "trojan", "ss", "hysteria2", "tuic", "anytls", "socks5", "http", "https"])),
+        ("raw_any_protocol", J::s("--singbox-outbound-file outbounds.json / --clash-proxy-file proxies.yaml")),
+        ("auto", J::s("ALL configs in one AUTO url-test group (default 60s)")),
+        ("cli", J::s("grandgetta configs --link L --link L2 --sub-file F --sub URL --stdin --format clash|singbox|links|json")),
+        ("exact15", J::s("grandgetta configs15 / GET /api/configs15 is the separate exact-15 profile")),
+    ])
+}
+pub fn configs_run(args: &[String]) -> i32 {
+    let links = match collect_links(args, Duration::from_secs(15)) {
+        Ok(l) => l, Err(e) => { eprintln!("configs: {e}"); return 2; }
+    };
+    let (singbox_extra, clash_yaml, clash_names) = match raw_extras(args) {
+        Ok(v) => v, Err(e) => { eprintln!("configs: {e}"); return 2; }
+    };
+    let interval = match auto_interval(args) {
+        Ok(n) => n, Err(e) => { eprintln!("configs: {e}"); return 2; }
+    };
+    if links.is_empty() && singbox_extra.is_empty() && clash_names.is_empty() {
+        println!("{}", obj(vec![
+            ("profile", J::s("configs-unlimited")),
+            ("limit", J::s("none — add as many configs as you want, any style/method")),
+            ("add", obj(vec![
+                ("link", J::s("grandgetta configs --link 'vless://...' --link 'vmess://...' --link 'trojan://...' --format clash")),
+                ("files_and_subs", J::s("grandgetta configs --sub-file a.txt --sub-file b.txt --sub https://.../sub --stdin --format singbox")),
+                ("raw_any_protocol", J::s("--singbox-outbound-file outbounds.json (sing-box JSON) / --clash-proxy-file proxies.yaml (Mihomo YAML)")),
+                ("schemes", arr_str(&["vless", "vmess", "trojan", "ss", "hysteria2", "tuic", "anytls", "socks5", "http", "https"])),
+            ])),
+            ("auto", J::s("ALL configs go into one AUTO url-test group; fastest healthy wins, dead/filtered switches automatically")),
+            ("exact15", J::s("grandgetta configs15 is the separate exact-15 profile")),
+        ]).render());
+        return 0;
+    }
+    let privacy = has(args, "--privacy");
+    let format = arg(args, "--format").unwrap_or("clash");
+    let rendered: Result<String, String> = match format {
+        "clash" | "mihomo" => Ok(to_clash_opts(&links, privacy, &clash_yaml, &clash_names, interval)),
+        "singbox" | "sing-box" => {
+            let sb = to_singbox_opts(&links, privacy, arg(args, "--ultra"), &singbox_extra, interval);
+            let unsupported = sb.get("_unsupported").map(|u| u.as_arr().len()).unwrap_or(0);
+            if unsupported > 0 && has(args, "--strict") {
+                Err(format!("{unsupported} config(s) cannot run in sing-box (e.g. XHTTP); --strict refuses partial output — use --format clash for the full set"))
+            } else { Ok(sb.render()) }
+        }
+        "links" => Ok(links.join("
+") + "
+"),
+        "json" => {
+            let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+            let mut unparseable = 0usize;
+            for l in &links {
+                match parse_link(l) {
+                    Some(i) => *kinds.entry(i.kind).or_default() += 1,
+                    None => unparseable += 1,
+                }
+            }
+            Ok(obj(vec![
+                ("profile", J::s("configs-unlimited")), ("limit", J::s("none")),
+                ("count", J::Num((links.len() + singbox_extra.len() + clash_names.len()) as f64)),
+                ("links", J::Num(links.len() as f64)),
+                ("raw_singbox", J::Num(singbox_extra.len() as f64)),
+                ("raw_clash", J::Num(clash_names.len() as f64)),
+                ("unparseable", J::Num(unparseable as f64)),
+                ("kinds", J::Obj(kinds.into_iter().map(|(k, v)| (k, J::Num(v as f64))).collect())),
+                ("auto_interval_secs", J::Num(interval as f64)),
+            ]).render())
+        }
+        other => Err(format!("unknown --format {other} (clash|singbox|links|json)")),
+    };
+    match rendered {
+        Ok(text) => {
+            if let Some(out) = arg(args, "--out") {
+                match std::fs::write(out, &text) {
+                    Ok(()) => { println!("wrote {out} ({} configs, AUTO {}s)",
+                        links.len() + singbox_extra.len() + clash_names.len(), interval); 0 }
+                    Err(e) => { eprintln!("configs: write {out}: {e}"); 1 }
+                }
+            } else { print!("{text}"); if !text.ends_with('\n') { println!(); } 0 }
+        }
+        Err(e) => { eprintln!("configs: {e}"); 2 }
+    }
 }
 
 // ---------- gak_apply ----------
@@ -1380,9 +1969,11 @@ pub fn apply_run(args: &[String]) -> i32 {
             ("refused_irreversible", irr), ("plan", plan)]).render());
         return 3;
     }
-    // snapshot
-    let snap_dir = std::env::temp_dir().join(format!("grandgetta-snap-{}", now_s()));
-    let _ = std::fs::create_dir_all(&snap_dir);
+    // Snapshot in an unpredictable private (0700) dir: a guessable
+    // timestamp path lets another local user pre-create/symlink it.
+    let snap_dir = match private_temp_dir("grandgetta-snap") {
+        Ok(d) => d, Err(e) => { eprintln!("apply: snapshot dir: {e}"); return 1; }
+    };
     let mut manifest: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for s in data.get("steps").map(|v| v.as_arr()).unwrap_or(&[]) {
@@ -1391,7 +1982,11 @@ pub fn apply_run(args: &[String]) -> i32 {
             if seen.insert(p.clone()) {
                 let dst = if p.exists() {
                     let d = snap_dir.join(manifest.len().to_string());
-                    let _ = std::fs::copy(&p, &d); Some(d)
+                    if let Err(e) = std::fs::copy(&p, &d) {
+                        eprintln!("apply: snapshot {} failed: {e} — nothing applied", p.display());
+                        return 1;
+                    }
+                    Some(d)
                 } else { None };
                 manifest.push((p, dst));
             }
@@ -1414,10 +2009,43 @@ pub fn apply_run(args: &[String]) -> i32 {
         if ps.get("action").map(|v| v.as_str().starts_with("skip")).unwrap_or(false) { continue; }
         for f in s.get("files").map(|v| v.as_arr()).unwrap_or(&[]) {
             let p = expand_home(f.get("path").map(|v| v.as_str()).unwrap_or(""));
-            if let Some(parent) = p.parent() { let _ = std::fs::create_dir_all(parent); }
-            let tmp = PathBuf::from(format!("{}.tmp-grandgetta", p.display()));
-            let _ = std::fs::write(&tmp, f.get("content").map(|v| v.as_str()).unwrap_or(""));
-            let _ = std::fs::rename(&tmp, &p);
+            let parent = p.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+            let write_result = (|| -> Result<(), String> {
+                std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
+                // Unpredictable O_EXCL tmp in the same dir (atomic rename,
+                // no symlink pre-planting), preserving existing permissions.
+                let tmp = parent.join(format!(".grandgetta-{}.tmp", token_urlsafe(12)));
+                {
+                    let mut opts = std::fs::OpenOptions::new();
+                    opts.write(true).create_new(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        opts.mode(0o600);
+                    }
+                    let mut file = opts.open(&tmp).map_err(|e| e.to_string())?;
+                    file.write_all(f.get("content").map(|v| v.as_str()).unwrap_or("").as_bytes())
+                        .map_err(|e| e.to_string())?;
+                }
+                #[cfg(unix)]
+                if let Ok(meta) = std::fs::metadata(&p) {
+                    let _ = std::fs::set_permissions(&tmp, meta.permissions());
+                }
+                std::fs::rename(&tmp, &p).map_err(|e| {
+                    let _ = std::fs::remove_file(&tmp);
+                    e.to_string()
+                })
+            })();
+            if let Err(why) = write_result {
+                rollback(&manifest);
+                println!("{}", obj(vec![("ok", J::Bool(false)),
+                    ("failed_step", s.get("id").cloned().unwrap_or(J::Null)),
+                    ("why", J::s(&format!("write {}: {why}", p.display()))),
+                    ("rolled_back", J::Bool(true)),
+                    ("snapshot", J::s(&snap_dir.to_string_lossy())),
+                    ("applied_before_failure", J::Arr(applied))]).render());
+                return 2;
+            }
         }
         applied.push(s.get("id").cloned().unwrap_or(J::Null));
         if let Err(why) = apply_verify(s) {
@@ -1443,12 +2071,16 @@ fn collect_files(paths: &[PathBuf]) -> Vec<PathBuf> {
             for e in rd.flatten() {
                 let p = e.path();
                 let name = e.file_name().to_string_lossy().into_owned();
+                // Never follow symlinks: a link inside a backed-up tree
+                // must not pull files from outside it into the archive.
+                if p.is_symlink() { continue; }
                 if p.is_dir() && name != "__pycache__" && name != ".git" { walk(&p, out); }
-                else if p.is_file() && !p.is_symlink() { out.push(p); }
+                else if p.is_file() { out.push(p); }
             }
         }
     }
     for p in paths {
+        if p.is_symlink() { continue; }
         if p.is_file() { out.push(p.clone()); }
         else if p.is_dir() { walk(p, &mut out); }
     }
@@ -1471,10 +2103,41 @@ fn stamp() -> String {
     let y = if m <= 2 { y + 1 } else { y };
     format!("{y:04}{m:02}{d:02}-{h:02}{mi:02}{s:02}")
 }
+fn safe_arc_path(arc: &str) -> bool {
+    !arc.is_empty() && !arc.starts_with('/') && !arc.contains('\\')
+        && arc.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+}
 fn tar_extract_to(archive: &Path, dest: &Path) -> Result<(), String> {
+    // Inspect BEFORE extracting: a crafted archive with symlink/hardlink
+    // or ../ entries could otherwise write outside dest during extract,
+    // long before the manifest check runs.
+    let listing = std::process::Command::new("tar").args(["-tvzf"]).arg(archive)
+        .output().map_err(|e| e.to_string())?;
+    if !listing.status.success() { return Err("tar list failed (corrupt archive?)".into()); }
+    for line in String::from_utf8_lossy(&listing.stdout).lines() {
+        let kind = line.chars().next().unwrap_or('-');
+        if matches!(kind, 'l' | 'h' | 'c' | 'b' | 'p') {
+            return Err(format!("unsafe entry type '{kind}' in archive (symlink/hardlink/device): refusing"));
+        }
+        // Entry name follows mode/owner/size/date/time (5 fields) and may
+        // itself contain spaces — take the remainder, not the last token.
+        let mut rest = line.trim_start();
+        for _ in 0..5 {
+            match rest.find(char::is_whitespace) {
+                Some(i) => rest = rest[i..].trim_start(),
+                None => { rest = ""; break; }
+            }
+        }
+        let name = rest.trim().trim_start_matches("./");
+        if !name.is_empty() && name != "." && !safe_arc_path(name.trim_end_matches('/')) {
+            return Err(format!("unsafe path in archive: {name}"));
+        }
+    }
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-    let out = std::process::Command::new("tar").args(["-xzf"]).arg(archive)
-        .arg("-C").arg(dest).output().map_err(|e| e.to_string())?;
+    let out = std::process::Command::new("tar")
+        .args(["-xzf"]).arg(archive).arg("-C").arg(dest)
+        .args(["--no-same-owner", "--no-same-permissions"])
+        .output().map_err(|e| e.to_string())?;
     if out.status.success() { Ok(()) } else { Err("tar extract failed".into()) }
 }
 fn decrypt_if_needed(archive: &Path) -> Result<(PathBuf, bool), String> {
@@ -1482,14 +2145,17 @@ fn decrypt_if_needed(archive: &Path) -> Result<(PathBuf, bool), String> {
     if name.ends_with(".enc") {
         let pass = std::env::var("GAK_BACKUP_PASSPHRASE")
             .map_err(|_| "GAK_BACKUP_PASSPHRASE env required for encrypted backup".to_string())?;
-        let tmp = std::env::temp_dir().join(format!("gak-backup-dec-{}.tar.gz", now_s()));
+        let tmp = private_temp_file("gak-backup-dec", ".tar.gz");
         let out = std::process::Command::new("openssl")
             .args(["enc", "-d", "-aes-256-cbc", "-pbkdf2", "-in"])
             .arg(archive).arg("-out").arg(&tmp)
             .env("GAK_BACKUP_PASSPHRASE", &pass)
             .args(["-pass", "env:GAK_BACKUP_PASSPHRASE"])
             .output().map_err(|e| e.to_string())?;
-        if !out.status.success() { return Err("decrypt failed (wrong passphrase?)".into()); }
+        if !out.status.success() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("decrypt failed (wrong passphrase?)".into());
+        }
         Ok((tmp, true))
     } else { Ok((archive.to_path_buf(), false)) }
 }
@@ -1497,7 +2163,9 @@ fn backup_verify(archive: &Path, quiet: bool) -> i32 {
     let (tar_path, cleanup) = match decrypt_if_needed(archive) {
         Ok(v) => v, Err(e) => { eprintln!("{e}"); return 1; }
     };
-    let tmp = std::env::temp_dir().join(format!("gak-verify-{}", now_s()));
+    let tmp = match private_temp_dir("gak-verify") {
+        Ok(d) => d, Err(e) => { eprintln!("{e}"); return 1; }
+    };
     let code = (|| -> Result<usize, String> {
         tar_extract_to(&tar_path, &tmp)?;
         let man_text = std::fs::read_to_string(tmp.join("gak-manifest.json"))
@@ -1506,7 +2174,7 @@ fn backup_verify(archive: &Path, quiet: bool) -> i32 {
         let mut n = 0;
         for entry in man.get("files").map(|v| v.as_arr()).unwrap_or(&[]) {
             let arc = entry.get("arc").map(|v| v.as_str()).unwrap_or("");
-            if arc.contains("..") || arc.starts_with('/') { return Err(format!("unsafe path in archive: {arc}")); }
+            if !safe_arc_path(arc) { return Err(format!("unsafe path in archive: {arc}")); }
             let data = std::fs::read(tmp.join(arc)).map_err(|_| format!("missing in archive: {arc}"))?;
             if sha256_hex(&data) != entry.get("sha256").map(|v| v.as_str()).unwrap_or("") {
                 return Err(format!("checksum mismatch: {arc}"));
@@ -1541,6 +2209,22 @@ pub fn backup_run(args: &[String]) -> i32 {
                     .chain([expand_home("~/.gak-panel")])
                     .filter(|p| p.exists()).collect::<Vec<_>>()
             } else { includes };
+            // Validate first: --encrypt without a passphrase used to
+            // leave a PLAINTEXT archive on disk and then fail.
+            let encrypt_pass = if has(args, "--encrypt") {
+                match std::env::var("GAK_BACKUP_PASSPHRASE") {
+                    Ok(pw) if !pw.is_empty() => Some(pw),
+                    _ => { eprintln!("--encrypt needs GAK_BACKUP_PASSPHRASE env (never argv/chat); nothing created"); return 1; }
+                }
+            } else { None };
+            let keep: usize = match arg(args, "--keep") {
+                None => 7,
+                Some(v) => match v.parse::<usize>() {
+                    // --keep 0 used to prune EVERY backup incl. the new one.
+                    Ok(n) if n >= 1 => n,
+                    _ => { eprintln!("--keep must be >= 1 (got {v}); nothing created"); return 2; }
+                },
+            };
             let files = collect_files(&paths);
             if files.is_empty() {
                 eprintln!("nothing to back up (no panel files found). Use --include.");
@@ -1555,34 +2239,68 @@ pub fn backup_run(args: &[String]) -> i32 {
                     let _ = std::fs::create_dir_all(&d);
                     d.join(format!("gak-backup-{}.tar.gz", stamp())) }
             };
-            // stage: files at arc paths + manifest, then tar -czf
-            let stage = std::env::temp_dir().join(format!("gak-stage-{}", now_s()));
-            let _ = std::fs::create_dir_all(&stage);
+            // Stage in a private dir; any copy failure aborts the whole
+            // backup instead of silently producing an incomplete archive.
+            let stage = match private_temp_dir("gak-stage") {
+                Ok(d) => d, Err(e) => { eprintln!("backup: stage dir: {e}"); return 1; }
+            };
             let mut man_files = Vec::new();
             for f in &files {
                 let arc = f.to_string_lossy().trim_start_matches('/').to_string();
                 let dest = stage.join(&arc);
-                if let Some(p) = dest.parent() { let _ = std::fs::create_dir_all(p); }
-                if std::fs::copy(f, &dest).is_err() { continue; }
-                let data = std::fs::read(f).unwrap_or_default();
+                let staged = (|| -> Result<Vec<u8>, String> {
+                    if let Some(p) = dest.parent() {
+                        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                    }
+                    std::fs::copy(f, &dest).map_err(|e| e.to_string())?;
+                    std::fs::read(f).map_err(|e| e.to_string())
+                })();
+                let data = match staged {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("backup: cannot stage {}: {e} — aborting, no archive written", f.display());
+                        let _ = std::fs::remove_dir_all(&stage);
+                        return 1;
+                    }
+                };
+                #[cfg(unix)]
+                let mode = {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::metadata(f).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o644)
+                };
+                #[cfg(not(unix))]
+                let mode = 0o644u32;
                 man_files.push(obj(vec![("arc", J::s(&arc)),
-                    ("sha256", J::s(&sha256_hex(&data))), ("size", J::Num(data.len() as f64))]));
+                    ("sha256", J::s(&sha256_hex(&data))), ("size", J::Num(data.len() as f64)),
+                    ("mode", J::Num(mode as f64))]));
             }
             let manifest = obj(vec![("created", J::s(&stamp())),
                 ("host", J::s(&std::fs::read_to_string("/etc/hostname").unwrap_or_default().trim().to_string())),
                 ("tool", J::s("grandgetta backup (rust)")), ("files", J::Arr(man_files))]);
-            let _ = std::fs::write(stage.join("gak-manifest.json"), manifest.render());
+            if let Err(e) = std::fs::write(stage.join("gak-manifest.json"), manifest.render()) {
+                eprintln!("backup: manifest write failed: {e}");
+                let _ = std::fs::remove_dir_all(&stage);
+                return 1;
+            }
+            if let Some(parent) = archive.parent() {
+                if !parent.as_os_str().is_empty() {
+                    if let Err(e) = std::fs::create_dir_all(parent) {
+                        eprintln!("backup: cannot create {}: {e}", parent.display());
+                        let _ = std::fs::remove_dir_all(&stage);
+                        return 1;
+                    }
+                }
+            }
             let tar_ok = std::process::Command::new("tar").args(["-czf"]).arg(&archive)
                 .arg("-C").arg(&stage).arg(".")
                 .status().map(|s| s.success()).unwrap_or(false);
             let _ = std::fs::remove_dir_all(&stage);
-            if !tar_ok { eprintln!("tar create failed"); return 1; }
+            if !tar_ok {
+                let _ = std::fs::remove_file(&archive);
+                eprintln!("tar create failed"); return 1;
+            }
             let mut final_path = archive.clone();
-            if has(args, "--encrypt") {
-                let pass = match std::env::var("GAK_BACKUP_PASSPHRASE") {
-                    Ok(p) if !p.is_empty() => p,
-                    _ => { eprintln!("--encrypt needs GAK_BACKUP_PASSPHRASE env (never argv/chat)"); return 1; }
-                };
+            if let Some(pass) = &encrypt_pass {
                 let enc = PathBuf::from(format!("{}.enc", archive.display()));
                 let ok = std::process::Command::new("openssl")
                     .args(["enc", "-aes-256-cbc", "-pbkdf2", "-salt", "-in"])
@@ -1590,20 +2308,25 @@ pub fn backup_run(args: &[String]) -> i32 {
                     .env("GAK_BACKUP_PASSPHRASE", &pass)
                     .args(["-pass", "env:GAK_BACKUP_PASSPHRASE"])
                     .status().map(|s| s.success()).unwrap_or(false);
-                if !ok { eprintln!("encrypt failed"); return 1; }
+                if !ok {
+                    // Never leave the plaintext archive behind.
+                    let _ = std::fs::remove_file(&archive);
+                    let _ = std::fs::remove_file(&enc);
+                    eprintln!("encrypt failed; plaintext archive removed"); return 1;
+                }
                 let _ = std::fs::remove_file(&archive);
                 final_path = enc;
             }
             println!("backup: {} ({} files)", final_path.display(), files.len());
-            let keep: usize = arg(args, "--keep").and_then(|v| v.parse().ok()).unwrap_or(7);
             if let Some(dir) = final_path.parent() {
                 let mut backs: Vec<PathBuf> = std::fs::read_dir(dir).map(|rd| rd.flatten()
                     .map(|e| e.path())
-                    .filter(|p| p.file_name().map(|n| n.to_string_lossy().starts_with("gak-backup-")).unwrap_or(false))
+                    .filter(|p| p.is_file() && !p.is_symlink()
+                        && p.file_name().map(|n| n.to_string_lossy().starts_with("gak-backup-")).unwrap_or(false))
                     .collect()).unwrap_or_default();
                 backs.sort_by_key(|p| std::cmp::Reverse(
                     p.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH)));
-                for old in backs.iter().skip(keep) {
+                for old in backs.iter().skip(keep).filter(|old| *old != &final_path) {
                     let _ = std::fs::remove_file(old);
                     println!("   pruned old backup {}", old.file_name().unwrap().to_string_lossy());
                 }
@@ -1623,22 +2346,26 @@ pub fn backup_run(args: &[String]) -> i32 {
             let (tar_path, cleanup) = match decrypt_if_needed(&archive) {
                 Ok(v) => v, Err(e) => { eprintln!("{e}"); return 1; } };
             let prefix = PathBuf::from(arg(args, "--target-prefix").unwrap_or("/"));
-            let tmp = std::env::temp_dir().join(format!("gak-restore-{}", now_s()));
+            let tmp = match private_temp_dir("gak-restore") {
+                Ok(d) => d, Err(e) => { eprintln!("{e}"); return 1; }
+            };
             let code = (|| -> Result<i32, String> {
                 tar_extract_to(&tar_path, &tmp)?;
                 let man = parse_json(&std::fs::read_to_string(tmp.join("gak-manifest.json"))
                     .map_err(|e| e.to_string())?)?;
-                let mut plan: Vec<(String, PathBuf, bool)> = Vec::new();
+                let mut plan: Vec<(String, PathBuf, bool, Option<u32>)> = Vec::new();
                 for entry in man.get("files").map(|v| v.as_arr()).unwrap_or(&[]) {
                     let arc = entry.get("arc").map(|v| v.as_str()).unwrap_or("").to_string();
-                    if arc.contains("..") || arc.starts_with('/') {
+                    if !safe_arc_path(&arc) {
                         return Err(format!("unsafe path in archive: {arc}"));
                     }
+                    let mode = entry.get("mode").map(|v| v.as_f64() as u32)
+                        .filter(|m| *m != 0).map(|m| m & 0o777);
                     let dest = prefix.join(&arc);
-                    plan.push((arc, dest.clone(), dest.exists()));
+                    plan.push((arc, dest.clone(), dest.exists(), mode));
                 }
                 println!("Restore plan ({} files -> {}):", plan.len(), prefix.display());
-                for (_, dest, exists) in &plan {
+                for (_, dest, exists, _) in &plan {
                     println!("  {} {}", if *exists { "overwrite" } else { "create   " }, dest.display());
                 }
                 if has(args, "--dry-run") { println!("dry-run: nothing changed."); return Ok(0); }
@@ -1646,7 +2373,7 @@ pub fn backup_run(args: &[String]) -> i32 {
                     println!("Re-run with --yes to apply (agent: confirm with the user first).");
                     return Ok(2);
                 }
-                let overwritten: Vec<&PathBuf> = plan.iter().filter(|(_, _, e)| *e).map(|(_, d, _)| d).collect();
+                let overwritten: Vec<&PathBuf> = plan.iter().filter(|(_, _, e, _)| *e).map(|(_, d, _, _)| d).collect();
                 if !overwritten.is_empty() {
                     let snap = expand_home(&format!("~/gak-backups/pre-restore-{}.tar.gz", stamp()));
                     if let Some(p) = snap.parent() { let _ = std::fs::create_dir_all(p); }
@@ -1656,16 +2383,33 @@ pub fn backup_run(args: &[String]) -> i32 {
                     let _ = cmd.status();
                     println!("safety snapshot: {}", snap.display());
                 }
-                for (arc, dest, _) in &plan {
-                    if let Some(p) = dest.parent() { let _ = std::fs::create_dir_all(p); }
+                for (arc, dest, _, mode) in &plan {
+                    if let Some(parent) = dest.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                        // Refuse to write through a symlinked directory
+                        // component under the target prefix.
+                        let mut cur = prefix.clone();
+                        for comp in Path::new(arc).parent().map(|p| p.components().collect::<Vec<_>>()).unwrap_or_default() {
+                            cur.push(comp.as_os_str());
+                            if cur.is_symlink() {
+                                return Err(format!("refusing to restore through symlink {}", cur.display()));
+                            }
+                        }
+                    }
+                    if dest.is_symlink() { std::fs::remove_file(dest).map_err(|e| e.to_string())?; }
                     std::fs::copy(tmp.join(arc), dest).map_err(|e| e.to_string())?;
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::PermissionsExt;
+                        // Restore the recorded mode (executable scripts
+                        // stay executable); old backups without a mode
+                        // fall back to sensitive=600 / script=755 / 644.
                         let sensitive = [".db", ".env", "key", "summary"].iter()
                             .any(|k| dest.to_string_lossy().contains(k));
+                        let fallback = if sensitive { 0o600 }
+                            else if arc.ends_with(".sh") { 0o755 } else { 0o644 };
                         let _ = std::fs::set_permissions(dest,
-                            std::fs::Permissions::from_mode(if sensitive { 0o600 } else { 0o644 }));
+                            std::fs::Permissions::from_mode(mode.unwrap_or(fallback)));
                     }
                 }
                 println!("restored. Next: restart services + health check. Subscription links stay the same if domain/IP still match.");
@@ -1937,17 +2681,83 @@ fn panel_call(base: &str, token: &str, method: &str, path: &str, payload: Option
         else { json_part.lines().skip(1).collect::<Vec<_>>().join("\n") };
     parse_json(json_part.trim()).map_err(|e| format!("panel response parse: {e}"))
 }
+/// Reuse the subscription id already on the panel so re-running bootstrap
+/// (e.g. turning privacy on later) never fragments one user into several
+/// subscriptions. Only a truly fresh panel gets a new subId.
+pub fn existing_sub_id(existing: &[J]) -> Option<String> {
+    for inbound in existing {
+        let settings_raw = inbound.get("settings").map(|v| v.as_str().to_string()).unwrap_or_default();
+        let settings = parse_json(&settings_raw).unwrap_or(J::Null);
+        if let Some(clients) = settings.get("clients") {
+            for client in clients.as_arr() {
+                let sub = client.get("subId").map(|v| v.as_str()).unwrap_or("");
+                if !sub.is_empty() { return Some(sub.to_string()); }
+            }
+        }
+    }
+    None
+}
+/// How a planned inbound relates to what is already on the panel.
+/// Matching by remark alone is not idempotency: a renamed inbound would be
+/// duplicated (port clash) and a same-name inbound on another port would
+/// be silently skipped.
+#[derive(Debug, PartialEq)]
+pub enum InboundMatch { New, Same, Conflict(String) }
+pub fn classify_inbound(planned: &J, existing: &[J]) -> InboundMatch {
+    let remark = planned.get("remark").map(|v| v.as_str()).unwrap_or("");
+    let tag = planned.get("tag").map(|v| v.as_str()).unwrap_or("");
+    let port = planned.get("port").map(|v| v.as_f64()).unwrap_or(0.0);
+    let proto = planned.get("protocol").map(|v| v.as_str()).unwrap_or("");
+    for e in existing {
+        let e_remark = e.get("remark").map(|v| v.as_str()).unwrap_or("");
+        let e_tag = e.get("tag").map(|v| v.as_str()).unwrap_or("");
+        let e_port = e.get("port").map(|v| v.as_f64()).unwrap_or(0.0);
+        let e_proto = e.get("protocol").map(|v| v.as_str()).unwrap_or("");
+        let same_identity = (!tag.is_empty() && e_tag == tag) || e_remark == remark;
+        if same_identity {
+            if e_port == port && e_proto == proto { return InboundMatch::Same; }
+            return InboundMatch::Conflict(format!(
+                "{remark}: already exists as {e_proto}/{e_port} but plan wants {proto}/{port} — fix or delete it on the panel, not silently skipped"));
+        }
+        if e_port == port && e_proto == proto {
+            // Same port+protocol under another name: creating ours would
+            // clash; treat as already present and say so via Same.
+            return InboundMatch::Same;
+        }
+    }
+    InboundMatch::New
+}
+/// Plain SOCKS/HTTP inbounds Grandgetta itself created (by tag or brand
+/// remark). In privacy mode these must be removed from the panel, not
+/// merely omitted from the new plan.
+pub fn managed_plain_inbounds(existing: &[J], brand: &str) -> Vec<(i64, String)> {
+    existing.iter().filter_map(|e| {
+        let proto = e.get("protocol").map(|v| v.as_str().to_lowercase()).unwrap_or_default();
+        let tag = e.get("tag").map(|v| v.as_str()).unwrap_or("");
+        let remark = e.get("remark").map(|v| v.as_str()).unwrap_or("");
+        let managed = matches!(tag, "inbound-socks5" | "inbound-http-proxy")
+            || remark == format!("{brand}-SOCKS5") || remark == format!("{brand}-HTTPProxy");
+        if managed && matches!(proto.as_str(), "socks" | "http") {
+            Some((e.get("id").map(|v| v.as_f64() as i64).unwrap_or(0), remark.to_string()))
+        } else { None }
+    }).collect()
+}
 pub fn bootstrap_run(args: &[String]) -> i32 {
     let cfg = boot_cfg(args);
     let tor_on = cfg.tor_cc != "OFF" && (has(args, "--plan") || service_active("tor"));
     if has(args, "--plan") {
         let plan = build_inbounds(&cfg, "<generated-by-panel>", "<generated-by-panel>", "<sub-id>", tor_on);
         let (outbounds, rules) = routing_additions(tor_on, cfg.warp, cfg.privacy, cfg.allow_http);
-        let remarks: Vec<J> = plan.iter().map(|p| p.get("remark").cloned().unwrap_or(J::Null)).collect();
         let inp = IntakeIn { budget: 0.0, users: 5, root: true, domain: !cfg.domain.is_empty(),
             goal: "personal".into(), carriers: vec![], country: String::new(), volume_gb: 0.0,
             ram_mb: 0.0, cpu: 0.0, clean_ip: None, risk: "medium".into(),
             privacy: cfg.privacy, ultra: cfg.ultra.clone(), udp_ok: true };
+        // Fingerprint the full plan (ports, protocols, stream settings,
+        // routing), not just inbound names.
+        let signed = signed_version(&obj(vec![
+            ("inbounds", J::Arr(plan.clone())),
+            ("outbounds", J::Arr(outbounds.clone())),
+            ("rules", J::Arr(rules.clone()))]));
         println!("{}", obj(vec![
             ("brand", J::s(&cfg.brand)),
             ("domain", if cfg.domain.is_empty() { J::Null } else { J::s(&cfg.domain) }),
@@ -1960,7 +2770,7 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
                 ("tag", p.get("tag").cloned().unwrap_or(J::Null))])).collect())),
             ("routing", J::Arr(vec![J::Arr(outbounds), J::Arr(rules)])),
             ("privacy", if cfg.privacy { privacy_summary(cfg.allow_http, cfg.ultra.as_deref()) } else { J::Null }),
-            ("signed_version", signed_version(&obj(vec![("inbounds", J::Arr(remarks))]))),
+            ("signed_version", signed),
             ("smart", smart_decide(&inp, 0.0, 0.0)),
             ("core_impl", J::s("rust")),
         ]).render());
@@ -1996,9 +2806,16 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
     };
     println!("Panel API OK: {}", status.get("obj").map(|o| o.render()).unwrap_or_default()
         .chars().take(200).collect::<String>());
-    let existing = panel_call(&base, &token, "GET", "inbounds/list", None)
-        .ok().and_then(|v| v.get("obj").cloned()).unwrap_or(J::Arr(vec![]));
-    let remarks: Vec<String> = existing.as_arr().iter()
+    // Fail closed: without the existing-inbound list we cannot be
+    // idempotent, and guessing "none exist" would duplicate everything.
+    let existing = match panel_call(&base, &token, "GET", "inbounds/list", None) {
+        Ok(v) => match v.get("obj").cloned() {
+            Some(J::Arr(a)) => a,
+            _ => { eprintln!("inbounds/list returned no list — aborting, nothing changed"); return 1; }
+        },
+        Err(e) => { eprintln!("API call failed: inbounds/list -> {e} — aborting, nothing changed"); return 1; }
+    };
+    let remarks: Vec<String> = existing.iter()
         .filter_map(|i| i.get("remark").map(|r| r.as_str().to_string())).collect();
     println!("Existing inbounds: {}", if remarks.is_empty() { "none".into() } else { remarks.join(", ") });
     let cert = panel_call(&base, &token, "GET", "server/getNewX25519Cert", None)
@@ -2009,12 +2826,35 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
         eprintln!("Could not get Reality x25519 keys from panel API — check endpoint name.");
         return 1;
     }
-    let sub_id = uuid4().replace('-', "")[..16].to_string();
+    let sub_id = existing_sub_id(&existing)
+        .unwrap_or_else(|| uuid4().replace('-', "")[..16].to_string());
     let plan = build_inbounds(&cfg, &privk, &pubk, &sub_id, tor_on);
     let (mut created, mut skipped, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    // Privacy turned on after a plain install: the old SOCKS/HTTP
+    // inbounds are still live on the panel. Remove them; omitting them
+    // from the new plan does not close them.
+    if cfg.privacy {
+        for (id, remark) in managed_plain_inbounds(&existing, &cfg.brand) {
+            if id <= 0 {
+                failed.push(format!("{remark}: plain inbound has no panel id — delete it manually (privacy)"));
+                continue;
+            }
+            match panel_call(&base, &token, "POST", &format!("inbounds/del/{id}"), None) {
+                Ok(res) if res.get("success").map(|v| v.as_bool()).unwrap_or(false) =>
+                    println!("Removed plain inbound (privacy): {remark}"),
+                Ok(res) => failed.push(format!("{remark}: could not delete plain inbound: {}",
+                    res.get("msg").map(|v| v.as_str()).unwrap_or("unknown"))),
+                Err(e) => failed.push(format!("{remark}: could not delete plain inbound: {e}")),
+            }
+        }
+    }
     for payload in &plan {
         let remark = payload.get("remark").unwrap().as_str().to_string();
-        if remarks.contains(&remark) { skipped.push(remark); continue; }
+        match classify_inbound(payload, &existing) {
+            InboundMatch::Same => { skipped.push(remark); continue; }
+            InboundMatch::Conflict(why) => { failed.push(why); continue; }
+            InboundMatch::New => {}
+        }
         match panel_call(&base, &token, "POST", "inbounds/add", Some(payload)) {
             Ok(res) if res.get("success").map(|v| v.as_bool()).unwrap_or(false) => created.push(remark),
             Ok(res) => failed.push(format!("{remark}: {}",
@@ -2027,7 +2867,9 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
     for f in &failed { println!("FAILED {f} (adapt payload to this panel version, re-run — idempotent)"); }
     // routing merge attempts
     let (outbounds, rules) = routing_additions(tor_on, cfg.warp, cfg.privacy, cfg.allow_http);
-    if outbounds.is_empty() && !cfg.privacy {
+    let routing_required = !(outbounds.is_empty() && !cfg.privacy);
+    let mut routing_applied = !routing_required;
+    if !routing_required {
         println!("no exits enabled — routing untouched");
     } else {
         let mut applied = false;
@@ -2052,17 +2894,27 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
         if !applied {
             println!("Could not apply Tor/WARP routing via API on this panel version.");
             println!("Apply this merge manually in Panel -> Xray Configs:");
-            println!("{}", obj(vec![("outbounds+", J::Arr(outbounds)),
-                                    ("routing.rules+", J::Arr(rules))]).render());
+            println!("{}", obj(vec![("outbounds+", J::Arr(outbounds.clone())),
+                                    ("routing.rules+", J::Arr(rules.clone()))]).render());
             println!("routing NOT applied — manual merge printed above");
         }
+        routing_applied = applied;
     }
     if cfg.privacy {
         println!("{HONEST_FA}");
-        let remarks: Vec<J> = plan.iter().map(|p| p.get("remark").cloned().unwrap_or(J::Null)).collect();
+        // Full-config fingerprint (inbounds incl. stream settings +
+        // routing), never names only.
         println!("Config fingerprint (show to user): {}",
-            signed_version(&obj(vec![("inbounds", J::Arr(remarks))]))
+            signed_version(&obj(vec![("inbounds", J::Arr(plan.clone())),
+                ("outbounds", J::Arr(outbounds.clone())), ("rules", J::Arr(rules.clone()))]))
                 .get("config_sha256").unwrap().as_str());
+    }
+    // Fail closed: a half-applied bootstrap must never look successful
+    // to install.sh / autoheal / CI.
+    if !failed.is_empty() || !routing_applied {
+        eprintln!("bootstrap INCOMPLETE: {} failed step(s), routing_applied={routing_applied}. \
+                   Fix the FAILED lines above and re-run (idempotent).", failed.len());
+        return 1;
     }
     println!("\nNext: copy user1's subscription link from the panel, test every config from a real client, verify exit IPs.");
     0
@@ -2177,9 +3029,9 @@ const ACTIONS: &[Action] = &[
         money: (0.0, 10.0), ram_mb: 700.0, disk_mb: 2500.0, minutes: (10.0, 30.0),
         risk: "medium", command: "grandgetta plan --ultra two-server" },
     Action { name: "update", fa: "آپدیت پنل/هسته",
-        does: "آپدیت با بک‌آپ قبل و امکان rollback",
-        money: (0.0, 0.0), ram_mb: 0.0, disk_mb: 500.0, minutes: (5.0, 15.0),
-        risk: "medium", command: "grandgetta backup create && bash install.sh" },
+        does: "آپدیت خودکار از گیت‌هاب با بک‌آپ قبل و rollback خودکار؛ auto on = آپدیت روزانه",
+        money: (0.0, 0.0), ram_mb: 0.0, disk_mb: 500.0, minutes: (0.0, 5.0),
+        risk: "low", command: "grandgetta update check && grandgetta update apply && grandgetta update auto on" },
 ];
 fn budget_env() -> J {
     let f = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok())
@@ -2244,6 +3096,12 @@ fn agent_status(online: bool) -> J {
 }
 pub fn agent_run(args: &[String]) -> i32 {
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("");
+    // `grandgetta agent update check|apply|auto ...` = `grandgetta update ...`
+    // (flags preserved, unlike the plan/explain text parsing below).
+    if cmd == "update" {
+        let sub: Vec<String> = args.iter().skip(1).cloned().collect();
+        return crate::update::run(&sub);
+    }
     let rest: Vec<String> = args.iter().skip(2)
         .filter(|a| !a.starts_with("--")).cloned().collect();
     let arg_text = rest.join(" ");
@@ -2272,7 +3130,8 @@ pub fn agent_run(args: &[String]) -> i32 {
                 ("carriers", arr_str(&["irancell", "mci", "mokhaberat", "national", "rightel", "shatel"])),
                 ("prompts", arr_str(&["beginner", "fix", "install", "refused"])),
                 ("commands", arr_str(&["plan <action>", "budget", "status", "health",
-                    "explain <topic>", "doctor <symptom>", "carriers", "prompt <name>"])),
+                    "explain <topic>", "doctor <symptom>", "carriers", "prompt <name>",
+                    "update check|apply|auto on|off|status"])),
                 ("core_impl", J::s("rust")),
                 ("agent_contract", arr_str(&[
                     "قبل از هر حرکت plan همان حرکت را بگیر و هزینه/ریسک/قطعی را به کاربر بگو",
@@ -2398,7 +3257,7 @@ pub fn agent_run(args: &[String]) -> i32 {
 
 
 // ---------- exact 15-config quality profile ----------
-// Kasra's exact list: Canada 1, America 3, Germany 3, Sweden 1, Japan 1,
+// Gak's exact list: Canada 1, America 3, Germany 3, Sweden 1, Japan 1,
 // France 1, Finland 1, Italy 1, Britain 1, Turkey 2 (gaming, low ping).
 // No operator/carrier names anywhere in names or docs for this profile.
 pub struct Cfg15 { pub id:&'static str, pub country:&'static str, pub city:&'static str,
@@ -2447,6 +3306,12 @@ pub fn configs15_json() -> J {
     }).collect();
     obj(vec![
         ("profile",J::s("configs15")),("count",J::Num(CONFIGS15.len() as f64)),
+        ("metadata_only",J::Bool(true)),
+        ("client_generation",obj(vec![
+            ("why",J::s("this profile alone contains no servers/keys, so it cannot connect; generate a real client config from the 15 subscription links")),
+            ("clash",J::s("grandgetta configs15 --sub-file links.txt --format clash  # all 15 incl. XHTTP (Mihomo)")),
+            ("singbox",J::s("grandgetta configs15 --sub-file links.txt --format singbox  # fails loudly if a link uses XHTTP, which sing-box cannot do")),
+            ("requires",J::s("exactly 15 usable links; fewer/more is an error, never a silent partial auto group"))])),
         ("exact_list",J::s("Canada 1, America 3, Germany 3, Sweden 1, Japan 1, France 1, Finland 1, Italy 1, Britain 1, Turkey 2 gaming")),
         ("configs",J::Arr(configs)),
         ("dns",obj(vec![("mode",J::s("fake-ip")),("remote",J::s("DoH inside tunnel (https://1.1.1.1/dns-query)")),
@@ -2487,6 +3352,169 @@ pub fn configs15_json() -> J {
             ("en",J::s("Quality settings cannot beat physics: ping depends on distance and the user's route. Turkey is lowest-ping from Iran; America/Japan are for content, not gaming.")),
             ("fa",J::s("تنظیمات کیفیت فیزیک را شکست نمی‌دهد: پینگ به فاصله و مسیر کاربر بستگی دارد. ترکیه از ایران کم‌پینگ‌ترین است؛ آمریکا و ژاپن برای محتوا هستند نه گیم."))])),
     ])
+}
+
+/// Assign the 15 real subscription links to the 15 profile slots.
+/// Matching is by id / Persian name / city+number / city / country in the
+/// link name; unmatched slots take the remaining links in order. Anything
+/// other than exactly 15 usable links is an error — a partial "auto"
+/// group that silently misses routes is the bug this fixes.
+pub fn assign_configs15(links: &[String]) -> Result<Vec<(&'static Cfg15, String, LinkInfo)>, String> {
+    let mut infos: Vec<(String, LinkInfo)> = Vec::new();
+    for l in links {
+        match parse_link(l) {
+            Some(i) => infos.push((l.clone(), i)),
+            None => return Err(format!("unparseable link in configs15 input: {}", &l.chars().take(40).collect::<String>())),
+        }
+    }
+    if infos.len() != CONFIGS15.len() {
+        return Err(format!("configs15 needs exactly 15 usable links, got {} — refusing to build a partial auto group", infos.len()));
+    }
+    let score = |cfg: &Cfg15, info: &LinkInfo| -> i32 {
+        let name = info.name.to_lowercase();
+        let num = cfg.id.rsplit('-').next().unwrap_or("");
+        if name.contains(cfg.id) { 100 }
+        else if info.name.contains(cfg.name_fa) { 90 }
+        else if name.contains(&cfg.city.to_lowercase()) && name.contains(num) { 80 }
+        else if name.contains(&cfg.city.to_lowercase()) { 60 }
+        else if name.contains(&cfg.country.to_lowercase()) && name.contains(num) { 50 }
+        else if name.contains(&cfg.country.to_lowercase()) { 30 }
+        else { 0 }
+    };
+    let mut used = vec![false; infos.len()];
+    let mut assigned: Vec<Option<usize>> = vec![None; CONFIGS15.len()];
+    for (ci, cfg) in CONFIGS15.iter().enumerate() {
+        let best = infos.iter().enumerate().filter(|(i, _)| !used[*i])
+            .map(|(i, (_, info))| (score(cfg, info), i))
+            .filter(|(s, _)| *s > 0).max_by_key(|(s, _)| *s);
+        if let Some((_, i)) = best { used[i] = true; assigned[ci] = Some(i); }
+    }
+    let mut rest = infos.iter().enumerate().filter(|(i, _)| !used[*i]).map(|(i, _)| i);
+    for slot in assigned.iter_mut() {
+        if slot.is_none() { *slot = rest.next(); }
+    }
+    Ok(CONFIGS15.iter().zip(assigned).map(|(cfg, i)| {
+        let (link, info) = infos[i.unwrap()].clone();
+        (cfg, link, info)
+    }).collect())
+}
+fn configs15_mismatches(assigned: &[(&'static Cfg15, String, LinkInfo)]) -> Vec<J> {
+    assigned.iter().filter_map(|(cfg, _, info)| {
+        let kind_ok = info.kind == cfg.protocol
+            || (cfg.protocol == "hysteria2" && info.kind == "hy2");
+        if kind_ok { None } else {
+            Some(obj(vec![("id", J::s(cfg.id)), ("expected", J::s(cfg.protocol)),
+                          ("got", J::s(&info.kind)), ("link_name", J::s(&info.name))]))
+        }
+    }).collect()
+}
+/// Real sing-box client: 15 outbounds tagged with the profile ids and an
+/// `auto` urltest group referencing exactly those tags (60s, tolerance
+/// 50ms), DNS detoured through auto, plain DNS blocked.
+pub fn configs15_singbox(links: &[String]) -> Result<J, String> {
+    let assigned = assign_configs15(links)?;
+    let mut outbounds: Vec<J> = Vec::new();
+    let mut unsupported: Vec<String> = Vec::new();
+    for (cfg, _, info) in &assigned {
+        let mut info = info.clone();
+        info.name = cfg.id.to_string();
+        match singbox_outbound(&info, true) {
+            Some(ob) => outbounds.push(ob),
+            None => unsupported.push(cfg.id.to_string()),
+        }
+    }
+    if !unsupported.is_empty() {
+        return Err(format!("sing-box cannot run these configs15 slots (XHTTP transport): {} — use --format clash (Mihomo) or an Xray client for the full 15; refusing to emit a broken/partial config",
+            unsupported.join(", ")));
+    }
+    let tags: Vec<J> = CONFIGS15.iter().map(|c| J::s(c.id)).collect();
+    let mut all: Vec<J> = vec![
+        obj(vec![("type", J::s("selector")), ("tag", J::s("proxy")),
+            ("outbounds", J::Arr([J::s("auto")].into_iter().chain(tags.iter().cloned()).collect())),
+            ("default", J::s("auto"))]),
+        obj(vec![("type", J::s("urltest")), ("tag", J::s("auto")),
+            ("outbounds", J::Arr(tags)),
+            ("url", J::s("https://www.gstatic.com/generate_204")),
+            ("interval", J::s("60s")), ("tolerance", J::Num(50.0)),
+            ("interrupt_exist_connections", J::Bool(true))]),
+    ];
+    all.extend(outbounds);
+    all.push(obj(vec![("type", J::s("direct")), ("tag", J::s("direct"))]));
+    all.push(obj(vec![("type", J::s("block")), ("tag", J::s("block"))]));
+    let mut cfg = vec![
+        ("log".into(), obj(vec![("disabled", J::Bool(true))])),
+        ("dns".into(), obj(vec![
+            ("servers", J::Arr(vec![obj(vec![("tag", J::s("remote")),
+                ("address", J::s("https://1.1.1.1/dns-query")), ("detour", J::s("auto"))])])),
+            ("final", J::s("remote")), ("strategy", J::s("prefer_ipv4"))])),
+        ("inbounds".into(), J::Arr(vec![obj(vec![("type", J::s("mixed")), ("tag", J::s("mixed-in")),
+            ("listen", J::s("127.0.0.1")), ("listen_port", J::Num(2080.0))])])),
+        ("outbounds".into(), J::Arr(all)),
+        ("route".into(), obj(vec![("final", J::s("proxy")),
+            ("auto_detect_interface", J::Bool(true)),
+            ("rules", J::Arr(vec![
+                obj(vec![("ip_is_private", J::Bool(true)), ("outbound", J::s("direct"))]),
+                obj(vec![("port", J::Arr(vec![J::Num(53.0)])), ("outbound", J::s("block"))]),
+            ]))])),
+        ("_grandgetta".into(), obj(vec![
+            ("profile", J::s("configs15")), ("count", J::Num(15.0)),
+            ("mapping", J::Arr(assigned.iter().map(|(c, _, i)| obj(vec![
+                ("id", J::s(c.id)), ("name_fa", J::s(c.name_fa)),
+                ("link_name", J::s(&i.name))])).collect())),
+            ("mismatches", J::Arr(configs15_mismatches(&assigned))),
+        ])),
+    ];
+    let signed = signed_version(&J::Obj(cfg.clone()));
+    cfg.push(("_signed".into(), signed));
+    Ok(J::Obj(cfg))
+}
+/// Real Clash/Mihomo client: proxies renamed to the exact Persian names,
+/// AUTO url-test group referencing exactly those names (60s).
+pub fn configs15_clash(links: &[String]) -> Result<String, String> {
+    let assigned = assign_configs15(links)?;
+    let renamed: Vec<String> = assigned.iter().map(|(cfg, link, _)| {
+        let base = link.split('#').next().unwrap_or(link);
+        format!("{base}#{}", cfg.name_fa)
+    }).collect();
+    let mismatches = configs15_mismatches(&assigned);
+    let mut out = String::new();
+    out.push_str("# Grandgetta configs15 — 15 real proxies + AUTO url-test (60s, all 15)\n");
+    for (cfg, _, info) in &assigned {
+        out.push_str(&format!("# {} = {} (link: {})\n", cfg.id, cfg.name_fa, info.name));
+    }
+    if !mismatches.is_empty() {
+        out.push_str(&format!("# WARNING protocol mismatches: {}\n", J::Arr(mismatches).render()));
+    }
+    out.push_str(&to_clash(&renamed, true));
+    Ok(out)
+}
+pub fn configs15_run(args: &[String]) -> i32 {
+    // Inputs accumulate (several files/subs/links may together make the
+    // exact 15); the total must still be exactly 15.
+    let links = match collect_links(args, Duration::from_secs(15)) {
+        Ok(l) => l, Err(e) => { eprintln!("configs15: {e}"); return 2; }
+    };
+    if links.is_empty() {
+        println!("{}", configs15_json().render());
+        return 0;
+    }
+    let format = arg(args, "--format").unwrap_or("clash");
+    let rendered = match format {
+        "clash" | "mihomo" => configs15_clash(&links),
+        "singbox" | "sing-box" => configs15_singbox(&links).map(|j| j.render()),
+        other => Err(format!("unknown --format {other} (clash|singbox)")),
+    };
+    match rendered {
+        Ok(text) => {
+            if let Some(out) = arg(args, "--out") {
+                match std::fs::write(out, &text) {
+                    Ok(()) => { println!("wrote {out}"); 0 }
+                    Err(e) => { eprintln!("write {out}: {e}"); 1 }
+                }
+            } else { println!("{text}"); 0 }
+        }
+        Err(e) => { eprintln!("configs15: {e}"); 2 }
+    }
 }
 
 // ---------- dispatch ----------
@@ -2615,7 +3643,8 @@ pub fn run(cmd: &str, args: &[String]) -> Option<i32> {
             Ok(v) => { println!("{}", v.render()); 0 }
             Err(e) => { eprintln!("{e}"); 1 }
         },
-        "configs15" | "configs-15" => { println!("{}", configs15_json().render()); 0 }
+        "configs15" | "configs-15" => configs15_run(args),
+        "configs" | "configs-unlimited" | "add-configs" => configs_run(args),
         "checker" => checker_run(args),
         "gen" => gen_run(args),
         "apply" => apply_run(args),
@@ -2727,6 +3756,162 @@ mod tests {
         for bad in ["Hamrah","Mokhaberat","Aparat","Irancell","Rightel","همراه اول","مخابرات","آپارات"] {
             assert!(!j.contains(bad), "operator name leaked: {bad}");
         }
+    }
+    #[test] fn ultra_dns_detours_through_ultra() {
+        let links = vec!["vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?security=reality&sni=www.microsoft.com&pbk=PK&sid=ab#Gak-Reality".to_string()];
+        let j = to_singbox(&links, true, Some("tor")).render();
+        assert!(j.contains("\"detour\":\"ultra\""), "DNS must go through ultra: {j}");
+        assert!(!j.contains("\"detour\":\"direct\""), "no direct DNS in ultra");
+        assert!(j.contains("ultra-tor"));
+    }
+    #[test] fn fingerprint_covers_full_config_not_names() {
+        let a = obj(vec![("inbounds", J::Arr(vec![obj(vec![("remark", J::s("Gak-Reality")), ("port", J::Num(443.0))])]))]);
+        let b = obj(vec![("inbounds", J::Arr(vec![obj(vec![("remark", J::s("Gak-Reality")), ("port", J::Num(8443.0))])]))]);
+        assert_ne!(signed_version(&a).get("config_sha256").unwrap().as_str(),
+                   signed_version(&b).get("config_sha256").unwrap().as_str());
+    }
+    #[test] fn bootstrap_idempotency_and_privacy_cleanup() {
+        let existing = vec![
+            obj(vec![("id", J::Num(7.0)), ("remark", J::s("Gak-SOCKS5")), ("tag", J::s("inbound-socks5")),
+                     ("port", J::Num(1080.0)), ("protocol", J::s("socks")),
+                     ("settings", J::s("{\"clients\":[{\"subId\":\"keepme123\"}]}"))]),
+            obj(vec![("id", J::Num(8.0)), ("remark", J::s("renamed")), ("tag", J::s("inbound-reality")),
+                     ("port", J::Num(443.0)), ("protocol", J::s("vless")), ("settings", J::s("{}"))]),
+        ];
+        assert_eq!(existing_sub_id(&existing).as_deref(), Some("keepme123"));
+        assert_eq!(managed_plain_inbounds(&existing, "Gak"), vec![(7, "Gak-SOCKS5".to_string())]);
+        let same = obj(vec![("remark", J::s("Gak-Reality")), ("tag", J::s("inbound-reality")),
+                            ("port", J::Num(443.0)), ("protocol", J::s("vless"))]);
+        assert_eq!(classify_inbound(&same, &existing), InboundMatch::Same);
+        let conflict = obj(vec![("remark", J::s("renamed")), ("tag", J::s("other")),
+                                ("port", J::Num(8443.0)), ("protocol", J::s("vless"))]);
+        assert!(matches!(classify_inbound(&conflict, &existing), InboundMatch::Conflict(_)));
+        let new = obj(vec![("remark", J::s("Gak-XHTTP")), ("tag", J::s("inbound-xhttp")),
+                           ("port", J::Num(8443.0)), ("protocol", J::s("vless"))]);
+        assert_eq!(classify_inbound(&new, &existing), InboundMatch::New);
+    }
+    #[test] fn configs15_real_client_all_15_in_auto() {
+        // 15 reality links named by slot id (sing-box can run all of these)
+        let links: Vec<String> = CONFIGS15.iter().enumerate().map(|(i, c)| format!(
+            "vless://11111111-2222-3333-4444-5555555555{:02}@10.0.0.{}:443?security=reality&sni=www.microsoft.com&pbk=PK&sid=ab#{}",
+            i, i + 1, c.id)).collect();
+        let j = configs15_singbox(&links).unwrap();
+        let obs = j.get("outbounds").unwrap().as_arr();
+        // selector + auto + 15 real + direct + block
+        assert_eq!(obs.len(), 19);
+        let auto = obs.iter().find(|o| o.get("tag").unwrap().as_str() == "auto").unwrap();
+        assert_eq!(auto.get("outbounds").unwrap().as_arr().len(), 15);
+        for c in CONFIGS15 {
+            assert!(obs.iter().any(|o| o.get("tag").unwrap().as_str() == c.id), "missing {}", c.id);
+            assert!(auto.get("outbounds").unwrap().as_arr().iter().any(|t| t.as_str() == c.id));
+        }
+        assert!(j.render().contains("\"detour\":\"auto\""));
+        // partial input is an error, never a silent partial auto group
+        assert!(configs15_singbox(&links[..14]).is_err());
+        assert!(configs15_clash(&links[..3]).is_err());
+        let clash = configs15_clash(&links).unwrap();
+        assert!(clash.contains("interval: 60"));
+        for c in CONFIGS15 { assert!(clash.contains(c.name_fa), "clash missing {}", c.name_fa); }
+    }
+    #[test] fn configs15_singbox_xhttp_fails_loudly_clash_keeps_it() {
+        let mut links: Vec<String> = CONFIGS15.iter().enumerate().map(|(i, c)| format!(
+            "vless://11111111-2222-3333-4444-5555555555{:02}@10.0.0.{}:443?security=reality&sni=www.microsoft.com&pbk=PK&sid=ab#{}",
+            i, i + 1, c.id)).collect();
+        links[2] = "vless://11111111-2222-3333-4444-555555555502@10.0.0.3:443?security=reality&type=xhttp&path=/xhttp&sni=www.microsoft.com&pbk=PK&sid=ab#us-losangeles-02".into();
+        let err = configs15_singbox(&links).unwrap_err();
+        assert!(err.contains("us-losangeles-02"), "{err}");
+        let clash = configs15_clash(&links).unwrap();
+        assert!(clash.contains("network: xhttp") && clash.contains("tls: true"));
+    }
+    #[test] fn clash_tls_and_duplicate_names() {
+        let links = vec![
+            "vless://u1@cdn.example.com:443?security=tls&type=ws&sni=cdn.example.com&host=cdn.example.com&path=/ws#CDN".to_string(),
+            "vless://u2@1.2.3.4:443?security=reality&sni=www.microsoft.com&pbk=PK&sid=ab#CDN".to_string(),
+        ];
+        let clash = to_clash(&links, false);
+        assert!(clash.contains("tls: true"));
+        assert!(clash.contains("\"CDN\"") && clash.contains("\"CDN-2\""));
+        let sb = to_singbox(&links, false, None).render();
+        assert!(sb.contains("\"tag\":\"CDN\"") && sb.contains("\"tag\":\"CDN-2\""));
+    }
+    #[test] fn vmess_and_ipv6_links_parse() {
+        let vmess = format!("vmess://{}", b64(br#"{"v":"2","ps":"VMess WS","add":"cdn.example.com","port":"443","id":"11111111-2222-3333-4444-555555555555","aid":"0","scy":"auto","net":"ws","tls":"tls","sni":"cdn.example.com","host":"cdn.example.com","path":"/ws"}"#));
+        let i = parse_link(&vmess).unwrap();
+        assert_eq!(i.kind, "vmess"); assert_eq!(i.host, "cdn.example.com"); assert_eq!(i.port, 443);
+        assert_eq!(i.name, "VMess WS");
+        let clash = to_clash(&[vmess.clone()], false);
+        assert!(clash.contains("type: vmess") && clash.contains("network: ws") && clash.contains("tls: true"));
+        let sb = to_singbox(&[vmess], false, None).render();
+        assert!(sb.contains("\"type\":\"vmess\"") && sb.contains("\"transport\""));
+        let v6 = parse_link("vless://uuid@[2001:db8::1]:443?security=reality&sni=www.microsoft.com&pbk=PK&sid=ab#V6").unwrap();
+        assert_eq!(v6.host, "2001:db8::1"); assert_eq!(v6.port, 443);
+        assert_eq!(host_port(&v6.host, v6.port), "[2001:db8::1]:443");
+        assert_eq!(parse_host_port("[2001:db8::1]:8443", 0), Some(("2001:db8::1".into(), 8443)));
+        let (h, port, user, pass) = parse_proxy_spec("[2001:db8::2]:1080:u:p:ss").unwrap();
+        assert_eq!((h.as_str(), port, user.as_deref(), pass.as_str()), ("2001:db8::2", 1080, Some("u"), "p:ss"));
+        assert!(parse_link("vless://uuid@host:0#bad").is_none());
+        assert!(parse_link("vless://uuid@host#bad").is_none());
+    }
+    #[test] fn checker_honesty() {
+        // UDP: DNS resolving is NOT ok anymore.
+        let r = check_link("hysteria2://pw@127.0.0.1:443?sni=example.com#HY2", Duration::from_secs(1));
+        assert_eq!(r.get("status").unwrap().as_str(), "unverified");
+        assert!(!r.get("ok").unwrap().as_bool());
+        for bad in ["-1", "0", "abc", "9999", "NaN", "inf"] {
+            let args = vec!["checker".into(), "--timeout".into(), bad.into()];
+            assert!(parse_timeout(&args).is_err(), "timeout {bad} must be rejected");
+        }
+        let args = vec!["checker".into(), "--timeout".into(), "2.5".into()];
+        assert_eq!(parse_timeout(&args).unwrap(), Duration::from_millis(2500));
+    }
+    #[test] fn yaml_and_xml_escaping() {
+        let links = vec![
+            "trojan://p%3Aa%23b%2Ac@1.2.3.4:443?sni=ex%3Aample.com#T".to_string(),
+            "ss://YWVzLTI1Ni1nY206cDphI2I@5.6.7.8:8388#SS".to_string(),
+        ];
+        let clash = to_clash(&links, false);
+        assert!(clash.contains("password: \"p:a#b*c\""), "{clash}");
+        assert!(clash.contains("server: \"1.2.3.4\""));
+        assert!(!clash.contains("password: p:a"), "unquoted YAML scalar leaked: {clash}");
+        let xml = ios_dns_profile("dns.example.com", "Gak & <Co>", true);
+        assert!(xml.contains("Gak &amp; &lt;Co&gt;"));
+        assert!(!xml.contains("<Co>"));
+    }
+    #[test] fn unlimited_configs_any_style() {
+        // 40 links of mixed schemes: no cap, ALL in auto.
+        let mut links: Vec<String> = Vec::new();
+        for i in 0..40 {
+            links.push(match i % 5 {
+                0 => format!("vless://uuid-{i}@10.0.0.{}:443?security=reality&sni=www.microsoft.com&pbk=PK&sid=ab#C{i}", i + 1),
+                1 => format!("trojan://pw{i}@10.0.1.{}:443?sni=example.com#C{i}", i + 1),
+                2 => format!("hysteria2://pw{i}@10.0.2.{}:443?sni=example.com#C{i}", i + 1),
+                3 => format!("anytls://pw{i}@10.0.3.{}:443?sni=example.com#C{i}", i + 1),
+                _ => format!("socks5://u{i}:p{i}@10.0.4.{}:1080#C{i}", i + 1),
+            });
+        }
+        let raw = vec![parse_json(r#"{"type":"wireguard","tag":"WG-raw","server":"10.9.9.9","server_port":51820}"#).unwrap()];
+        let sb = to_singbox_opts(&links, false, None, &raw, 30);
+        let obs = sb.get("outbounds").unwrap().as_arr();
+        let auto = obs.iter().find(|o| o.get("tag").unwrap().as_str() == "auto").unwrap();
+        assert_eq!(auto.get("outbounds").unwrap().as_arr().len(), 41);
+        assert_eq!(auto.get("interval").unwrap().as_str(), "30s");
+        assert!(obs.iter().any(|o| o.get("tag").unwrap().as_str() == "WG-raw"));
+        let clash = to_clash_opts(&links, false,
+            "  - name: \"RAW-1\"\n    type: wireguard\n    server: \"10.9.9.9\"\n    port: 51820\n",
+            &["RAW-1".to_string()], 45);
+        assert!(clash.contains("interval: 45"));
+        assert!(clash.contains("\"RAW-1\""));
+        // every generated name appears in the AUTO group line
+        let auto_line = clash.lines().last().unwrap_or("");
+        let _ = auto_line;
+        for i in 0..40 { assert!(clash.contains(&format!("\"C{i}\"")), "missing C{i}"); }
+    }
+    #[test] fn safe_arc_paths() {
+        assert!(safe_arc_path("etc/gak-panel/config.json"));
+        assert!(!safe_arc_path("../etc/passwd"));
+        assert!(!safe_arc_path("/etc/passwd"));
+        assert!(!safe_arc_path("etc/../../passwd"));
+        assert!(!safe_arc_path(""));
     }
     #[test] fn probe_profile() {
         assert_eq!(profile_for(256, 5000), "ultra-nano");

@@ -17,6 +17,38 @@ sudo bash install.sh
 بعد از نصب، اطلاعات ورود در `/root/gak-panel-summary.txt` است (chmod 600).
 این فایل را هرگز در چت یا گیت نفرست.
 
+## نصب بدون روت (بدون sudo)
+اگر روت نداری (سرور رایگان)، همان `bash install.sh` بدون sudo خودش به
+حالت بدون‌روت می‌رود؛ نیازی به apt/dnf/apk نیست. یا مستقیم:
+```bash
+bash scripts/gak_user_mode.sh install
+bash scripts/gak_user_mode.sh start
+bash scripts/gak_user_mode.sh status
+bash scripts/gak_user_mode.sh stop
+```
+حتی با یک خط هم می‌شود (فایل‌های ریپو زیر خانه‌ات دانلود می‌شوند):
+```bash
+curl -fsSL https://raw.githubusercontent.com/tastk90/grandgetta/main/install.sh | bash
+```
+همه‌چیز در `~/.gak-panel` نصب می‌شود و پنل روی
+`http://127.0.0.1:12053` است (پورت با `GAK_PANEL_PORT` عوض می‌شود؛ برای
+دسترسی از بیرون `GAK_PANEL_BIND=0.0.0.0` بگذار — توکن ورود خودکار در
+`~/.gak-panel/etc/panel-token` ساخته می‌شود). همهٔ پورت‌ها بالای 1024
+هستند. باینری خودش گرفته می‌شود (نسخهٔ آمادهٔ ریلیز، وگرنه ساخت با
+cargo/go، وگرنه rustup بدون روت) و نیازی به cargo نیست. این فقط پنل
+نیست، VPN واقعی است: باینری رسمی sing-box بدون روت دانلود می‌شود،
+UUID و کلید Reality ساخته می‌شود (در نصب مجدد عوض نمی‌شود) و لینک
+کاربر در `~/.gak-panel/etc/client-link.txt` می‌نشیند (پورت Reality
+یعنی 18443، با `GAK_REALITY_PORT` قابل تغییر؛ `GAK_HOST` را آی‌پی یا
+دامنهٔ سرورت بگذار؛ با `GAK_NO_SINGBOX=1` رد می‌شود). برای زنده ماندن
+بعد از ری‌استارت: یونیت systemd --user اگر باشد، وگرنه keepalive کرون
+(@reboot و هر ۵ دقیقه)، وگرنه خط دقیق برای اضافه کردن چاپ می‌شود.
+
+محدودیت‌های صادقانه: بدون روت یعنی بدون BBR، فایروال و fail2ban
+(قابلیت‌های کرنل/روت) و بدون پورت 443 مگر اینکه ارائه‌دهنده آن را
+فوروارد کند. هاست اشتراکی‌ای که پروسه‌های طولانی را می‌کشد اصلاً
+نمی‌تواند پروکسی اجرا کند.
+
 ## حالت‌های نصب
 ```bash
 sudo GAK_PRIVACY=1 bash install.sh

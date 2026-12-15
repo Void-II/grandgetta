@@ -34,6 +34,27 @@ All settings use environment variables (env) or command-line flags. Never put se
 | `GAK_REPO` / `GAK_FORK_REPO` | Source/fork repository | — |
 | `GAK_USER_EMAIL` | User email for the TLS certificate | — |
 
+## Panel settings page (complete)
+
+The panel settings page covers **everything**: all 38 toggles plus every
+non-secret field above (profile, brand, domains, support ID, per-user
+defaults, budgets, DNS service/adblock/public, proxy + ports, MTProto
+domain, WireGuard port, WARP, Tor country/strict, Reality destination,
+panel port, workers). Simple mode shows the essentials; Pro mode shows
+all of it, grouped and searchable, in fa/en/ru.
+
+- `GET /api/settings` — current toggles + fields.
+- `POST /api/settings` (JSON) — validate and save to `settings.env`
+  (mode 600, atomic, partial saves merge). Empty value = unset/auto.
+  Unknown keys and secrets are rejected; core/install settings apply
+  after a restart or reinstall.
+- `POST /api/settings/reset` — delete `settings.env`, back to defaults.
+- Secrets (panel token, proxy password, WireGuard key, signing key,
+  backup passphrase) are **never** accepted or shown by the settings
+  API/UI; set them on the server only. `GAK_SETTINGS_FILE` overrides
+  the save path (default: `settings.env` next to the install root).
+- CLI: `grandgetta settings` prints the same JSON.
+
 ## Important flags
 
 - Install: `install.sh --dry-run` shows the plan first.

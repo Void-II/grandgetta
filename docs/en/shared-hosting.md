@@ -25,4 +25,4 @@ grandgetta shared-hosting          # plan as JSON
 grandgetta shared-hosting --wsgi   # WSGI shim to merge into www/app.py
 ```
 Then restart the site in the alwaysdata admin. Live example:
-`https://kasra-jamali.alwaysdata.net/grandgetta`
+`https://<your-account>.alwaysdata.net/grandgetta`
