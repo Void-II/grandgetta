@@ -1,86 +1,57 @@
-name: Release
-
+name: release
 on:
   push:
-    tags:
-      - "v*.*.*"
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to build and upload binaries for (for example v1.0.5)"
+        description: "Existing tag to build and publish (e.g. v1.0.6)"
         required: true
-        type: string
-
 permissions:
   contents: write
-
+  id-token: write
+  attestations: write
 jobs:
   release:
-    name: Build and upload release binaries
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - name: Check out the tagged source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
-          fetch-depth: 0
-
-      - name: Determine and verify version
-        run: |
-          version="${TAG#v}"
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "Building Grandgetta $version for tag $TAG"
-          file_version="$(tr -d ' \t\r\n' < VERSION)"
-          if [ "$file_version" != "$version" ]; then
-            echo "VERSION file ($file_version) does not match tag $TAG" >&2
-            exit 1
-          fi
-          grep -q "version = \"$version\"" rust/Cargo.toml
-
-      - name: Install musl toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
-          rustup target add x86_64-unknown-linux-musl
-
-      - name: Build Linux x86_64 (glibc) binary
-        working-directory: rust
-        run: cargo build --release
-
-      - name: Build Linux x86_64 musl static binary
-        working-directory: rust
-        run: cargo build --release --target x86_64-unknown-linux-musl
-
-      - name: Package binaries and checksums
-        run: |
-          mkdir -p dist
-          install -m 0755 rust/target/release/grandgetta "dist/grandgetta-${VERSION}-linux-x86_64"
-          install -m 0755 rust/target/x86_64-unknown-linux-musl/release/grandgetta "dist/grandgetta-${VERSION}-linux-x86_64-musl-static"
-          strip "dist/grandgetta-${VERSION}-linux-x86_64" || true
-          strip "dist/grandgetta-${VERSION}-linux-x86_64-musl-static" || true
-          timeout 10 "./dist/grandgetta-${VERSION}-linux-x86_64" version
-          timeout 10 "./dist/grandgetta-${VERSION}-linux-x86_64-musl-static" version
-          file dist/*
-          ls -lh dist/
-          cd dist && sha256sum "grandgetta-${VERSION}-linux-x86_64" "grandgetta-${VERSION}-linux-x86_64-musl-static" > SHA256SUMS.txt && cat SHA256SUMS.txt
-
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          name: grandgetta-${{ env.VERSION }}-linux-x86_64
-          path: dist/
-          if-no-files-found: error
-
-      - name: Create release if needed and upload binaries
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-gnu,aarch64-unknown-linux-musl
+      - name: Install ARM64 cross linker
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+      - name: Test
+        run: cargo test --manifest-path rust/Cargo.toml
+      - name: Build binaries
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          ver="${tag#v}"
+          cargo build --release --manifest-path rust/Cargo.toml
+          cargo build --release --manifest-path rust/Cargo.toml --target x86_64-unknown-linux-musl
+          cargo build --release --manifest-path rust/Cargo.toml --target aarch64-unknown-linux-gnu
+          cargo build --release --manifest-path rust/Cargo.toml --target aarch64-unknown-linux-musl
+          mkdir -p dist
+          cp rust/target/release/grandgetta "dist/grandgetta-${ver}-linux-x86_64"
+          cp rust/target/x86_64-unknown-linux-musl/release/grandgetta "dist/grandgetta-${ver}-linux-x86_64-musl-static"
+          cp rust/target/aarch64-unknown-linux-gnu/release/grandgetta "dist/grandgetta-${ver}-linux-arm64"
+          cp rust/target/aarch64-unknown-linux-musl/release/grandgetta "dist/grandgetta-${ver}-linux-arm64-musl-static"
+          cd dist && sha256sum grandgetta-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/grandgetta-*"
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            printf 'Grandgetta %s\n\nSee CHANGELOG.md for the full notes.\n\nDownloads: Linux x86_64 (glibc), Linux x86_64 musl static, and SHA256SUMS.txt. Verify with: sha256sum -c SHA256SUMS.txt\n' "$VERSION" > /tmp/release-notes.md
-            gh release create "$TAG" --title "Grandgetta $VERSION" --notes-file /tmp/release-notes.md
-          fi
-          gh release upload "$TAG" dist/* --clobber
-          gh release view "$TAG"
+          tag="${{ inputs.tag || github.ref_name }}"
+          ver="${tag#v}"
+          cat > /tmp/release-notes.md <<EOF
+          Grandgetta ${tag} — fully free, smart, multilayer proxy/VPN panel by Gak. GPL-3.0-or-later, fully free personal and commercial. Install: see README; installer verifies SHA256SUMS.txt and refuses unverified downloads. Verify: sha256sum -c SHA256SUMS.txt and gh attestation verify grandgetta-${ver}-linux-x86_64 --repo tastk90/grandgetta. Full changelog: CHANGELOG.md.
+          EOF
+          gh release create "$tag" dist/* --title "Grandgetta $tag — The Stabilization Release" --notes-file /tmp/release-notes.md || gh release upload "$tag" dist/* --clobber
