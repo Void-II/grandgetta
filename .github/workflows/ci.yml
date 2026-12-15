@@ -36,7 +36,7 @@ jobs:
           echo "VERSION=$version"
           test -n "$version"
           grep -q "version = \"$version\"" rust/Cargo.toml
-          grep -q "^## \[$version\]" CHANGELOG.md
+          grep -q "^## v$version" CHANGELOG.md
 
       - name: Build Rust core (release)
         working-directory: rust
