@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Grandgetta — Control the chaos</title>
 <meta name="description" content="Grandgetta is a smart, lightweight, fully free management layer for proxy/VPN servers — built for weak and no-root servers.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,500,0,0&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -38,32 +41,32 @@
   <h2>Why Grandgetta</h2>
   <div class="grid">
     <div class="card">
-      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6l7-3z"/></svg>
+      <span class="material-symbols-rounded icon" aria-hidden="true">shield</span>
       <h3>Fail closed, never leak</h3>
       <p>Privacy mode blocks plain HTTP and plain DNS, and when no route is valid it blocks instead of falling back to direct.</p>
     </div>
     <div class="card">
-      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l6-6-6-6M12 19h8"/></svg>
+      <span class="material-symbols-rounded icon" aria-hidden="true">terminal</span>
       <h3>Weak and no-root first</h3>
       <p>Ultra-nano profiles for 128–384 MB servers, user-space install without root, cgroup-aware resource detection, one small Rust binary.</p>
     </div>
     <div class="card">
-      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+      <span class="material-symbols-rounded icon" aria-hidden="true">monitor_heart</span>
       <h3>Honest health</h3>
       <p>Panel and core health, config validity, DNS and outbound checks reported separately — verified, unverified and failed are different words.</p>
     </div>
     <div class="card">
-      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-4.5-9.5-9C1 8.5 3 5 6.5 5c2 0 3.5 1 5.5 3 2-2 3.5-3 5.5-3C21 5 23 8.5 21.5 12 19 16.5 12 21 12 21z"/></svg>
+      <span class="material-symbols-rounded icon" aria-hidden="true">favorite</span>
       <h3>Fully free forever</h3>
       <p>Personal and commercial use, GPL-3.0-or-later. No paid tier, no per-server fee, no user cap — ever.</p>
     </div>
     <div class="card">
-      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v5h-5"/></svg>
+      <span class="material-symbols-rounded icon" aria-hidden="true">sync</span>
       <h3>Auto-switching configs</h3>
       <p>All configs in one auto group with health checks; the fastest healthy route wins and switches automatically when a network filters it.</p>
     </div>
     <div class="card">
-      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+      <span class="material-symbols-rounded icon" aria-hidden="true">lock</span>
       <h3>Encrypted backups</h3>
       <p>Scheduled backups are encrypted and authenticated (PBKDF2 + HMAC), secrets are redacted from errors, sensitive files are 0600.</p>
     </div>
