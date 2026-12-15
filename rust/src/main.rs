@@ -1,4 +1,4 @@
-//! Grandgetta v1.0.2 — Rust core. Fast, low-RAM replacement for the
+//! Grandgetta v1.0.3 — Rust core. Fast, low-RAM replacement for the
 //! shell agent logic.
 //!
 //! Optimized: static toggle registry (zero allocation to build it),

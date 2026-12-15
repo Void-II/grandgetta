@@ -6,7 +6,7 @@
 
 **پنل هوشمند، کاملاً رایگان و چندلایهٔ پروکسی/VPN — ساختهٔ Gak**
 
-[![Version](https://img.shields.io/badge/version-v1.0.2-blue)](VERSION)
+[![Version](https://img.shields.io/badge/version-v1.0.3-blue)](VERSION)
 [![Free](https://img.shields.io/badge/free-for%20everyone-brightgreen)](LICENSE.md)
 [![Stars](https://img.shields.io/github/stars/tastk90/grandgetta?style=social)](https://github.com/tastk90/grandgetta/stargazers)
 [![Languages](https://img.shields.io/badge/fa%20%7C%20en%20%7C%20ru-3%20languages-orange)](README.en.md)
@@ -63,7 +63,7 @@ grandgetta intake-full
   [docs/fa/configuration.md](docs/fa/configuration.md).
 - **خودترمیمی:** چکر واقعی + autoheal، بک‌آپ رمزنگاری‌شده و مهاجرت یک‌دستوری،
   اعمال امن probe → plan → apply → verify → rollback با dry-run پیش‌فرض.
-- **رابط اصلی ثنایی (3x-ui):** دقیقاً همان UI داخل خود 3x-ui، بدون تم سفارشی — موقت، تا UI نهایی Grandgetta طراحی شود.
+- **پنل مستقل Rust** با رابط فارسی، جست‌وجو و فیلتر مسیرها و داشبورد زندهٔ سرور. نصب با روت از رابط اصلی ثنایی (3x-ui) استفاده می‌کند.
 
 ## پروفایل‌ها
 
