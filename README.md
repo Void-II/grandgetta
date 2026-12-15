@@ -21,7 +21,7 @@
 
 **Fully free for everyone** — personal and commercial use alike, no paid tier, no per-server fee, no user cap from us. Please keep the Gak credit / “Powered by Grandgetta”.
 
-Grandgetta is a smart, agent-friendly proxy/VPN panel with its own Rust core and exact DLN Liquid Circle UI (not the Sanaei panel UI). The optional root installer can set up the GPL-3.0 3x-ui core underneath; see [LICENSE.md](LICENSE.md). Current version: **v1.0.2** (see [CHANGELOG.md](CHANGELOG.md) and [Releases](https://github.com/tastk90/grandgetta/releases)).
+Grandgetta is a smart, agent-friendly proxy/VPN panel with its own Rust core. For now the panel UI is the **original Sanaei 3x-ui UI**, exactly as shipped inside 3x-ui with no custom theme on top, until the final Grandgetta UI is designed. The optional root installer can set up the GPL-3.0 3x-ui core underneath; see [LICENSE.md](LICENSE.md). Current version: **v1.0.2** (see [CHANGELOG.md](CHANGELOG.md) and [Releases](https://github.com/tastk90/grandgetta/releases)).
 
 ## Highlights
 
@@ -31,7 +31,7 @@ Grandgetta is a smart, agent-friendly proxy/VPN panel with its own Rust core and
 - **Protocols**: Reality, XHTTP, gRPC, Trojan, Shadowsocks 2022, Hysteria2, WireGuard, TUIC v5 (client export), MTProto, SOCKS5+HTTP proxy, encrypted DNS.
 - **Safe apply**: modular idempotent probe → plan → apply → verify → rollback, dry-run by default, snapshot before apply, auto-rollback on verify failure, irreversible steps need explicit confirmation, secrets never in plans/logs.
 - **Self-healing**: real checker + autoheal (DNS, SNI rotation, failover, load shedding), encrypted backup + one-command migration.
-- **Exact DLN Liquid Circle UI**: liquid usage circle, glass cards, floating dock, Vazirmatn, SVG icons, dark/light; panel, subscription page and intro site identical.
+- **Original Sanaei 3x-ui panel UI**: stock, unchanged, no custom theme layer (temporary, until the final Grandgetta UI is designed).
 
 ## Documentation
 
