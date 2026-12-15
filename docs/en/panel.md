@@ -1,15 +1,17 @@
 # Panel
 
 ## Layout
-- **Admin panel** (`ui/preview.html`, also `/admin`): distinct small
-  dashboard with live data from the Rust API — health, exact RSS,
-  load, active toggles, the exact 15 configs, auto-switch status.
-  No sample/fake data.
-- **Subscription page + intro site**: Gak's exact **DLN Liquid
-  Circle** UI. It has ONE source file, `docs/index.html`;
-  `ui/subscription.html` is a tiny loader and the Rust panel server
-  serves `docs/index.html` for the subscription route. No duplicated
-  179 KB copies. It is not the Sanaei/3x-ui panel UI.
+- **Panel UI**: the **original Sanaei 3x-ui UI**, exactly as shipped
+  inside 3x-ui (root install), with no custom Grandgetta theme on
+  top — temporary, until the final Grandgetta UI is designed.
+  `scripts/apply-theme.sh` now applies nothing and only warns about
+  old theme leftovers; `ui/gak-theme.css` is intentionally empty.
+- **Standalone status pages** (`ui/preview.html` at `/` and `/admin`,
+  `ui/subscription.html`): only for the no-root/shared-hosting Rust
+  core, which has no 3x-ui of its own. Plain live data from the Rust
+  API — health, exact RSS, load, active toggles, the exact 15
+  configs, auto-switch status. No sample/fake data, no custom theme.
+- **Intro site**: `docs/index.html`.
 
 ## Auto-switch
 The `auto` urltest/url-test group is first in sing-box/clash subs and
@@ -21,8 +23,8 @@ CDN/Vision/Direct routes from auto.
 ## API (Rust core, `grandgetta serve`)
 | Route | What it returns |
 |---|---|
-| `/` or `/admin` | Admin panel (distinct) |
-| `/subscription.html` | Exact DLN Liquid Circle UI |
+| `/` or `/admin` | Standalone status page (Rust core) |
+| `/subscription.html` | Standalone subscription list (exact 15 configs) |
 | `/api/health` | `{"ok":true,"core":"rust"}` |
 | `/api/system` | Exact live RSS, system RAM, load, uptime |
 | `/api/toggles` | All 38 resolved toggles as JSON |

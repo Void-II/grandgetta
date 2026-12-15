@@ -697,12 +697,10 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str) -> std::io
         ("200 OK", "application/json", Arc::new(HEALTH_BODY.to_vec()), "no-store")
     } else {
         let rel = if path == "/" || path == "/admin" { "preview.html" } else { path.trim_start_matches('/') };
-        // Admin panel (preview.html) is distinct; the exact DLN Liquid
-        // Circle UI has ONE source (docs/index.html) served for the
-        // subscription route — no 179 KB copies in ui/.
-        let (key, file) = if rel == "subscription.html" && root.join("../docs/index.html").exists() {
-            (rel.to_string(), root.join("../docs/index.html"))
-        } else if let Some(asset) = rel.strip_prefix("assets/") {
+        // Panel UI is the original Sanaei 3x-ui UI (root install);
+        // this standalone core only serves its plain status pages
+        // (ui/preview.html, ui/subscription.html) — no custom theme.
+        let (key, file) = if let Some(asset) = rel.strip_prefix("assets/") {
             (rel.to_string(), root.join("../assets").join(asset))
         } else {
             (rel.to_string(), root.join(rel))

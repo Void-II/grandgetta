@@ -206,11 +206,12 @@ install_user() {
   chmod +x "$BASE/bin/grandgetta"
   mkdir -p "$BASE/ui" "$BASE/assets" "$BASE/docs"
   cp -a "$src/ui/." "$BASE/ui/"
-  # Exact DLN subscription UI lives in docs/index.html (single source);
-  # the panel serves it for /subscription.html from ../docs/index.html.
-  # Fail loudly instead of silently shipping a 404 subscription page.
-  if [ ! -s "$src/docs/index.html" ]; then
-    echo "docs/index.html missing in $src — subscription UI would 404; aborting install" >&2; return 1
+  # Panel UI is the original Sanaei 3x-ui UI (root install). This
+  # no-root core serves its plain status/subscription pages from ui/;
+  # docs/index.html is the intro page. Fail loudly if either is missing
+  # instead of silently shipping a 404 page.
+  if [ ! -s "$src/ui/subscription.html" ] || [ ! -s "$src/docs/index.html" ]; then
+    echo "ui/subscription.html or docs/index.html missing in $src — aborting install" >&2; return 1
   fi
   cp -a "$src/docs/index.html" "$BASE/docs/index.html"
   [ -s "$BASE/docs/index.html" ] || { echo "UI copy failed: $BASE/docs/index.html empty" >&2; return 1; }

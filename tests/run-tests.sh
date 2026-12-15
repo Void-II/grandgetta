@@ -184,7 +184,7 @@ if [ -n "$BIN" ]; then
       bash scripts/gak_user_mode.sh install >/tmp/gak-noroot-install.log 2>&1 \
       && cmp -s docs/index.html /tmp/gak-noroot-install/docs/index.html \
       && grep -q '^panel|' /tmp/gak-noroot-install/services.conf \
-      && pass "no-root install copies exact UI + registers panel" \
+      && pass "no-root install copies UI pages + registers panel" \
       || { fail "no-root install"; cat /tmp/gak-noroot-install.log; }
   fi
   # Binary fetch chain + real sing-box setup must stay in the script
@@ -209,65 +209,38 @@ GAK_DRY_RUN=1 bash install.sh >/tmp/gak-dryrun.log 2>&1 \
   && grep -q "ONLY the enabled" /tmp/gak-dryrun.log \
   && pass "install.sh dry-run (docs/assets + enabled-only firewall)" || { fail "install.sh dry-run"; cat /tmp/gak-dryrun.log; }
 
-# 4. i18n: key parity across all languages + dir correctness (node if present)
+# 4. Panel UI = original Sanaei 3x-ui UI (stock, temporary): the custom
+# Grandgetta theme/i18n layer must stay removed — empty CSS, no-op JS,
+# apply-theme applies nothing, no custom-UI claims in shipped surfaces.
 if command -v node >/dev/null 2>&1; then
-  node -e '
-    global.window = undefined;
-    const fs = require("fs");
-    eval(fs.readFileSync("ui/gak-i18n.js", "utf8"));
-    const d = GakI18n.dict, langs = Object.keys(d);
-    const base = Object.keys(d.fa).sort().join(",");
-    let ok = true;
-    for (const l of langs) {
-      if (Object.keys(d[l]).sort().join(",") !== base) { console.log("key mismatch:", l); ok = false; }
-      for (const k of Object.keys(d[l])) if (!d[l][k]) { console.log("empty:", l, k); ok = false; }
-    }
-    if (d.fa.dir !== "rtl" || d.ar.dir !== "rtl" || d.en.dir !== "ltr" || d.ru.dir !== "ltr") ok = false;
-    console.log(langs.join("/") + " · " + Object.keys(d.fa).length + " keys");
-    process.exit(ok ? 0 : 1);
-  ' && pass "i18n parity fa/en/ru/ar/tr/zh" || fail "i18n parity"
-  node --check ui/gak-i18n.js && pass "node --check gak-i18n.js" || fail "node --check"
+  node --check ui/gak-i18n.js && pass "node --check gak-i18n.js (no-op stub)" || fail "node --check"
 else
-  echo "SKIP  node not installed (i18n parity untested)"
+  echo "SKIP  node not installed (gak-i18n.js syntax untested)"
 fi
+! grep -qE '^\s*\.|^\s*#|\{' ui/gak-theme.css \
+  && grep -q 'intentionally empty' ui/gak-theme.css \
+  && pass "gak-theme.css intentionally empty (stock Sanaei UI)" || fail "theme CSS not empty"
+bash scripts/apply-theme.sh >/tmp/gak-apply-theme.log 2>&1 \
+  && grep -q 'original Sanaei 3x-ui UI' /tmp/gak-apply-theme.log \
+  && grep -q 'Nothing to apply' /tmp/gak-apply-theme.log \
+  && pass "apply-theme.sh is a stock-UI no-op" || { fail "apply-theme no-op"; cat /tmp/gak-apply-theme.log; }
+! grep -R -qiE 'DLN|Liquid Circle' ui docs/index.html README.md README.en.md README.fa_IR.md README.ru_RU.md llms.txt docs/en/panel.md docs/fa/panel.md \
+  && pass "no custom-UI claims in shipped surfaces" || fail "custom-UI claim left behind"
+grep -qi 'original Sanaei 3x-ui' README.md && grep -q 'رابط اصلی ثنایی' README.fa_IR.md \
+  && grep -qi 'original Sanaei' docs/index.html \
+  && pass "stock Sanaei UI documented fa/en + intro site" || fail "stock UI docs"
 
-# 5. CSS coverage: every component family must be themed (not a shell)
-CSS=ui/gak-theme.css
-CSS_OK=1
-for sel in .ant-layout-sider .ant-layout-header .ant-menu-item-selected .ant-card .ant-btn-primary .ant-btn-dangerous .ant-input .ant-select-selector .ant-picker .ant-switch-checked .ant-checkbox .ant-radio .ant-segmented .ant-slider .ant-upload .ant-table-thead .ant-pagination-item-active .ant-tabs-ink-bar .ant-collapse .ant-steps .ant-timeline .ant-modal-content .ant-drawer-content .ant-popover-inner .ant-tooltip-inner .ant-dropdown-menu .ant-notification-notice .ant-message-notice-content .ant-alert .ant-tag .ant-badge .ant-avatar .ant-progress-bg .ant-spin .ant-skeleton .ant-empty .ant-result .ant-descriptions .ant-statistic .ant-list-item .ant-tree .ant-transfer-list .ant-qrcode .login-container .gak-dock .gak-lang-switch prefers-reduced-motion prefers-reduced-transparency 'data-theme="light"' '@media (max-width:768px)' '@media print' safe-area-inset-bottom; do
-  grep -qF "$sel" "$CSS" || { echo "missing selector: $sel"; CSS_OK=0; }
-done
-[ "$(tr -cd '{' < "$CSS" | wc -c)" = "$(tr -cd '}' < "$CSS" | wc -c)" ] || CSS_OK=0
-[ "$CSS_OK" = 1 ] && pass "CSS component coverage" || fail "CSS component coverage"
-
-# 6. DLN Liquid Circle UI has ONE source (docs/index.html): Gak's design
-# and water physics untouched; the settings page is complete (38 toggles
-# + 26 fields, real save/reset via /api/settings) at his order.
-# ONE UI, two modes (msg 3543): Liquid for strong phones, Simple (flat,
-# no canvas/blur/animation, same settings) for weak ones; early detector
-# (cores/memory/saveData/reduced-motion) + FPS benchmark in Auto, manual
-# Auto/Liquid/Simple override persisted and never fought by auto re-check.
-# Admin panel is distinct and small; subscription is a tiny loader.
-f=docs/index.html
-[ "$(wc -c < "$f")" = 189948 ] \
-  && grep -q 'id="uiMode"' "$f" && grep -q 'grandgetta.circle.uiMode' "$f" \
-  && grep -q 'hardwareConcurrency' "$f" && grep -q 'deviceMemory' "$f" \
-  && grep -q 'saveData' "$f" && grep -q 'prefers-reduced-motion' "$f" \
-  && grep -q 'function benchmarkUi' "$f" && grep -q '#lake.simple' "$f" \
-  && grep -q '<title>Grandgetta · DLN Liquid Circle</title>' "$f" \
-  && grep -q 'id="lake"' "$f" && grep -q 'id="water"' "$f" \
-  && grep -q 'id="tideA"' "$f" && grep -q 'GAK_ULTRA' "$f" \
-  && grep -q 'var FIELDS=' "$f" && grep -q 'saveSettings' "$f" \
-  && grep -q 'api/settings' "$f" && grep -q 'resetSettings' "$f" \
-  && [ "$(grep -oE '"GAK_[A-Z_]+","(text|bool|num|port|country|choice)"' "$f" | wc -l)" = "26" ] \
-  && ! grep -qE 'همراه اول|مخابرات|آپارات|ایرانسل|رایتل|ثنایی|Sanaei' "$f" \
-  && pass "docs/index.html DLN Liquid Circle UI + complete settings" || fail "DLN UI"
+# 5. Standalone status/subscription pages (no-root/shared-hosting Rust
+# core only): plain, small, live API data, no sample/fake data.
 grep -q 'پنل مدیریت' ui/preview.html && grep -q '/api/configs15' ui/preview.html \
-  && grep -q '/api/system' ui/preview.html && ! cmp -s ui/preview.html docs/index.html \
-  && pass "admin panel distinct + live API" || fail "admin panel"
-[ "$(wc -c < ui/preview.html)" -lt 20000 ] && [ "$(wc -c < ui/subscription.html)" -lt 2000 ] \
-  && grep -q 'docs/index.html' ui/subscription.html \
-  && pass "HTML duplication removed (admin+loader small)" || fail "HTML duplication"
+  && grep -q '/api/system' ui/preview.html && grep -q 'UI اصلی ثنایی' ui/preview.html \
+  && pass "standalone status page + live API" || fail "status page"
+grep -q '/api/configs15' ui/subscription.html && grep -q 'UI اصلی ثنایی' ui/subscription.html \
+  && pass "standalone subscription page + live API" || fail "subscription page"
+[ "$(wc -c < ui/preview.html)" -lt 20000 ] && [ "$(wc -c < ui/subscription.html)" -lt 20000 ] \
+  && [ "$(wc -c < docs/index.html)" -lt 20000 ] \
+  && pass "UI pages small (no embedded custom UI bundle)" || fail "UI page size"
+
 "$BIN" configs15 2>/dev/null | grep -q '"auto_switch"' \
   && "$BIN" configs15 2>/dev/null | grep -q '"first_in_sub":true' \
   && pass "configs15 auto-switch group first (all 15)" || fail "auto_switch"

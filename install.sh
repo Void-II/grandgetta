@@ -508,13 +508,14 @@ EOF
   svc enable fail2ban; svc restart fail2ban
 fi
 
-# ---------- 8. Theme + scripts + docs/assets + log rotation + backups ----------
-log "8/9 Theme, scripts, docs, assets, log rotation…"
+# ---------- 8. UI (stock Sanaei) + scripts + docs/assets + log rotation + backups ----------
+log "8/9 UI (original Sanaei 3x-ui UI, no custom theme), scripts, docs, assets, log rotation…"
 mkdir -p "$SHARE_DIR/ui" "$SHARE_DIR/scripts" "$SHARE_DIR/docs" "$SHARE_DIR/assets" "$SHARE_DIR/config"
 SRC_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)"
-# Copy the WHOLE product, not just ui+scripts: subscription/admin pages
-# reference docs/index.html (exact DLN UI) and assets/grandgetta.webp,
-# and config/ holds the Tor templates — omitting them broke the panel.
+# Copy the WHOLE product, not just ui+scripts: the standalone status
+# pages live in ui/, the intro page in docs/index.html, and config/
+# holds the Tor templates — omitting them broke the panel. The panel
+# UI itself is the original Sanaei 3x-ui UI; no theme is applied.
 copy_tree() { # src_dir
   for d in ui scripts docs assets config; do
     if [ -d "$1/$d" ]; then
@@ -555,7 +556,7 @@ build_rust_core() { # src_dir
     warn "No Rust binary (no prebuilt, no cargo) — helpers/bootstrap unavailable. Re-run with GAK_INSTALL_RUST=1 or provide a prebuilt grandgetta binary."
   fi
 }
-if [ -f "$SRC_DIR/ui/gak-theme.css" ]; then
+if [ -f "$SRC_DIR/ui/preview.html" ]; then
   copy_tree "$SRC_DIR"
   log "Copied ui/ + scripts/ + docs/ + assets/ + config/ from local checkout to ${SHARE_DIR}."
   build_rust_core "$SRC_DIR"
@@ -568,12 +569,12 @@ elif [ -n "$REPO" ]; then
     verify_sha256 "$TMP_REPO/repo.tgz" "${GAK_REPO_SHA256:-}" "Grandgetta repo tarball (${REPO}@${REPO_REF})"
     if tar -xzf "$TMP_REPO/repo.tgz" -C "$TMP_REPO" 2>/dev/null; then
       REPO_SRC="$(find "$TMP_REPO" -mindepth 1 -maxdepth 1 -type d | head -1)"
-      if [ -n "$REPO_SRC" ] && [ -f "$REPO_SRC/ui/gak-theme.css" ]; then
+      if [ -n "$REPO_SRC" ] && [ -f "$REPO_SRC/ui/preview.html" ]; then
         copy_tree "$REPO_SRC"
         log "Fetched full tree from ${REPO}@${REPO_REF} to ${SHARE_DIR}."
         build_rust_core "$REPO_SRC"
       else
-        warn "Repo tarball from ${REPO} did not contain ui/gak-theme.css — theme/bootstrap not copied."
+        warn "Repo tarball from ${REPO} did not contain ui/preview.html — UI/bootstrap not copied."
       fi
     else
       warn "Could not extract repo tarball from ${REPO}."
@@ -583,7 +584,7 @@ elif [ -n "$REPO" ]; then
   fi
   rm -rf "$TMP_REPO"
 else
-  warn "No local ui/scripts and GAK_REPO unset — theme/bootstrap not copied. Set GAK_REPO=<owner>/grandgetta or run from a checkout."
+  warn "No local ui/scripts and GAK_REPO unset — UI/bootstrap not copied. Set GAK_REPO=<owner>/grandgetta or run from a checkout."
 fi
 chmod +x "$SHARE_DIR/scripts/"*.sh 2>/dev/null || true
 if [ -d /etc/logrotate.d ]; then
@@ -646,11 +647,11 @@ SERVER_IP="$(curl -s --max-time 5 https://api.ipify.org || hostname -I 2>/dev/nu
   echo "Checker/autoheal: cron 15m/5m, logs /var/log/gak-panel/ — test: gakctl.sh check"
   echo "Auto-update:      daily 04:23 (GAK_AUTO_UPDATE=${AUTO_UPDATE}); manual: grandgetta update check|apply, off: grandgetta update auto off"
   echo "Domain:           ${DOMAIN:-none yet — README §5 free domains}"
-  echo "Theme/scripts:    ${SHARE_DIR} (ui/, scripts/, docs/, assets/, config/)"
+  echo "UI/scripts:       ${SHARE_DIR} (ui/, scripts/, docs/, assets/, config/); panel UI = original Sanaei 3x-ui UI"
   echo "Bootstrap:        ${BOOT_RESULT}"
   echo ""
   echo "Next: verify README §8 checklist from a real client; deliver subscription"
-  echo "+ MTProto links; apply theme (scripts/apply-theme.sh); keep old links alive."
+  echo "+ MTProto links; panel UI is the original Sanaei 3x-ui UI (no theme to apply); keep old links alive."
 } > "$SUMMARY"
 chmod 600 "$SUMMARY"
 cat "$SUMMARY"

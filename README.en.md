@@ -31,7 +31,7 @@ Grandgetta is a smart, agent-friendly proxy/VPN panel built on the Sanaei 3x-ui 
 - **Protocols**: Reality, XHTTP, gRPC, Trojan, Shadowsocks 2022, Hysteria2, WireGuard, TUIC v5 (client export), MTProto, SOCKS5+HTTP proxy, encrypted DNS.
 - **Safe apply**: modular idempotent probe → plan → apply → verify → rollback, dry-run by default, snapshot before apply, auto-rollback on verify failure, irreversible steps need explicit confirmation, secrets never in plans/logs.
 - **Self-healing**: real checker + autoheal (DNS, SNI rotation, failover, load shedding), encrypted backup + one-command migration.
-- **Plain admin panel (3x-ui style: sidebar, tables, SVG icons)**: fa/en/ru/ar/tr/zh, RTL/LTR, dark/light.
+- **Original Sanaei 3x-ui panel UI**: stock, unchanged, no custom theme layer (temporary, until the final Grandgetta UI is designed).
 
 ## Documentation
 

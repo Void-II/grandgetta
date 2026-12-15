@@ -263,53 +263,33 @@ text-grade, usually dead in a full cutoff), SNI-whitelist tricks
 (carrier-dependent). Never sell/promise around this. Details:
 `docs/fa/fa/methods-matrix.md` layer 4.
 
-## 7. UI — iPhone-grade, complete coverage (not a shell)
+## 7. UI — original Sanaei 3x-ui UI (stock, temporary)
 
-**Design language:** iOS — SF-like system font stack (zero webfont downloads,
-works offline), frosted glass over an animated aurora, iOS system colors,
-large-radius cards (22–28px), bottom dock on phones, safe-area insets, 44px
-touch targets, dark-first + full light mode.
-
-**Coverage rule:** `ui/gak-theme.css` overrides **every** Ant Design Vue
-component the panel can render — layout/sider/header, menus (incl. collapsed
-+ submenus), dashboard cards/statistics, inbound & client tables (filters,
-sorters, pagination, expanded rows, fixed columns), every form control
-(input, select, cascader, tree-select, date/time pickers, switch, checkbox,
-radio, segmented, slider, upload, color picker, OTP), modals, drawers,
-popovers, tooltips, dropdowns, notifications, alerts, tags/badges, progress,
-skeleton/empty/result states, tabs, collapse, steps, timeline, login —
-including rarely-used screens. Tokens are CSS variables, so new upstream
-screens inherit the look automatically; coverage does not rot.
-Optimized: aurora animates transform/opacity only, `backdrop-filter` only on
-floating surfaces, `content-visibility` on tables, reduced-motion and
-reduced-transparency respected.
-
-**Languages:** `ui/gak-i18n.js` — **Persian / English / Russian** (+ Arabic /
-Türkçe / 中文), instant switching, `dir` flips for RTL, persisted choice,
-`?lang=ru` deep-link. Covers all Gak surfaces; the panel's own translations
-handle panel strings. Set both to the user's language.
+**Decision (2026-12-15, Gak's order):** the panel UI is the **original
+Sanaei 3x-ui UI**, exactly as shipped inside 3x-ui, with no custom
+Grandgetta theme on top — until the final Grandgetta UI is designed.
+Do not inject CSS/JS into the panel, do not restyle it, and do not
+claim a custom UI exists.
 
 **Surfaces shipped:**
-- `ui/gak-theme.css` — the complete theme layer (apply: `scripts/apply-theme.sh`
-  — fork hook, or nginx `sub_filter` injection with backup + auto-rollback;
-  if neither is possible it says so plainly instead of faking "themed").
-- `ui/preview.html` — interactive demo of ALL screens (dashboard, configs,
-  clients, settings, logs, login) with language + theme switchers and dock.
-- `ui/subscription.html` — the end-user page: usage ring, remaining/expiry,
-  copy-link, config list with fastest/backup tags, MTProto button, 6 languages.
-
-**Fork path:** in the 3x-ui fork, bake the same tokens into the Vue source so
-the theme is built-in; keep every upstream screen/function identical, rebase
-on upstream releases. A React rebuild (React Bits/Magic UI/Aceternity) is
-only on explicit user order — warn about maintenance cost; default is the
-theme layer, which already delivers the look on the real panel.
+- The 3x-ui panel itself (root install) — that IS the panel UI,
+  including its own translations and subscription page.
+- `ui/gak-theme.css` — intentionally empty (no overrides).
+- `ui/gak-i18n.js` — intentional no-op stub.
+- `scripts/apply-theme.sh` — applies nothing; only warns about old
+  theme leftovers (nginx injection config / fork-hook files) so the
+  operator can remove them and get the pure stock UI.
+- `ui/preview.html` / `ui/subscription.html` — plain standalone
+  status/subscription pages for the no-root/shared-hosting Rust core
+  only (it has no 3x-ui of its own), live data from the Rust API.
+- `docs/index.html` — intro site.
 
 ## 8. Verification checklist — all must pass before "done"
 
 - [ ] SSH works in a fresh session after firewall/port changes.
 - [ ] Services active+enabled: panel, Xray, Tor, mtg, HAProxy (as applicable).
 - [ ] Listening sockets match the port plan; nothing extra exposed.
-- [ ] Panel loads from outside, login works, theme applied, Xray core running.
+- [ ] Panel loads from outside, login works, stock Sanaei UI shown (no custom theme), Xray core running.
 - [ ] Subscription link HTTP 200, decodes to expected configs with correct names/order.
 - [ ] Each config connects from a real client; exit IP = expected (server / Tor-US / WARP).
 - [ ] Speed + ping measured per main config, reported as numbers.

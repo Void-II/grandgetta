@@ -4,7 +4,7 @@
 
 ## چه چیزی آنجا اجرا می‌شود
 - هسته Rust به‌صورت **باینری استاتیک musl** (حدود ۱ مگ)، بدون روت.
-- پنل + UI دقیق DLN Liquid Circle، صفحه اشتراک و لینک‌های ساب.
+- صفحه‌های وضعیت/اشتراک پنل و لینک‌های ساب. (رابط پنل در نصب با روت، UI اصلی ثنایی 3x-ui است؛ هاست اشتراکی 3x-ui ندارد.)
 - API: ‏`/grandgetta/api/health` و `/grandgetta/api/configs15` و `/grandgetta/api/toggles`
   (ورودی WSGI باینری را برای هر درخواست صدا می‌زند و ۵ دقیقه کش می‌کند).
 - ساخت کانفیگ، intake، پلن هوشمند، چکر.
@@ -19,7 +19,7 @@ alwaysdata فقط پنل + اشتراک را نگه می‌دارد.
 ```bash
 cargo build --release --target x86_64-unknown-linux-musl
 # آپلود: باینری -> ~/grandgetta/grandgetta
-#        docs/index.html (UI دقیق DLN) -> ~/grandgetta/ui/index.html
+#        ui/subscription.html -> ~/grandgetta/ui/index.html
 #        ui/preview.html (ادمین) -> ~/grandgetta/ui/admin.html
 grandgetta shared-hosting          # پلن به‌صورت JSON
 grandgetta shared-hosting --wsgi   # شیم WSGI برای ادغام در www/app.py

@@ -1,9 +1,31 @@
 <!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Grandgetta | اشتراک من</title>
-<!-- Single source of truth: the exact DLN Liquid Circle UI lives in
-     docs/index.html only. This loader avoids a second 179 KB copy.
-     The Rust panel server serves docs/index.html for this route. -->
-<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%}</style>
-<iframe src="../docs/index.html" title="Grandgetta subscription"></iframe>
-</html>
+<!-- Panel UI decision (2026-12-15): subscription/panel UI is the
+     ORIGINAL Sanaei 3x-ui UI as shipped inside 3x-ui (root install).
+     This standalone page is only the no-root/shared-hosting surface
+     for the Rust core: a plain live list of the exact 15 configs
+     from /api/configs15, no custom Grandgetta theme, until the
+     final UI is designed. -->
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:Tahoma,system-ui,sans-serif;background:#f0f2f5;color:#1f1f1f}
+main{max-width:860px;margin:0 auto;padding:20px;display:grid;gap:16px}
+.card{background:#fff;border:1px solid #e8e8e8;border-radius:8px;padding:18px}
+.mut{color:#595959;font-size:13px;line-height:1.9}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px 8px;border-bottom:1px solid #f0f0f0;text-align:right}
+.note{background:#e6f4ff;border:1px solid #91caff;border-radius:8px;padding:14px 18px;font-size:14px;line-height:2}
+</style>
+<main>
+<h1>Grandgetta — اشتراک من</h1>
+<div class="note">صفحهٔ اشتراک و پنل، <b>UI اصلی ثنایی (3x-ui)</b> است — دقیقاً همان که داخل خود 3x-ui هست، بدون تم سفارشی، تا UI نهایی Grandgetta طراحی شود. این صفحه فقط فهرست زندهٔ کانفیگ‌ها در حالت بدون‌روت/هاست اشتراکی است.</div>
+<section class="card"><h2>کانفیگ‌های دقیق ۱۵</h2>
+<p class="mut">گروه <b>auto</b> اول ساب است و هر ۱۵ کانفیگ داخلش هستند؛ سریع‌ترین مسیر سالم روی شبکهٔ فعلی خودش انتخاب می‌شود.</p>
+<table><thead><tr><th>نام</th><th>کشور</th><th>پروتکل</th><th>نقش</th></tr></thead><tbody id="rows"><tr><td colspan="4">در حال بارگذاری…</td></tr></tbody></table>
+</section>
+</main>
+<script>
+fetch('/api/configs15').then(r=>r.json()).then(c=>{
+ document.getElementById('rows').innerHTML=c.configs.map(x=>
+  '<tr><td>'+x.name_fa+'</td><td>'+x.country+'</td><td>'+x.protocol+'/'+x.transport+'</td><td>'+x.role+'</td></tr>').join('');
+}).catch(()=>{document.getElementById('rows').innerHTML='<tr><td colspan="4">API کانفیگ در دسترس نیست</td></tr>'});
+</script></html>

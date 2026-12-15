@@ -3521,7 +3521,7 @@ pub fn configs15_run(args: &[String]) -> i32 {
 
 /// Shared-hosting mode (alwaysdata etc.): the user has NO VPS, only shared
 /// hosting. Rust core runs no-root as a static binary; the host's WSGI entry
-/// serves the exact DLN UI and calls this binary per API request. Honest
+/// serves the plain status pages and calls this binary per API request. Honest
 /// limit: shared hosting gives no public port / long process, so no proxy
 /// core can run there — traffic must relay via an external server or CDN.
 pub fn shared_hosting_json() -> J {
@@ -3529,7 +3529,7 @@ pub fn shared_hosting_json() -> J {
         ("mode", J::s("shared-hosting")),
         ("core", J::s("rust static binary (musl), no root, ~1 MB")),
         ("works", J::Arr(vec![
-            J::s("panel + exact DLN Liquid Circle UI"),
+            J::s("panel status pages (panel UI = original Sanaei 3x-ui UI)"),
             J::s("subscription page + sub links (volume/days headers)"),
             J::s("API: /grandgetta/api/health, /configs15, /toggles (binary invoked per request, cached)"),
             J::s("config generation, intake, smart plan, checker"),
@@ -3540,7 +3540,7 @@ pub fn shared_hosting_json() -> J {
         ])),
         ("relay", J::s("point configs at an external server (free VPS) or a Cloudflare Worker/CDN front; alwaysdata only hosts panel + subscription")),
         ("alwaysdata", obj(vec![
-            ("layout", J::s("~/grandgetta/grandgetta (static musl) + ~/grandgetta/ui/index.html (exact DLN) + admin.html")),
+            ("layout", J::s("~/grandgetta/grandgetta (static musl) + ~/grandgetta/ui/index.html (subscription) + admin.html")),
             ("entry", J::s("WSGI app.py route /grandgetta, /grandgetta/admin, /grandgetta/api/* — generate with: grandgetta shared-hosting --wsgi")),
             ("restart", J::s("restart the site in the alwaysdata admin after uploading app.py")),
         ])),
