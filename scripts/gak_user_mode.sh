@@ -87,16 +87,30 @@ fetch_grandgetta() { # src
   arch="$(arch_name)"; ver="$(cat "$src/VERSION" 2>/dev/null || echo '')"
   if [ -n "$arch" ] && [ "${GAK_NO_DOWNLOAD:-0}" != 1 ]; then
     if [ -n "$ver" ]; then
-      url="https://github.com/${GAK_REPO:-tastk90/grandgetta}/releases/download/v${ver}/grandgetta-linux-${arch}"
+      url="https://github.com/${GAK_REPO:-tastk90/grandgetta}/releases/download/v${ver}/grandgetta-${ver}-linux-${arch}"
     else
-      url="https://github.com/${GAK_REPO:-tastk90/grandgetta}/releases/latest/download/grandgetta-linux-${arch}"
+      echo "VERSION file missing — cannot pick a verified release asset" >&2; return 1 #
     fi
     tmp="$BASE/bin/.grandgetta.dl"
     echo "Downloading prebuilt grandgetta (${arch})…"
     if dl "$url" "$tmp" && is_elf "$tmp"; then
-      if [ -n "${GAK_BIN_SHA256:-}" ]; then
-        echo "${GAK_BIN_SHA256}  $tmp" | sha256sum -c - >/dev/null 2>&1 \
+      # Checksum is mandatory: pinned env wins, else the release
+      # SHA256SUMS.txt must list this asset. No checksum = discard
+      # (override only with GAK_ALLOW_UNVERIFIED=1, at your own risk).
+      _expected="${GAK_BIN_SHA256:-}"
+      if [ -z "$_expected" ]; then
+        _sums="$BASE/bin/.grandgetta.sums"
+        if dl "https://github.com/${GAK_REPO:-tastk90/grandgetta}/releases/download/v${ver}/SHA256SUMS.txt" "$_sums"; then
+          _expected="$(grep -E "[[:space:]]\*?grandgetta-${ver}-linux-${arch}$" "$_sums" | awk '{print $1}' | head -1)"
+        fi
+        rm -f "$_sums"
+      fi
+      if [ -n "$_expected" ]; then
+        echo "${_expected}  $tmp" | sha256sum -c - >/dev/null 2>&1 \
           || { echo "sha256 mismatch for downloaded grandgetta — discarding" >&2; rm -f "$tmp"; }
+      elif [ "${GAK_ALLOW_UNVERIFIED:-0}" != 1 ]; then
+        echo "No checksum available for grandgetta-${ver}-linux-${arch} — refusing unverified binary (set GAK_ALLOW_UNVERIFIED=1 to override)" >&2
+        rm -f "$tmp"
       fi
       if [ -f "$tmp" ]; then
         chmod +x "$tmp"
@@ -353,12 +367,12 @@ case "$cmd" in
           pidf="$BASE/run/$name.pid"
           if pid_alive "$pidf"
           then echo "$name: running (pid $(pid_of "$pidf"))"
-          else echo "$name: stopped"; fi ;;
+          else echo "$name: stopped"; rc=1; fi ;;
       esac
     done <<EOF
 $(each_service)
 EOF
-    [ "$found" = 1 ] || echo "no services enabled in $CONF (uncomment lines first)"
+    [ "$found" = 1 ] || { echo "no services enabled in $CONF (uncomment lines first)" >&2; rc=1; }
     exit $rc ;;
   logs) tail -n 50 "$BASE/logs/${only:-panel}.log" 2>/dev/null || echo "no log yet" ;;
   *) echo "Usage: $0 {install|init|start|stop|restart|status|logs} [name]" >&2; exit 1 ;;

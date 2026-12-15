@@ -1,4 +1,4 @@
-//! Grandgetta v1.0.3 — Rust core. Fast, low-RAM replacement for the
+//! Grandgetta v1.0.5 — Rust core. Fast, low-RAM replacement for the
 //! shell agent logic.
 //!
 //! Optimized: static toggle registry (zero allocation to build it),
@@ -19,6 +19,7 @@ mod carrier;
 mod stealth;
 mod ipv4tunnel;
 mod ipv6tunnel;
+mod crypto;
 mod helpers;
 mod service;
 mod update;
@@ -636,7 +637,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str) -> std::io
     // Everything except the health probe needs the token when one is set:
     // admin UI, system/toggles/configs15 APIs and static files alike.
     let (code, ctype, body, cache_hdr): (&str, &str, Arc<Vec<u8>>, &str) =
-        if path != "/api/health" && !authorized(req, token) {
+        if !matches!(path, "/api/health" | "/" | "/admin" | "/panel.js" | "/panel.css" | "/preview.html") && !authorized(req, token) {
         ("401 Unauthorized", "application/json",
          Arc::new(b"{\"error\":\"unauthorized: send Authorization: Bearer <GAK_PANEL_TOKEN>\"}".to_vec()), "no-store")
     } else if method == "POST" && (path == "/api/settings" || path == "/api/settings/reset") {
@@ -645,7 +646,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str) -> std::io
             let l = l.to_ascii_lowercase();
             l.starts_with("content-type:") && l.contains("application/json")
         });
-        if path == "/api/settings" && !json_ct {
+        if !json_ct {
             ("415 Unsupported Media Type", "application/json",
              Arc::new(b"{\"error\":\"send Content-Type: application/json\"}".to_vec()), "no-store")
         } else {

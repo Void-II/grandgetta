@@ -6,27 +6,27 @@
 
 **A smart, fully free, multilayer proxy/VPN panel — built by Gak**
 
-[![Version](https://img.shields.io/badge/version-v1.0.3-blue)](VERSION)
+[![Version](https://img.shields.io/badge/version-v1.0.5-blue)](VERSION)
 [![Free](https://img.shields.io/badge/free-for%20everyone-brightgreen)](LICENSE.md)
 [![Rust](https://img.shields.io/badge/core-Rust-orange)](rust/)
 [![Stars](https://img.shields.io/github/stars/tastk90/grandgetta?style=social)](https://github.com/tastk90/grandgetta/stargazers)
 
-### If Grandgetta helps you, please **Star** this project
-
-**[Star on GitHub](https://github.com/tastk90/grandgetta)** ·
+[Star on GitHub](https://github.com/tastk90/grandgetta) ·
 [Intro site](https://tastk90.github.io/grandgetta/) ·
 [Persian](README.fa_IR.md) · [Russian](README.ru_RU.md)
 
 </div>
 
+![Grandgetta dashboard](assets/screenshot.png)
+
 **Fully free for everyone** — personal and commercial use alike, no paid tier, no per-server fee, no user cap from us. Please keep the Gak credit / “Powered by Grandgetta”.
 
-Grandgetta is a smart, agent-friendly proxy/VPN panel with its own Rust core. The standalone Rust panel includes a Persian subscription page and server dashboard. The optional root installer can set up the GPL-3.0 3x-ui core underneath; see [LICENSE.md](LICENSE.md). Current version: **v1.0.3** (see [CHANGELOG.md](CHANGELOG.md) and [Releases](https://github.com/tastk90/grandgetta/releases)).
+Grandgetta is a smart, agent-friendly proxy/VPN panel with its own Rust core. The standalone Rust panel includes a Persian subscription page and server dashboard. The optional root installer can set up the GPL-3.0 3x-ui core underneath; see [LICENSE.md](LICENSE.md). Current version: **v1.0.5** (see [CHANGELOG.md](CHANGELOG.md) and [Releases](https://github.com/tastk90/grandgetta/releases)).
 
 ## Highlights
 
 - **Smart intake**: budget, country/carrier, users/volume, root access, RAM/CPU, clean IP, domain, personal vs selling, risk → automatic profile (economic / balanced / antifilter / selling / privacy) with estimated monthly cost and budget-cap warnings.
-- **Privacy profile**: encrypted inbounds only (Reality/TLS, Shadowsocks 2022, Hysteria2, WireGuard), plain-HTTP egress blocked, encrypted DNS only (DoH/DoT, plain 53 blocked), real no-log (aggregate stats only, RAM logs + rotation), signed config hash so tampering is visible, optional ultra multi-layer mode (Tor / two-server). Honest limits in [docs/en/privacy.md](docs/en/privacy.md).
+- **Privacy profile**: encrypted inbounds only (Reality/TLS, Shadowsocks 2022, Hysteria2, WireGuard), plain-HTTP egress blocked, encrypted DNS only (DoH/DoT, plain 53 blocked), no-log by default (aggregate stats only, RAM logs + rotation; a root owner can re-enable logging), signed config hash so tampering is visible, optional ultra multi-layer mode (Tor / two-server). Honest limits in [docs/en/privacy.md](docs/en/privacy.md).
 - **Core selection**: sing-box lightweight default for nano/no-root servers (ports >1024), Xray only for the hardest anti-filter profile (XHTTP/Reality); auto-selected by server power.
 - **Protocols**: Reality, XHTTP, gRPC, Trojan, Shadowsocks 2022, Hysteria2, WireGuard, TUIC v5 (client export), MTProto, SOCKS5+HTTP proxy, encrypted DNS.
 - **Safe apply**: modular idempotent probe → plan → apply → verify → rollback, dry-run by default, snapshot before apply, auto-rollback on verify failure, irreversible steps need explicit confirmation, secrets never in plans/logs.
@@ -58,8 +58,10 @@ Fully free for everyone. The 3x-ui core is GPL-3.0 (factual attribution in [LICE
 
 ## Ultra multi-layer + toggles
 With `GAK_ULTRA=tor|two-server|auto` traffic chains user → Grandgetta
-server (its owner sees only the incoming IP and encrypted data, not the
-destination or content) → Tor or a second, differently-owned server →
+server (its owner sees the incoming IP, timing/volume and encrypted
+data; the destination is visible to the exit layer, not this server,
+and HTTPS content stays unreadable — a root owner can still re-enable
+logging, which the config hash/signature is there to expose) → Tor or a second, differently-owned server →
 destination. DNS follows the same chain. Health check + auto-failover
 between layer-2 options; fail-closed by default (layer 2 down = blocked,
 never a silent direct leak). Honest cost: slower. Per-user switch too.

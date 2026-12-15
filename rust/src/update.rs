@@ -158,8 +158,8 @@ fn check(args: &[String]) -> i32 {
     match latest_version(args) {
         Ok((latest, repo, refr)) => {
             let available = version_gt(&latest, &current);
-            println!("{{\"ok\":true,\"current\":\"{}\",\"latest\":\"{}\",\"update_available\":{},\"repo\":\"{}\",\"ref\":\"{}\",\"dir\":\"{}\",\"apply\":\"grandgetta update apply\",\"auto\":\"grandgetta update auto on\"}}",
-                esc(&current), esc(&latest), available, esc(&repo), esc(&refr),
+            println!("{{\"ok\":true,\"current\":\"{}\",\"binary_version\":\"{}\",\"latest\":\"{}\",\"update_available\":{},\"repo\":\"{}\",\"ref\":\"{}\",\"dir\":\"{}\",\"apply\":\"grandgetta update apply\",\"auto\":\"grandgetta update auto on\"}}",
+                esc(&current), env!("CARGO_PKG_VERSION"), esc(&latest), available, esc(&repo), esc(&refr),
                 esc(&dir.display().to_string()));
             if available { 10 } else { 0 }
         }
@@ -215,8 +215,8 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
     let current = current_version(&dir);
     let (latest, repo, refr) = latest_version(args)?;
     if !version_gt(&latest, &current) && !force {
-        return Ok(format!("{{\"ok\":true,\"updated\":false,\"current\":\"{}\",\"latest\":\"{}\",\"note\":\"already up to date\"}}",
-            esc(&current), esc(&latest)));
+        return Ok(format!("{{\"ok\":true,\"updated\":false,\"current\":\"{}\",\"binary_version\":\"{}\",\"latest\":\"{}\",\"note\":\"already up to date\"}}",
+            esc(&current), env!("CARGO_PKG_VERSION"), esc(&latest)));
     }
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)
         .unwrap_or(Duration::ZERO).as_secs();

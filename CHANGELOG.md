@@ -1,5 +1,22 @@
 # Grandgetta — Changelog
 
+## v1.0.5 — 2026-12-15
+
+- Randomness fail-closed: no time-based fallback for UUIDs/tokens/keys.
+- Backups authenticated (encrypt-then-MAC, HMAC-SHA256 verified before decrypt; legacy unauthenticated .enc refused by default).
+- Checker does a real WebSocket upgrade handshake for ws configs.
+- Rollback failures are reported (`rollback_errors`), not swallowed.
+- Installer `status` exits non-zero when a service is stopped; update check reports binary vs tree version.
+- Honest privacy wording; `crypto.rs` split out of `helpers.rs`; ROADMAP.md.
+
+## v1.0.4 — 2026-12-15
+
+- Fix release asset naming: installer now downloads `grandgetta-<version>-linux-<arch>` exactly as published, with mandatory SHA256 verification against the release `SHA256SUMS.txt` (unverified downloads are refused).
+- Panel login: the dashboard shell loads without a token and asks for `GAK_PANEL_TOKEN`, sending it as a Bearer header; APIs stay protected.
+- CSRF: `POST /api/settings/reset` now requires `Content-Type: application/json` like settings save.
+- CI: GitHub Actions runs Rust tests, shell syntax and repo tests on every push/PR; tagged releases build binaries + `SHA256SUMS.txt` automatically.
+- Standard GPL-3.0 `LICENSE` file (GitHub-detectable), `SECURITY.md`, dashboard screenshot in README.
+
 ## v1.0.3 — 2026-12-15
 
 - Redesigned the standalone Rust dashboard and subscription page with a responsive Persian layout, route search, protocol filters, and per-route details.

@@ -93,7 +93,7 @@ run()  { if [ "$DRY_RUN" = 1 ]; then printf '  [dry-run] %s\n' "$*"; else "$@"; 
 # we warn loudly instead of silently trusting the network. Release
 # assets additionally check upstream checksums.txt when it exists.
 verify_sha256() { # file expected label
-  if [ -z "$2" ]; then warn "$3 downloaded WITHOUT a pinned sha256 (set the GAK_*_SHA256 env to enforce)."; return 0; fi
+  if [ -z "$2" ]; then if [ "${GAK_ALLOW_UNVERIFIED:-0}" = 1 ]; then warn "$3 downloaded WITHOUT a pinned sha256 (GAK_ALLOW_UNVERIFIED=1)."; return 0; fi; case "$3" in *"repo tarball"*) warn "$3 fetched over HTTPS from github.com without a pinned sha256 (pin GAK_REPO_SHA256 to enforce)."; return 0;; esac; die "$3 has no pinned sha256 — refusing unverified download (set the GAK_*_SHA256 env, or GAK_ALLOW_UNVERIFIED=1 at your own risk)."; fi
   if ! command -v sha256sum >/dev/null 2>&1; then die "sha256sum missing — cannot verify $3."; fi
   _got="$(sha256sum "$1" | awk '{print $1}')"
   [ "$_got" = "$2" ] || die "$3 sha256 mismatch (expected $2, got $_got) — refusing to use it."
@@ -102,14 +102,15 @@ verify_sha256() { # file expected label
 verify_release_asset() { # file url env_expected label
   if [ -n "$3" ]; then verify_sha256 "$1" "$3" "$4"; return 0; fi
   _base="$(basename "$2")"; _dir="$(dirname "$2")"
-  for _sum_name in checksums.txt sha256sums.txt SHA256SUMS; do
+  for _sum_name in SHA256SUMS.txt checksums.txt sha256sums.txt SHA256SUMS; do
     if curl -fsSL --max-time 15 "${_dir}/${_sum_name}" -o "$1.sums" 2>/dev/null; then
       _expected="$(grep -E "[[:space:]]\*?${_base}$" "$1.sums" | awk '{print $1}' | head -1 || true)"
       rm -f "$1.sums"
       if [ -n "$_expected" ]; then verify_sha256 "$1" "$_expected" "$4 (upstream ${_sum_name})"; return 0; fi
     fi
   done
-  warn "$4 downloaded without checksum (no upstream checksums file found; pin GAK_*_SHA256 to enforce)."
+  if [ "${GAK_ALLOW_UNVERIFIED:-0}" = 1 ]; then warn "$4 downloaded without checksum (GAK_ALLOW_UNVERIFIED=1)."; return 0; fi
+  die "$4 has no upstream checksum — refusing unverified download (pin GAK_*_SHA256, or GAK_ALLOW_UNVERIFIED=1 at your own risk)."
 }
 
 # ---------- 0. Preflight: detect everything, decide, report ----------

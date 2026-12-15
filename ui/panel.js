@@ -43,7 +43,17 @@ function element(tag, value, className) {
 }
 
 async function request(path) {
-  const response = await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+  const headers = {};
+  const tok = sessionStorage.getItem("grandgetta-token");
+  if (tok) headers["Authorization"] = "Bearer " + tok;
+  let response = await fetch(path, { cache: "no-store", headers, signal: AbortSignal.timeout(8000) });
+  if (response.status === 401) {
+    const entered = window.prompt("Panel token (GAK_PANEL_TOKEN):");
+    if (entered) {
+      sessionStorage.setItem("grandgetta-token", entered);
+      response = await fetch(path, { cache: "no-store", headers: { "Authorization": "Bearer " + entered }, signal: AbortSignal.timeout(8000) });
+    }
+  }
   if (!response.ok) {
     throw new Error(response.status === 401 ? "unauthorized" : "unavailable");
   }
