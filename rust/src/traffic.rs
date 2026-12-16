@@ -127,6 +127,7 @@ pub fn detect_singbox_v2ray_api(bin: &str) -> Result<bool, String> {
 /// v2ray_api StatsService block and must only be true when the target
 /// engine build actually includes with_v2ray_api (see capability
 /// detection above); the safe default for official builds is false.
+#[allow(dead_code)] // safe-default view; sync uses _with_stats after capability probe
 pub fn singbox_config(users: &[J], now: u64, listen: &str, port: u16, api_port: u16) -> J {
     singbox_config_with_stats(users, now, listen, port, api_port, false)
 }

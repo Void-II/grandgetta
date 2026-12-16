@@ -2852,6 +2852,7 @@ fn configs15_mismatches(assigned: &[(&'static Cfg15, String, LinkInfo)]) -> Vec<
 /// Real sing-box client: 15 outbounds tagged with the profile ids and an
 /// `auto` urltest group referencing exactly those tags (60s, tolerance
 /// 50ms), DNS detoured through auto, plain DNS blocked.
+#[allow(dead_code)] // engine-config-only view; CLI uses _meta variant
 pub fn configs15_singbox(links: &[String]) -> Result<J, String> {
     configs15_singbox_meta(links).map(|(cfg, _)| cfg)
 }
@@ -2887,7 +2888,7 @@ pub fn configs15_singbox_meta(links: &[String]) -> Result<(J, J), String> {
     all.extend(outbounds);
     all.push(obj(vec![("type", J::s("direct")), ("tag", J::s("direct"))]));
     all.push(obj(vec![("type", J::s("block")), ("tag", J::s("block"))]));
-    let mut cfg = vec![
+    let cfg = vec![
         ("log".into(), obj(vec![("disabled", J::Bool(true))])),
         ("dns".into(), obj(vec![
             ("servers", J::Arr(vec![obj(vec![("type", J::s("https")),
