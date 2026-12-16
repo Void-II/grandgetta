@@ -299,15 +299,9 @@ pub fn canonical(j: &J) -> String {
     }
 }
 pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
-    let mut k = if key.len() > 64 { let h = sha256_hex(key);
-        (0..32).map(|i| u8::from_str_radix(&h[2*i..2*i+2], 16).unwrap()).collect::<Vec<_>>() }
-        else { key.to_vec() };
-    k.resize(64, 0);
-    let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
-    let opad: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
-    let inner_hex = sha256_hex(&[ipad, msg.to_vec()].concat());
-    let inner: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&inner_hex[2*i..2*i+2], 16).unwrap()).collect();
-    sha256_hex(&[opad, inner].concat())
+    let mut h = HmacSha256::new(key);
+    h.update(msg);
+    h.finalize_hex()
 }
 fn hex_bytes(h: &str) -> Vec<u8> {
     (0..h.len()/2).filter_map(|i| u8::from_str_radix(&h[2*i..2*i+2], 16).ok()).collect()
@@ -1177,6 +1171,141 @@ pub fn write_secret_file(path: &Path, text: &str) -> Result<(), String> {
     #[cfg(not(unix))]
     { std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display())) }
 }
+
+/// Inter-process advisory lock for read-modify-write files shared by
+/// the panel process and the engine-sync process (users.json). Without
+/// it, a panel edit and a traffic sync can interleave and silently
+/// drop each other's changes.
+///
+/// Unix: flock(2) on `<file>.lock`. The kernel releases the lock when
+/// the holder's fd closes for ANY reason — normal exit, panic, crash
+/// or SIGKILL — so a dead holder can never wedge the panel (the old
+/// O_EXCL lock file survived SIGKILL and blocked everyone until a
+/// 60s stale timeout). The lock file itself is never unlinked:
+/// unlinking while another process waits would let two processes
+/// lock two different inodes. Waiters spin up to ~10s, then error.
+/// Non-Unix fallback keeps the O_EXCL scheme.
+pub struct FileLock {
+    #[cfg(unix)] _file: std::fs::File,
+    #[cfg(not(unix))] path: PathBuf,
+}
+#[cfg(not(unix))]
+impl Drop for FileLock {
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.path); }
+}
+pub fn lock_file_for(file: &Path) -> Result<FileLock, String> {
+    let mut lock_os = file.as_os_str().to_os_string();
+    lock_os.push(".lock");
+    let lock_path = PathBuf::from(lock_os);
+    if let Some(dir) = lock_path.parent() {
+        if !dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        extern "C" { fn flock(fd: i32, operation: i32) -> i32; }
+        const LOCK_EX: i32 = 2;
+        const LOCK_NB: i32 = 4;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true);
+        #[cfg(unix)]
+        { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
+        let f = opts.open(&lock_path)
+            .map_err(|e| format!("lock {}: {e}", lock_path.display()))?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            // SAFETY: f is a valid open fd for the whole call.
+            if unsafe { flock(f.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
+                return Ok(FileLock { _file: f });
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted { continue; }
+            if err.kind() != std::io::ErrorKind::WouldBlock {
+                return Err(format!("lock {}: {err}", lock_path.display()));
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(format!("{} is locked by another process; retry shortly",
+                    file.display()));
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+                Ok(mut f) => {
+                    use std::io::Write as _;
+                    let _ = writeln!(f, "{}", std::process::id());
+                    return Ok(FileLock { path: lock_path });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = std::fs::metadata(&lock_path)
+                        .and_then(|m| m.modified()).ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .map(|d| d > Duration::from_secs(60)).unwrap_or(false);
+                    if stale { let _ = std::fs::remove_file(&lock_path); continue; }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(format!("{} is locked by another process; retry shortly",
+                            file.display()));
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => return Err(format!("lock {}: {e}", lock_path.display())),
+            }
+        }
+    }
+}
+
+/// Parse + validate a users.json body. Schema violations (missing or
+/// non-array `users`, non-object entries, empty/duplicate names,
+/// duplicate UUIDs) are ERRORS, never an empty user list: treating a
+/// corrupt database as "no users" lets the next store erase everyone.
+pub fn parse_users_json(text: &str) -> Result<Vec<J>, String> {
+    let j = parse_json(text)?;
+    let arr = match j.get("users") {
+        Some(J::Arr(a)) => a.clone(),
+        _ => return Err("users file: missing users[] array".into()),
+    };
+    let mut names = std::collections::BTreeSet::new();
+    let mut uuids = std::collections::BTreeSet::new();
+    for u in &arr {
+        if !matches!(u, J::Obj(_)) {
+            return Err("users file: entry is not an object".into());
+        }
+        let name = u.get("name").map(|v| v.as_str()).unwrap_or("");
+        if name.is_empty() {
+            return Err("users file: entry with empty name".into());
+        }
+        if !names.insert(name.to_string()) {
+            return Err(format!("users file: duplicate user name {name}"));
+        }
+        if let Some(uuid) = u.get("uuid").map(|v| v.as_str()).filter(|v| !v.is_empty()) {
+            if !uuids.insert(uuid.to_string()) {
+                return Err("users file: duplicate uuid".into());
+            }
+        }
+    }
+    Ok(arr)
+}
+/// A quarantined corrupt users file (`users.json.corrupt.*`) next to a
+/// MISSING users.json means recovery is required: the database existed
+/// and was damaged, so "file not found" must not become a fresh empty
+/// installation that overwrites the evidence (and every account).
+pub fn users_recovery_required(path: &Path) -> Option<PathBuf> {
+    if path.exists() { return None; }
+    let dir = path.parent()?;
+    let prefix = format!("{}.corrupt.",
+        path.file_name()?.to_string_lossy());
+    std::fs::read_dir(dir).ok()?.flatten()
+        .map(|e| e.path())
+        .find(|p| p.file_name().map(|n| n.to_string_lossy().starts_with(&prefix))
+            .unwrap_or(false))
+}
+
 pub fn gen_run(args: &[String]) -> i32 {
     // Unlimited inputs, any style: repeated --link/--sub-file/--sub,
     // --stdin, plus raw sing-box JSON / Clash YAML extras. Nothing is
@@ -2974,6 +3103,87 @@ pub fn intake_args(args: &[String]) -> IntakeIn {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn users_schema_violations_are_errors_not_empty() {
+        assert!(parse_users_json(r#"{"users":[]}"#).is_ok());
+        assert!(parse_users_json(r#"{}"#).is_err());
+        assert!(parse_users_json(r#"{"users":{}}"#).is_err());
+        assert!(parse_users_json(r#"{"users":[42]}"#).is_err());
+        assert!(parse_users_json(r#"{"users":[{"name":""}]}"#).is_err());
+        assert!(parse_users_json(
+            r#"{"users":[{"name":"ali"},{"name":"ali"}]}"#).is_err());
+        assert!(parse_users_json(
+            r#"{"users":[{"name":"a","uuid":"u1"},{"name":"b","uuid":"u1"}]}"#).is_err());
+        assert_eq!(parse_users_json(
+            r#"{"users":[{"name":"ali","uuid":"u1"}]}"#).unwrap().len(), 1);
+    }
+    #[test] fn quarantined_users_db_blocks_fresh_empty_start() {
+        let dir = std::env::temp_dir().join(format!("gg-recovery-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("users.json");
+        assert!(users_recovery_required(&path).is_none());
+        std::fs::write(dir.join("users.json.corrupt.123"), "broken").unwrap();
+        assert!(users_recovery_required(&path).is_some(),
+            "missing DB + quarantine = recovery required");
+        std::fs::write(&path, r#"{"users":[]}"#).unwrap();
+        assert!(users_recovery_required(&path).is_none(),
+            "restored DB clears the recovery state");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test] fn file_lock_released_after_holder_sigkill() {
+        // Child mode: hold the lock until killed (parent sends SIGKILL).
+        if let Ok(f) = std::env::var("GG_LOCK_HOLD_FILE") {
+            let _l = lock_file_for(Path::new(&f)).unwrap();
+            std::thread::sleep(Duration::from_secs(60));
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("gg-lock-kill-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("users.json");
+        let exe = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(exe)
+            .args(["helpers::tests::file_lock_released_after_holder_sigkill", "--exact", "--nocapture"])
+            .env("GG_LOCK_HOLD_FILE", &file)
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .spawn().unwrap();
+        // Wait until the child actually holds it: our own acquire must
+        // block, so probe in a thread and give it time to contend.
+        std::thread::sleep(Duration::from_millis(700));
+        let f2 = file.clone();
+        let th = std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            let _l = lock_file_for(&f2).unwrap();
+            t.elapsed()
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!th.is_finished(), "lock was not held by child");
+        child.kill().unwrap(); // SIGKILL on Unix: no Drop, no cleanup
+        let _ = child.wait();
+        let waited = th.join().unwrap();
+        assert!(waited < Duration::from_secs(5),
+            "lock not released promptly after SIGKILL: waited {waited:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test] fn file_lock_blocks_second_holder_until_released() {
+        let dir = std::env::temp_dir().join(format!("gg-lock-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("users.json");
+        let first = lock_file_for(&file).unwrap();
+        // Second acquisition in a thread must wait, then succeed
+        // after the first holder drops the lock.
+        let f2 = file.clone();
+        let th = std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            let _l = lock_file_for(&f2).unwrap();
+            t.elapsed()
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        drop(first);
+        let waited = th.join().unwrap();
+        assert!(waited >= Duration::from_millis(150), "waited {waited:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
     use checker::{check_link, decode_subscription};
     use backup::safe_arc_path;

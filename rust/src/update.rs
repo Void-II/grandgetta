@@ -232,30 +232,183 @@ fn download_release_binary(repo: &str, version: &str, tmp: &Path) -> Result<Path
         if got != want {
             return Err(format!("release binary sha256 mismatch for {asset}: got {got}, want {want} — refusing"));
         }
-        // GG-08: build-provenance attestation where feasible. With the
-        // gh CLI present, verification is mandatory (fail = refuse);
-        // without gh, mandatory SHA256 above is the floor and we say so.
-        // GAK_REQUIRE_ATTESTATION=1 makes a missing gh a hard failure.
-        let gh_ok = Command::new("gh").arg("--version")
-            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-            .status().map(|st| st.success()).unwrap_or(false);
-        if gh_ok {
-            let ok = Command::new("gh").args(["attestation", "verify"])
-                .arg(&dest).args(["--repo", repo])
-                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-                .status().map(|st| st.success()).unwrap_or(false);
-            if !ok {
-                return Err(format!("attestation verification FAILED for {asset} — refusing update"));
-            }
-            eprintln!("update: attestation verified for {asset}");
-        } else if std::env::var("GAK_REQUIRE_ATTESTATION").ok().as_deref() == Some("1") {
-            return Err("GAK_REQUIRE_ATTESTATION=1 but gh CLI not found — refusing update".into());
-        } else {
-            eprintln!("update: gh CLI not found; SHA256 verified, attestation not checked (install gh or set GAK_REQUIRE_ATTESTATION=1)");
-        }
+        verify_attestation(&dest, repo, &asset)?;
         return Ok(dest);
     }
     Err(format!("could not download a verified release binary: {last_err}"))
+}
+
+
+/// Authenticity beyond SHA256: SHA256SUMS.txt ships in the same
+/// release as the assets, so matching it proves integrity, not
+/// origin. Origin is the GitHub build-provenance attestation
+/// (Sigstore) from the release workflow. With gh present,
+/// verification is mandatory (fail = refuse); without gh, mandatory
+/// SHA256 is the floor and we say so loudly. GAK_REQUIRE_ATTESTATION=1
+/// makes a missing gh a hard failure.
+fn verify_attestation(path: &Path, repo: &str, label: &str) -> Result<(), String> {
+    let gh_ok = Command::new("gh").arg("--version")
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .status().map(|st| st.success()).unwrap_or(false);
+    if gh_ok {
+        let out = Command::new("gh").args(["attestation", "verify"])
+            .arg(path).args(["--repo", repo])
+            .output();
+        match out {
+            Ok(o) if o.status.success() => {
+                eprintln!("update: attestation verified for {label}");
+                Ok(())
+            }
+            Ok(o) => {
+                let err = String::from_utf8_lossy(&o.stderr).to_string()
+                    + &String::from_utf8_lossy(&o.stdout);
+                // gh present but not logged in cannot verify at all;
+                // that is "unavailable", not a failed attestation.
+                // Refusing here would break every update on servers
+                // where gh exists without auth.
+                let unauth = err.contains("gh auth login")
+                    || err.contains("GH_TOKEN")
+                    || err.to_lowercase().contains("authentication");
+                if !unauth {
+                    return Err(format!(
+                        "attestation verification FAILED for {label} — refusing update"));
+                }
+                if std::env::var("GAK_REQUIRE_ATTESTATION").ok().as_deref() == Some("1") {
+                    return Err(format!(
+                        "GAK_REQUIRE_ATTESTATION=1 but gh is not authenticated — cannot verify {label}, refusing update"));
+                }
+                eprintln!("update: gh present but not authenticated; SHA256 verified, attestation not checked for {label} (gh auth login, or set GAK_REQUIRE_ATTESTATION=1 to enforce)");
+                Ok(())
+            }
+            Err(e) => Err(format!("gh attestation verify spawn: {e}")),
+        }
+    } else if std::env::var("GAK_REQUIRE_ATTESTATION").ok().as_deref() == Some("1") {
+        Err("GAK_REQUIRE_ATTESTATION=1 but gh CLI not found — refusing update".into())
+    } else {
+        eprintln!("update: gh CLI not found; SHA256 verified, attestation not checked for {label} (install gh or set GAK_REQUIRE_ATTESTATION=1)");
+        Ok(())
+    }
+}
+
+fn sums_entry(sums: &str, asset: &str) -> Option<String> {
+    // Duplicate entries with DIFFERENT hashes are ambiguous — refuse
+    // (None) instead of trusting whichever line comes first.
+    let mut found: Option<String> = None;
+    for l in sums.lines() {
+        let mut it = l.split_whitespace();
+        if let (Some(h), Some(n)) = (it.next(), it.next()) {
+            if n.trim_start_matches('*') == asset {
+                let h = h.to_lowercase();
+                match &found {
+                    None => found = Some(h),
+                    Some(prev) if *prev != h => return None,
+                    _ => {}
+                }
+            }
+        }
+    }
+    found
+}
+
+fn sha256_of(path: &Path) -> Result<String, String> {
+    let out = Command::new("sha256sum").arg(path).output()
+        .map_err(|e| format!("sha256sum: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("sha256sum failed for {}: {}",
+            path.display(), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let got = String::from_utf8_lossy(&out.stdout)
+        .split_whitespace().next().unwrap_or("").to_lowercase();
+    if got.len() != 64 || !got.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("sha256sum returned malformed output for {}", path.display()));
+    }
+    Ok(got)
+}
+
+/// Download the update source tree with MANDATORY integrity:
+/// - release tag (default path): the attested release asset
+///   grandgetta-<ver>-source.tar.gz, verified against the release
+///   SHA256SUMS.txt — no sums entry, no update;
+/// - explicit tarball URL / branch ref: a pinned GAK_UPDATE_SHA256 is
+///   required, unless the operator explicitly sets
+///   GAK_ALLOW_UNVERIFIED=1 (loud warning, their risk).
+///
+/// A GAK_UPDATE_SHA256 pin, when set, is always enforced on top.
+fn fetch_verified_source(repo: &str, refr: &str, latest: &str, tmp: &Path,
+    dest: &Path) -> Result<(), String> {
+    let pin = std::env::var("GAK_UPDATE_SHA256").ok().filter(|v| !v.is_empty());
+    let allow_unverified = std::env::var("GAK_ALLOW_UNVERIFIED").ok().as_deref() == Some("1");
+    let custom_url = std::env::var("GAK_UPDATE_TARBALL_URL").ok().filter(|u| !u.is_empty());
+    if custom_url.is_none() && parse_version(refr).is_some() && refr.starts_with('v') {
+        let asset = format!("grandgetta-{latest}-source.tar.gz");
+        let base = format!("https://github.com/{repo}/releases/download/{refr}");
+        let sums_url = std::env::var("GAK_UPDATE_SUMS_URL").ok().filter(|u| !u.is_empty())
+            .map(check_url).transpose()?
+            .unwrap_or_else(|| format!("{base}/SHA256SUMS.txt"));
+        let sums_path = tmp.join("SHA256SUMS.txt");
+        curl_file(&sums_url, &sums_path).map_err(|e| format!(
+            "release SHA256SUMS.txt unavailable ({e}) — refusing unverified update"))?;
+        let sums = std::fs::read_to_string(&sums_path).map_err(|e| e.to_string())?;
+        let want = sums_entry(&sums, &asset).ok_or_else(|| format!(
+            "{asset} not listed (or ambiguous) in SHA256SUMS.txt — refusing unverified update"))?;
+        curl_file(&format!("{base}/{asset}"), dest)?;
+        let got = sha256_of(dest)?;
+        if got != want {
+            return Err(format!(
+                "source tarball sha256 mismatch for {asset}: got {got}, want {want} — refusing"));
+        }
+        eprintln!("update: source tarball sha256 verified against release SHA256SUMS.txt");
+        // MANIFEST cross-check: manifest must be listed in the sums,
+        // name this exact version, and list the source asset with
+        // the same hash as the sums. Disagreement = tampered or
+        // mismatched release; refuse.
+        let manifest_path = tmp.join("MANIFEST.json");
+        curl_file(&format!("{base}/MANIFEST.json"), &manifest_path).map_err(|e| format!(
+            "release MANIFEST.json unavailable ({e}) — refusing unverified update"))?;
+        let manifest_want = sums_entry(&sums, "MANIFEST.json").ok_or_else(||
+            "MANIFEST.json not listed in SHA256SUMS.txt — refusing unverified update".to_string())?;
+        if sha256_of(&manifest_path)? != manifest_want {
+            return Err("MANIFEST.json sha256 mismatch — refusing update".into());
+        }
+        let manifest = std::fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?;
+        let mj = crate::helpers::parse_json(&manifest)
+            .map_err(|e| format!("MANIFEST.json parse: {e}"))?;
+        if mj.get("name").map(|v| v.as_str()) != Some("grandgetta")
+            || mj.get("version").map(|v| v.as_str()) != Some(latest) {
+            return Err(format!(
+                "MANIFEST.json name/version mismatch (want grandgetta {latest}) — refusing update"));
+        }
+        let listed = mj.get("files").map(|f| f.as_arr().iter().any(|e|
+            e.get("name").map(|v| v.as_str()) == Some(asset.as_str())
+            && e.get("sha256").map(|v| v.as_str().to_lowercase()) == Some(want.clone())))
+            .unwrap_or(false);
+        if !listed {
+            return Err(format!(
+                "MANIFEST.json does not list {asset} with the SHA256SUMS hash — refusing update"));
+        }
+        match mj.get("commit").map(|v| v.as_str().to_string()) {
+            Some(c) if c.len() == 40 && c.chars().all(|ch| ch.is_ascii_hexdigit()) =>
+                eprintln!("update: MANIFEST cross-checked (version {latest}, commit {c})"),
+            _ => eprintln!("update: MANIFEST cross-checked (version {latest}; no commit field — pre-1.0.8 manifest)"),
+        }
+        verify_attestation(&manifest_path, repo, "MANIFEST.json")?;
+        verify_attestation(dest, repo, &asset)?;
+    } else {
+        curl_file(&tarball_url(repo, refr)?, dest)?;
+        if pin.is_none() && !allow_unverified {
+            return Err("refusing unverified update source: pin GAK_UPDATE_SHA256, use a release tag, or set GAK_ALLOW_UNVERIFIED=1 at your own risk".into());
+        }
+        if pin.is_none() {
+            eprintln!("update: WARNING downloading source without checksum (GAK_ALLOW_UNVERIFIED=1)");
+        }
+    }
+    if let Some(want) = pin {
+        let got = sha256_of(dest)?;
+        if got != want.trim().to_lowercase() {
+            return Err(format!("sha256 mismatch: got {got}, want {}", want.trim()));
+        }
+    }
+    Ok(())
 }
 
 fn check(args: &[String]) -> i32 {
@@ -325,10 +478,43 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
             esc(&current), env!("CARGO_PKG_VERSION"), esc(&latest)));
     }
     // Update lock: concurrent updates must not corrupt the install.
+    // The lock carries pid+start time; a lock whose owner process is
+    // dead (or older than 2h) is stale and reclaimed once, so a
+    // killed update never wedges all future updates forever.
     let lock_path = dir.join(".update.lock");
-    let _lock = std::fs::OpenOptions::new().write(true).create_new(true)
-        .open(&lock_path)
-        .map_err(|_| "another update is in progress (.update.lock exists);                        remove it only if no update is running".to_string())?;
+    let acquire = |path: &Path| -> Result<std::fs::File, String> {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true)
+            .open(path).map_err(|e| e.to_string())?;
+        let _ = writeln!(f, "{} {}", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)
+                .unwrap_or(Duration::ZERO).as_secs());
+        Ok(f)
+    };
+    let _lock = match acquire(&lock_path) {
+        Ok(f) => f,
+        Err(_) => {
+            let stale = std::fs::read_to_string(&lock_path).ok()
+                .and_then(|t| {
+                    let mut it = t.split_whitespace();
+                    let pid: u32 = it.next()?.parse().ok()?;
+                    let started: u64 = it.next()?.parse().ok()?;
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH)
+                        .unwrap_or(Duration::ZERO).as_secs();
+                    let owner_dead = !Path::new(&format!("/proc/{pid}")).exists();
+                    Some(owner_dead || now.saturating_sub(started) > 7200)
+                }).unwrap_or(false);
+            if stale {
+                eprintln!("update: reclaiming stale .update.lock (owner dead or >2h old)");
+                let _ = std::fs::remove_file(&lock_path);
+                acquire(&lock_path).map_err(|_| {
+                    "another update is in progress (.update.lock exists)".to_string()
+                })?
+            } else {
+                return Err("another update is in progress (.update.lock exists);                             remove it only if no update is running".to_string());
+            }
+        }
+    };
     struct LockGuard(std::path::PathBuf);
     impl Drop for LockGuard {
         fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
@@ -341,18 +527,7 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
     std::fs::create_dir_all(&tmp).map_err(|e| format!("mkdir {}: {e}", tmp.display()))?;
     let result = (|| -> Result<String, String> {
         let tgz = tmp.join("repo.tgz");
-        curl_file(&tarball_url(&repo, &refr)?, &tgz)?;
-        if let Ok(want) = std::env::var("GAK_UPDATE_SHA256") {
-            if !want.is_empty() {
-                let out = Command::new("sha256sum").arg(&tgz).output()
-                    .map_err(|e| format!("sha256sum: {e}"))?;
-                let got = String::from_utf8_lossy(&out.stdout)
-                    .split_whitespace().next().unwrap_or("").to_string();
-                if got != want.trim().to_lowercase() {
-                    return Err(format!("sha256 mismatch: got {got}, want {}", want.trim()));
-                }
-            }
-        }
+        fetch_verified_source(&repo, &refr, &latest, &tmp, &tgz)?;
         let listing = Command::new("tar").args(["-tzf"]).arg(&tgz).output()
             .map_err(|e| format!("tar list: {e}"))?;
         if !listing.status.success() {

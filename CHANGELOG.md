@@ -1,8 +1,18 @@
 # Grandgetta — Changelog
 
-## v1.0.7 — unreleased (branch fix/v1.0.7-stabilization) — Production Reliability & Security Hardening
+## v1.0.8 — unreleased (branch fix/v1.0.8-hardening)
 
-Draft/release-candidate only: not merged, tagged, or published without maintainer approval.
+Fixes from the external v1.0.7 review; no new features.
+
+- Installer: default pinned ref is now the current release (v1.0.8, was stale v1.0.6); release installs fetch the attested `grandgetta-<ver>-source.tar.gz` release asset and verify it against the release `SHA256SUMS.txt` — checksum is mandatory, the old "repo tarball over HTTPS without a pin" exception is gone (branch refs require `GAK_REPO_SHA256` or explicit `GAK_ALLOW_UNVERIFIED=1`). The root curl-pipe path no longer fetches a tag under `refs/heads/`.
+- Updater: source tarball integrity is mandatory the same way (release asset + `SHA256SUMS.txt`; custom URL/branch needs a `GAK_UPDATE_SHA256` pin or `GAK_ALLOW_UNVERIFIED=1`). Release workflow now publishes the source tarball asset, attested and listed in `SHA256SUMS.txt`/`MANIFEST.json`.
+- Users file: panel and `engine-sync` now share a cross-process lock (`users.json.lock`, stale-lock breaking) around every read-modify-write, so concurrent edits cannot silently drop each other.
+- Traffic: sing-box counters are read via its v2ray_api StatsService (`--singbox-api <addr>`, Xray CLI as gRPC client) with separate baselines so Xray + sing-box folds never double-count; without the address it still reports NOT RUN. Revoked users' existing connections are cut when the operator sets `GAK_ENGINE_RESTART_CMD` (opt-in engine restart; reported as `existing_connections_cut` only on success).
+- CI: browser-auth / traffic-dns / engine-traffic failures now fail the workflow (SKIP still exits 0); previously exit codes were only echoed, so a failing test could print green.
+- Docs/version: v1.0.7 marked released below; README badge/current version and site version text aligned to v1.0.8.
+- Still open, not claimed: main-branch protection ruleset (needs maintainer GitHub approval), 24h soak (CI runs the short acceptance only), hand-rolled SHA-256/HMAC (zero-dependency design; known-answer tested).
+
+## v1.0.7 — 2026-12-16 — Production Reliability & Security Hardening
 
 - Panel auth: per-IP login rate limit (10 failures / 5 min), `/api/logout` session revocation, bounded session store (64, earliest-expiry eviction), weak panel tokens (<16 chars) refused on non-loopback binds, loud plain-HTTP warning.
 - DNS-rebinding/CSRF: loopback Host allowlist for the no-token panel, exact `application/json` media-type parsing from headers only (body lines and `text/plain; x=application/json` no longer pass), duplicate Content-Length rejected, bearer token read from headers only.

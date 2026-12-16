@@ -1,4 +1,4 @@
-// Grandgetta v1.0.7 — Go core option (panel server + toggles).
+// Grandgetta v1.0.8 — Go core option (panel server + toggles).
 // Panel API: /api/health, /api/system, /api/toggles, /api/settings, /api/configs, static ui/.
 // Go wins on concurrency ergonomics (goroutine per connection,
 // net/http keep-alive); Rust wins on binary size and RAM. Measured
@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.0.7"
+const version = "1.0.8"
 
 var startTime = time.Now()
 

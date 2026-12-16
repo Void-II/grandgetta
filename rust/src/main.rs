@@ -717,13 +717,21 @@ fn load_users_checked(root: &Path) -> Result<Vec<helpers::J>, String> {
     let path = users_path(root);
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Persistent recovery state: a quarantined corrupt file
+            // means the DB existed and broke — never fresh-empty.
+            if let Some(q) = helpers::users_recovery_required(&path) {
+                return Err(format!(
+                    "users file missing but quarantined corrupt copy exists at {} — recovery required, refusing to start empty",
+                    q.display()));
+            }
+            return Ok(Vec::new());
+        }
         Err(e) => return Err(format!("users file unreadable: {e}")),
     };
-    match helpers::parse_json(&text).ok()
-        .and_then(|j| j.get("users").map(|u| u.as_arr().to_vec())) {
-        Some(u) => Ok(u),
-        None => {
+    match helpers::parse_users_json(&text) {
+        Ok(u) => Ok(u),
+        Err(_) => {
             let q = path.with_extension(format!("json.corrupt.{}",
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs()).unwrap_or(0)));
@@ -770,6 +778,9 @@ fn user_by_token(root: &Path, tok: &str) -> Option<helpers::J> {
 }
 fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, (u16, String)> {
     let _guard = USERS_LOCK.lock().unwrap();
+    // Cross-process lock: engine-sync rewrites the same file.
+    let _file_lock = helpers::lock_file_for(&users_path(root))
+        .map_err(|e| (503u16, e))?;
     let mut users = load_users_checked(root).map_err(|e| (500u16, e))?;
     let err = |m: &str| (400u16, m.to_string());
     match (method, path) {
@@ -832,6 +843,10 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
                     _ => return Err(err("disabled must be a boolean")),
                 };
                 users[idx].set("disabled", helpers::J::Bool(dis));
+                // Manual disable also needs existing connections cut
+                // (next engine-sync with a restart cmd); re-enable
+                // cancels any pending cut.
+                users[idx].set("engine_cut_pending", helpers::J::Bool(dis));
                 store_users(root, &users).map_err(|e| (500, e))?;
                 return Ok(format!("{{\"ok\":true,\"disabled\":{dis}}}"));
             }
@@ -1034,7 +1049,8 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                     let mut m = String::with_capacity(160);
                     m.push_str("{\"error\":\""); esc_into(&mut m, &e); m.push_str("\"}");
                     (if code == 404 { "404 Not Found" } else if code == 500 {
-                        "500 Internal Server Error" } else { "400 Bad Request" },
+                        "500 Internal Server Error" } else if code == 503 {
+                        "503 Service Unavailable" } else { "400 Bad Request" },
                      "application/json", Arc::new(m.into_bytes()), "no-store")
                 }
             }

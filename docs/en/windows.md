@@ -6,7 +6,7 @@ No runtime to install: the exe only uses Windows system DLLs.
 
 ## Install (Windows Server 2016+ / Windows 10-11 x64)
 
-1. Download `Grandgetta-v1.0.2-windows-x86_64.zip` from Releases and unzip.
+1. NOTE: no Windows zip is published in Releases yet (checked v1.0.7 assets: Linux binaries, MANIFEST.json, SHA256SUMS.txt only). Build `grandgetta.exe` from source, or wait for a published Windows asset — do not download one from elsewhere.
 2. Open PowerShell **as Administrator** in that folder.
 3. Run:
 

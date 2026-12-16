@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "grandgetta"
-version = "1.0.7"
+version = "1.0.8"
