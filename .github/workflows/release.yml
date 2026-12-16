@@ -15,10 +15,10 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.tag || github.ref }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-gnu,aarch64-unknown-linux-musl
       - name: Install ARM64 cross linker
@@ -41,11 +41,25 @@ jobs:
           cp rust/target/x86_64-unknown-linux-musl/release/grandgetta "dist/grandgetta-${ver}-linux-x86_64-musl-static"
           cp rust/target/aarch64-unknown-linux-gnu/release/grandgetta "dist/grandgetta-${ver}-linux-arm64"
           cp rust/target/aarch64-unknown-linux-musl/release/grandgetta "dist/grandgetta-${ver}-linux-arm64-musl-static"
-          cd dist && sha256sum grandgetta-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+          cd dist && sha256sum grandgetta-* > SHA256SUMS.txt
+          VERSION="$ver" python3 - <<'PY'
+          import glob, hashlib, json, os
+          files = []
+          for name in sorted(glob.glob("grandgetta-*")):
+              with open(name, "rb") as fh:
+                  data = fh.read()
+              files.append({"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+          manifest = {"name": "grandgetta", "version": os.environ["VERSION"], "license": "GPL-3.0-or-later", "files": files}
+          with open("MANIFEST.json", "w", encoding="utf-8") as fh:
+              json.dump(manifest, fh, indent=2)
+              fh.write("\n")
+          PY
+          sha256sum MANIFEST.json >> SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
-          subject-path: "dist/grandgetta-*"
+          subject-path: "dist/grandgetta-*,dist/MANIFEST.json,dist/SHA256SUMS.txt"
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
