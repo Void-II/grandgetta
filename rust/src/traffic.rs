@@ -99,9 +99,39 @@ pub fn xray_config(users: &[J], now: u64, listen: &str, port: u16, api_port: u16
     ])
 }
 
-/// sing-box server config: same active-user set; v2ray_api stats users
-/// declared for operators with a gRPC stats client.
+/// Capability detection for sing-box per-user accounting: the official
+/// sing-box build does NOT include v2ray_api (no `with_v2ray_api` build
+/// tag), and a config containing `experimental.v2ray_api` is rejected
+/// outright by such a build ("v2ray api is not included in this
+/// build"). Parse `sing-box version` output; None = cannot tell.
+pub fn singbox_v2ray_api_capability(version_output: &str) -> Option<bool> {
+    for line in version_output.lines() {
+        if let Some(tags) = line.trim().strip_prefix("Tags:") {
+            return Some(tags.split(',').any(|t| t.trim() == "with_v2ray_api"));
+        }
+    }
+    None
+}
+pub fn detect_singbox_v2ray_api(bin: &str) -> Result<bool, String> {
+    let out = run_bounded(std::process::Command::new(bin).arg("version"), 10)
+        .map_err(|e| format!("sing-box capability probe ({bin} version): {e}"))?;
+    if !out.status.success() {
+        return Err(format!("sing-box capability probe ({bin} version) failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    singbox_v2ray_api_capability(&String::from_utf8_lossy(&out.stdout))
+        .ok_or_else(|| format!("sing-box capability probe ({bin} version): no Tags line, cannot verify with_v2ray_api"))
+}
+
+/// sing-box server config: same active-user set. `stats` adds the
+/// v2ray_api StatsService block and must only be true when the target
+/// engine build actually includes with_v2ray_api (see capability
+/// detection above); the safe default for official builds is false.
 pub fn singbox_config(users: &[J], now: u64, listen: &str, port: u16, api_port: u16) -> J {
+    singbox_config_with_stats(users, now, listen, port, api_port, false)
+}
+pub fn singbox_config_with_stats(users: &[J], now: u64, listen: &str, port: u16,
+                                 api_port: u16, stats: bool) -> J {
     let active = active_users(users, now);
     let sb_users: Vec<J> = active.iter().map(|u| obj(vec![
         ("name", J::s(u.get("name").map(|v| v.as_str()).unwrap_or(""))),
@@ -109,26 +139,29 @@ pub fn singbox_config(users: &[J], now: u64, listen: &str, port: u16, api_port: 
     ])).collect();
     let names: Vec<J> = active.iter()
         .map(|u| J::s(u.get("name").map(|v| v.as_str()).unwrap_or(""))).collect();
-    obj(vec![
+    let mut cfg = vec![
         ("log", obj(vec![("level", J::s("warn"))])),
-        ("experimental", obj(vec![("v2ray_api", obj(vec![
+    ];
+    if stats {
+        cfg.push(("experimental", obj(vec![("v2ray_api", obj(vec![
             ("listen", J::s(&format!("127.0.0.1:{api_port}"))),
             ("stats", obj(vec![("enabled", J::Bool(true)),
                 ("inbounds", J::Arr(vec![J::s(INBOUND_TAG)])),
                 ("outbounds", J::Arr(vec![J::s("direct")])),
-                ("users", J::Arr(names))]))]))])),
-        ("inbounds", J::Arr(vec![obj(vec![
-            ("type", J::s("vless")), ("tag", J::s(INBOUND_TAG)),
-            ("listen", J::s(listen)), ("listen_port", J::Num(port as f64)),
-            ("users", J::Arr(sb_users))])])),
-        ("outbounds", J::Arr(vec![
-            obj(vec![("type", J::s("direct")), ("tag", J::s("direct"))]),
-            obj(vec![("type", J::s("block")), ("tag", J::s("blocked"))]),
-        ])),
-        ("route", obj(vec![("rules", J::Arr(vec![
-            obj(vec![("ip_is_private", J::Bool(true)), ("outbound", J::s("blocked"))]),
-        ])), ("final", J::s("direct"))])),
-    ])
+                ("users", J::Arr(names))]))]))])));
+    }
+    cfg.push(("inbounds", J::Arr(vec![obj(vec![
+        ("type", J::s("vless")), ("tag", J::s(INBOUND_TAG)),
+        ("listen", J::s(listen)), ("listen_port", J::Num(port as f64)),
+        ("users", J::Arr(sb_users))])])));
+    cfg.push(("outbounds", J::Arr(vec![
+        obj(vec![("type", J::s("direct")), ("tag", J::s("direct"))]),
+        obj(vec![("type", J::s("block")), ("tag", J::s("blocked"))]),
+    ])));
+    cfg.push(("route", obj(vec![("rules", J::Arr(vec![
+        obj(vec![("ip_is_private", J::Bool(true)), ("outbound", J::s("blocked"))]),
+    ])), ("final", J::s("direct"))])));
+    obj(cfg)
 }
 
 /// Parse `xray api statsquery` JSON: stat[] {name:
@@ -247,6 +280,7 @@ pub struct SyncOpts {
     pub api_port: u16,
     pub query: bool,
     pub singbox_api: Option<String>,
+    pub singbox_bin: String,
     pub restart_cmd: Option<String>,
 }
 
@@ -317,6 +351,29 @@ fn query_stats(xray_bin: &str, addr: &str) -> Result<BTreeMap<String, (u64, u64)
 }
 
 pub fn sync(opts: &SyncOpts) -> Result<J, String> {
+    // Capability gate BEFORE touching state: if sing-box accounting is
+    // requested (--singbox-api) the engine build must actually include
+    // with_v2ray_api. Official builds do not; generating the config
+    // anyway would make the engine reject it, and silently dropping
+    // accounting would disable quota enforcement without telling
+    // anyone. Fail explicitly instead. Without an accounting request
+    // the config is generated without v2ray_api and the capability
+    // state is reported, never hidden.
+    let sb_capability: Option<Result<bool, String>> =
+        if opts.singbox_config.is_some() || opts.singbox_api.is_some() {
+            Some(detect_singbox_v2ray_api(&opts.singbox_bin))
+        } else { None };
+    if opts.singbox_api.is_some() {
+        match &sb_capability {
+            Some(Ok(true)) => {}
+            Some(Ok(false)) => return Err(format!(
+                "sing-box accounting requested (--singbox-api) but {} has no with_v2ray_api build tag (official builds omit it): per-user counters/quota cannot run on this engine; refusing to silently disable accounting — use a sing-box build with with_v2ray_api or Xray for accounting", opts.singbox_bin)),
+            Some(Err(e)) => return Err(format!(
+                "sing-box accounting requested (--singbox-api) but capability is unverified: {e}; refusing to silently disable accounting")),
+            None => unreachable!(),
+        }
+    }
+    let sb_stats = matches!(sb_capability, Some(Ok(true)));
     // Cross-process lock: the panel rewrites the same users file.
     let _file_lock = lock_file_for(&opts.users_file)?;
     let mut users = load_users_file(&opts.users_file)?;
@@ -347,8 +404,8 @@ pub fn sync(opts: &SyncOpts) -> Result<J, String> {
             opts.api_port).render())?;
     }
     if let Some(p) = &opts.singbox_config {
-        write_secret_file(p, &singbox_config(&users, now, &opts.listen, opts.port,
-            opts.api_port).render())?;
+        write_secret_file(p, &singbox_config_with_stats(&users, now, &opts.listen,
+            opts.port, opts.api_port, sb_stats).render())?;
     }
     // Live revocation: remove revoked users from the running engine so
     // new connections are denied immediately, not only after restart.
@@ -404,9 +461,15 @@ pub fn sync(opts: &SyncOpts) -> Result<J, String> {
     Ok(obj(vec![
         ("ok", J::Bool(true)),
         ("engine_queried", J::Bool(queried)),
+        ("singbox_v2ray_api", J::Str(match &sb_capability {
+            Some(Ok(true)) => "present (with_v2ray_api); stats block generated".to_string(),
+            Some(Ok(false)) => "absent in this engine build (official builds omit with_v2ray_api); config generated WITHOUT v2ray_api, sing-box per-user accounting unavailable on this engine".to_string(),
+            Some(Err(e)) => format!("unknown: {e}; config generated WITHOUT v2ray_api"),
+            None => "not probed (no sing-box config/accounting requested)".to_string(),
+        })),
         ("singbox_counters", J::s(if singbox_queried {
             "queried via v2ray_api StatsService" } else {
-            "NOT RUN: pass --singbox-api <addr> to read sing-box counters; config revocation sync only" })),
+            "NOT RUN: pass --singbox-api <addr> to read sing-box counters (requires with_v2ray_api build); config revocation sync only" })),
         ("existing_connections_cut", J::Bool(engine_restarted)),
         ("engine_restarted", J::Bool(engine_restarted)),
         ("cut_pending", J::Arr(cut_pending.iter().map(|n| J::s(n)).collect())),
@@ -436,6 +499,7 @@ pub fn regen_from_env(users_file: &Path) {
             .and_then(|v| v.parse().ok()).unwrap_or(10085),
         query: false,
         singbox_api: std::env::var("GAK_SINGBOX_API").ok().filter(|s| !s.is_empty()),
+        singbox_bin: std::env::var("GAK_SINGBOX_BIN").unwrap_or_else(|_| "sing-box".into()),
         // Panel edits only regenerate configs; they must never
         // restart the engine and drop every live connection. The
         // periodic engine-sync performs pending cuts.
@@ -467,6 +531,9 @@ pub fn run(args: &[String]) -> i32 {
         query: !args.iter().any(|a| a == "--no-query"),
         singbox_api: arg(args, "--singbox-api").map(|s| s.to_string())
             .or_else(|| std::env::var("GAK_SINGBOX_API").ok().filter(|s| !s.is_empty())),
+        singbox_bin: arg(args, "--singbox-bin").map(|s| s.to_string())
+            .or_else(|| std::env::var("GAK_SINGBOX_BIN").ok())
+            .unwrap_or_else(|| "sing-box".into()),
         restart_cmd: arg(args, "--restart-cmd").map(|s| s.to_string())
             .or_else(|| std::env::var("GAK_ENGINE_RESTART_CMD").ok().filter(|s| !s.is_empty())),
     };
@@ -531,6 +598,22 @@ mod tests {
         assert!(cfg.contains("sara") && !cfg.contains("\"ali\"") && !cfg.contains("reza"));
         let sb = singbox_config(&users, 1000, "127.0.0.1", 10443, 10086).render();
         assert!(sb.contains("sara") && !sb.contains("\"ali\""));
+    }
+    #[test] fn singbox_v2ray_api_capability_and_config_gate() {
+        // Official sing-box 1.14.9 build tags (no with_v2ray_api):
+        let official = "sing-box version 1.14.9\n\nEnvironment: go1.26.11 linux/amd64\nTags: with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,badlinkname\n";
+        assert_eq!(singbox_v2ray_api_capability(official), Some(false));
+        let custom = "sing-box version 1.14.9\nTags: with_gvisor,with_v2ray_api\n";
+        assert_eq!(singbox_v2ray_api_capability(custom), Some(true));
+        assert_eq!(singbox_v2ray_api_capability("no tags here"), None);
+        // Default config must be loadable by official builds: no v2ray_api.
+        let users = vec![user("sara", 0.0, 0)];
+        let plain = singbox_config(&users, 1000, "127.0.0.1", 10443, 10086).render();
+        assert!(!plain.contains("v2ray_api"), "{plain}");
+        assert!(plain.contains("sara"));
+        // Only a verified-capable build gets the stats block.
+        let with = singbox_config_with_stats(&users, 1000, "127.0.0.1", 10443, 10086, true).render();
+        assert!(with.contains("v2ray_api") && with.contains("127.0.0.1:10086"));
     }
     #[test] fn malformed_counter_is_skipped_not_zeroed() {
         // One bad poll must not reset the baseline to 0 (that would

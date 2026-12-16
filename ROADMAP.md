@@ -74,8 +74,11 @@ The structured data source for this synchronization is
 `site/website-data.json`. Every result recorded there carries its test
 time, commit hash, execution environment, status
 (PASS/FAIL/SKIP/BLOCKED), and a link or path to the raw evidence.
-The site renders from that file instead of hand-written claims, so a
-number without evidence cannot reach the page.
+The site is to render from that file instead of hand-written claims,
+so a number without evidence cannot reach the page. Until that wiring
+exists — as of 2026-12-16 the public site is hand-written HTML and does
+not read this file — every claim on the site must be checked against
+this file and its linked evidence before publishing.
 
 Release-candidate / experimental results (RC artifacts, PR builds,
 unreleased branches, soak tests still running) must never be presented

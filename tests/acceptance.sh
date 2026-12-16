@@ -602,6 +602,7 @@ run_group() { # name timeout_secs script
 run_group "browser-auth" "${GG_BROWSER_GROUP_TIMEOUT:-180}" tests/browser-auth.sh
 run_group "traffic-dns" "${GG_TRAFFIC_GROUP_TIMEOUT:-180}" tests/traffic-dns.sh
 run_group "engine-traffic" "${GG_ENGINE_GROUP_TIMEOUT:-600}" tests/engine-traffic.sh
+run_group "singbox-compat" "${GG_SINGBOX_GROUP_TIMEOUT:-300}" tests/singbox-compat.sh
 
 echo "----"
 echo "acceptance: $PASS_N pass, $FAIL_N fail, $SKIP_N skip; groups failed: $GROUP_FAIL_N"

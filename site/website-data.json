@@ -2,14 +2,15 @@
   "experimental_branch": {
     "base_commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
     "branch": "fix/v1.0.8-hardening",
+    "branch_head_at_last_audit": "a722afd21b6f8dba26ee28e7ae23f5d6857d23d1",
     "channel": "release-candidate",
     "experimental": true,
     "github_branch_commit_at_measurement": "c6ab72909756ae53f6dbb38f0fcf0e6595891a82",
-    "note": "Measurements were taken locally on this branch before the stabilization commit; the exact commit containing these results is the commit that introduces this file. No tag and no GitHub Release exist for 1.0.8.",
+    "note": "Measurements were taken locally on this branch before the stabilization commit; the exact commit containing these results is the commit that introduces this file. No tag and no GitHub Release exist for 1.0.8. Disclosure (audit 2026-12-16): base_commit 8752f5f305a8557d5febc51d832aeb2233c35c7b is not present in the GitHub repository (local-only commit), and the raw evidence files named in results (grandgetta-v1.0.8-*.txt) are not in the repository either; those local results are therefore not independently verifiable from GitHub. Results below predate the merge of main into this branch (head a722afd); CI results on a722afd are recorded separately.",
     "version": "1.0.8"
   },
   "generated_at": "2026-12-16T12:29:10+00:00",
-  "policy": "Every result carries test time, commit, environment, status and evidence. Experimental/RC results are labelled experimental and are never attributed to the public release. This file lives on the experimental branch only until reviewed merge; it is not published to the public site from this branch.",
+  "policy": "Every result carries test time, commit, environment, status and evidence. Experimental/RC results are labelled experimental and are never attributed to the public release. This file lives on the experimental branch only until reviewed merge; it is not published to the public site from this branch. As of the 2026-12-16 audit the public site is hand-written HTML and does not yet render from this file; until that wiring exists, site claims must be checked against this file and its evidence before publishing.",
   "public_release": {
     "channel": "public",
     "evidence": "https://github.com/tastk90/grandgetta/releases/tag/v1.0.7",
@@ -19,7 +20,7 @@
   "results": [
     {
       "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
-      "detail": "Root cause of the CI hang was the panel token prompt() modal blocking headless screenshot mode with no wall-clock timeout. Fixed with a CDP driver that answers the prompt, a real timeout, and FAIL (never SKIP) when Chrome exists but fails. CI rerun still pending.",
+      "detail": "Root cause of the CI hang was the panel token prompt() modal blocking headless screenshot mode with no wall-clock timeout. Fixed with a CDP driver that answers the prompt, a real timeout, and FAIL (never SKIP) when Chrome exists but fails. CI rerun on a722afd (after main merge): acceptance job success, https://github.com/tastk90/grandgetta/actions/runs/49820743517 .",
       "environment": "local Linux, chrome-headless-shell 159.0.8154.107 (Chrome for Testing)",
       "evidence": "tests/browser-auth.sh via tests/acceptance.sh; raw output in grandgetta-v1.0.8-final-test-output.txt (acceptance section)",
       "experimental": true,
@@ -151,25 +152,25 @@
     },
     {
       "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
-      "detail": "RUNNING / UNKNOWN until 24 h elapse. Status recorded as BLOCKED (not PASS) because the result does not exist yet.",
+      "detail": "RUNNING / UNKNOWN until 24 h elapse. Status recorded as BLOCKED (not PASS) because the result does not exist yet. First run (started 2026-12-16T12:27:01Z) died silently at about 2026-12-16T12:47Z after 21 OK / 0 FAIL and was restarted at about 2026-12-16T12:53Z; expected end about 2026-12-17T12:53Z. Times after the first start are approximate, from the local soak log.",
       "environment": "local Linux, detached panel health loop every 60 s",
-      "evidence": "soak log started 2026-12-16T12:27:01Z, expected end 2026-12-17T12:27:01Z",
+      "evidence": "local soak log (not in repository): run 1 started 2026-12-16T12:27:01Z, died ~12:47Z, restarted ~12:53Z, expected end ~2026-12-17T12:53Z",
       "experimental": true,
       "id": "soak-24h",
       "status": "BLOCKED",
-      "tested_at": "2026-12-16T12:27:01+00:00",
+      "tested_at": "2026-12-16T12:53:00+00:00",
       "title": "24-hour stability soak"
     },
     {
-      "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
-      "detail": "Attestation only on workflow_dispatch; on pull_request the honest output is checksum+manifest without attestation.",
-      "environment": ".github/workflows/rc-artifacts.yml, YAML parsed locally; not yet pushed or run in CI",
-      "evidence": "workflow file on this branch; no tag, no GitHub Release",
+      "commit": "a722afd21b6f8dba26ee28e7ae23f5d6857d23d1",
+      "detail": "Pull-request run on a722afd: build-rc success, attest-rc skipped as designed on pull_request. Attestation on workflow_dispatch is still unproven; on pull_request the honest output is checksum+manifest without attestation.",
+      "environment": "GitHub Actions, pull request #21, commit a722afd",
+      "evidence": "https://github.com/tastk90/grandgetta/actions/runs/49820743631 ; no tag, no GitHub Release",
       "experimental": true,
       "id": "rc-artifacts-workflow",
-      "status": "SKIP",
-      "tested_at": "2026-12-16T12:29:10+00:00",
-      "title": "RC artifacts workflow (binaries, source, manifest, checksums, attestation on dispatch)"
+      "status": "PASS",
+      "tested_at": "2026-12-16T14:32:00+00:00",
+      "title": "RC artifacts workflow (binaries, source, manifest, checksums; attestation on dispatch unproven)"
     },
     {
       "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
@@ -181,8 +182,31 @@
       "status": "BLOCKED",
       "tested_at": "2026-12-16T12:29:10+00:00",
       "title": "27 audit findings without definitions (GG-02/04/05, GG-48..71)"
+    },
+    {
+      "commit": "a722afd21b6f8dba26ee28e7ae23f5d6857d23d1",
+      "detail": "Jobs observed success on this commit: acceptance, build-rc, test, go, clippy, shellcheck, gitleaks, codeql-js; attest-rc skipped (by design on pull_request). codeql-rust was still running at the 2026-12-16T14:35Z check; its final result is not recorded here and must not be claimed from this entry.",
+      "environment": "GitHub Actions, pull request #21 (fix/v1.0.8-hardening, main merged in)",
+      "evidence": "https://github.com/tastk90/grandgetta/actions/runs/49820743518 (CI, success), https://github.com/tastk90/grandgetta/actions/runs/49820743517 (tests), https://github.com/tastk90/grandgetta/actions/runs/49820743631 (rc-artifacts), https://github.com/tastk90/grandgetta/actions/runs/49820743786 (security)",
+      "experimental": true,
+      "id": "ci-a722afd",
+      "status": "PASS",
+      "tested_at": "2026-12-16T14:32:00+00:00",
+      "title": "CI on a722afd after main merge (codeql-rust final result not recorded)"
+    },
+    {
+      "commit": "a722afd21b6f8dba26ee28e7ae23f5d6857d23d1 + uncommitted singbox-compat fix at measurement time",
+      "detail": "Official sing-box 1.14.9 (no with_v2ray_api): generated server config now capability-detected (no v2ray_api block; accounting request fail-safes explicitly), client configs use typed DNS servers + route.default_domain_resolver, Grandgetta metadata moved out of engine JSON (sidecar/--meta-out). sing-box check PASS for server, privacy client and plain client; real traffic through unmodified generated server+privacy-client configs to example.com PASS; dead-proxy negative control FAILs as required (no bypass). Per-user sing-box counters on official build: NOT RUN (capability absent, reported, not faked).",
+      "environment": "local Linux, official sing-box 1.14.9 linux-amd64, grandgetta built from branch + fix",
+      "evidence": "tests/singbox-compat.sh (PASS locally with SINGBOX_BIN set); cargo test 92/92",
+      "experimental": true,
+      "id": "singbox-1149-compat",
+      "status": "PASS",
+      "tested_at": "2026-12-16T14:45:00+00:00",
+      "title": "sing-box 1.14.9 official-build compatibility (v2ray_api gate, DNS format, metadata separation)"
     }
   ],
   "schema": 1,
-  "source_of_truth": "https://github.com/tastk90/grandgetta"
+  "source_of_truth": "https://github.com/tastk90/grandgetta",
+  "updated_at": "2026-12-16T14:36:02+00:00"
 }

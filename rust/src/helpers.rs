@@ -792,6 +792,15 @@ pub fn to_singbox(links: &[String], privacy: bool, ultra: Option<&str>) -> J {
 /// JSON) merged in, all of them in the auto urltest group.
 pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
                        extra_outbounds: &[J], auto_interval_secs: u64) -> J {
+    to_singbox_opts_meta(links, privacy, ultra, extra_outbounds, auto_interval_secs).0
+}
+/// Engine config + Grandgetta metadata as SEPARATE documents. sing-box
+/// 1.14 rejects unknown top-level fields, so `_grandgetta`,
+/// `_unsupported` and `_ultra_option` must never ride inside the
+/// engine JSON; callers surface the metadata separately (stderr /
+/// --meta-out / sidecar file).
+pub fn to_singbox_opts_meta(links: &[String], privacy: bool, ultra: Option<&str>,
+                       extra_outbounds: &[J], auto_interval_secs: u64) -> (J, J) {
     let ultra_on = ultra.map(|m| m != "off").unwrap_or(false);
     // Unique tags are mandatory: duplicate/empty names would make the
     // selector/urltest groups point at the wrong (or a missing) outbound.
@@ -874,14 +883,19 @@ pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
     // DNS via "proxy" (layer 1 only) would leak every destination domain
     // to the first server owner — exactly what ultra exists to prevent.
     let dns_detour = if (privacy || ultra_on) && tags.is_empty() { "block" } else if ultra_on { "ultra" } else { "proxy" };
+    // sing-box >= 1.12 DNS server format (legacy `address` form was
+    // removed in 1.14): typed servers with server/path fields.
+    let doh = |detour: &str| obj(vec![("type", J::s("https")), ("tag", J::s("remote")),
+        ("server", J::s("1.1.1.1")), ("path", J::s("/dns-query")),
+        ("detour", J::s(detour))]);
     let dns = if privacy || ultra_on {
-        obj(vec![("servers", J::Arr(vec![obj(vec![("tag", J::s("remote")),
-            ("address", J::s("https://1.1.1.1/dns-query")), ("detour", J::s(dns_detour))])])),
+        obj(vec![("servers", J::Arr(vec![doh(dns_detour)])),
             ("final", J::s("remote")), ("strategy", J::s("prefer_ipv4"))])
     } else {
         obj(vec![("servers", J::Arr(vec![
-            obj(vec![("tag", J::s("remote")), ("address", J::s("https://1.1.1.1/dns-query")), ("detour", J::s("proxy"))]),
-            obj(vec![("tag", J::s("local")), ("address", J::s("local")), ("detour", J::s("direct"))])])),
+            doh("proxy"),
+            obj(vec![("type", J::s("local")), ("tag", J::s("local")),
+                ("detour", J::s("direct"))])])),
             ("final", J::s("remote")), ("strategy", J::s("prefer_ipv4"))])
     };
     let mut rules = Vec::new();
@@ -899,10 +913,12 @@ pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
             ("listen", J::s("127.0.0.1")), ("listen_port", J::Num(2080.0))])])),
         ("outbounds".into(), J::Arr(all)),
         ("route".into(), obj(vec![("final", J::s("proxy")),
+            ("default_domain_resolver", J::s("remote")),
             ("auto_detect_interface", J::Bool(true)), ("rules", J::Arr(rules))])),
     ];
+    let mut meta: Vec<(String, J)> = Vec::new();
     if !unsupported.is_empty() {
-        cfg.push(("_unsupported".into(), J::Arr(unsupported)));
+        meta.push(("_unsupported".into(), J::Arr(unsupported)));
     }
     if let Some(mode) = ultra.filter(|m| *m != "off") {
         if let Ok(u) = singbox_ultra(mode, true, true) {
@@ -915,7 +931,7 @@ pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
             if let Some(J::Obj(route)) = cfg.iter_mut().find(|(k, _)| k == "route").map(|(_, v)| v) {
                 for (k, v) in route.iter_mut() { if k == "final" { *v = J::s("ultra"); } }
             }
-            cfg.push(("_ultra_option".into(), obj(vec![("option", J::s("ultra")),
+            meta.push(("_ultra_option".into(), obj(vec![("option", J::s("ultra")),
                 ("default", J::Bool(false)), ("mode", J::s(mode)),
                 ("fail_closed", J::Bool(true)), ("blocked", J::Bool(false))])));
         }
@@ -925,9 +941,9 @@ pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
         // DNS, routing) — hashing only outbound names would let a server
         // owner swap destinations/keys without changing the fingerprint.
         let signed = signed_version(&J::Obj(cfg.clone()));
-        cfg.push(("_grandgetta".into(), signed));
+        meta.push(("_grandgetta".into(), signed));
     }
-    J::Obj(cfg)
+    (J::Obj(cfg), J::Obj(meta))
 }
 pub fn to_clash(links: &[String], privacy: bool) -> String {
     to_clash_opts(links, privacy, "", &[], 60)
@@ -1335,13 +1351,17 @@ pub fn gen_run(args: &[String]) -> i32 {
         Ok(())
     };
     if !links.is_empty() || !singbox_extra.is_empty() || !clash_names.is_empty() {
-        let sb = to_singbox_opts(&links, privacy, arg(args, "--ultra"), &singbox_extra, interval);
-        let unsupported = sb.get("_unsupported").map(|u| u.as_arr().len()).unwrap_or(0);
+        let (sb, sb_meta) = to_singbox_opts_meta(&links, privacy, arg(args, "--ultra"), &singbox_extra, interval);
+        let unsupported = sb_meta.get("_unsupported").map(|u| u.as_arr().len()).unwrap_or(0);
         if unsupported > 0 {
-            eprintln!("gen: {unsupported} config(s) not usable in sing-box (listed in _unsupported); Clash output keeps what it can");
+            eprintln!("gen: {unsupported} config(s) not usable in sing-box (listed in sing-box.meta.json _unsupported); Clash output keeps what it can");
             if has(args, "--strict") { eprintln!("gen: --strict: refusing partial output"); return 2; }
         }
         if let Err(e) = write_out(out_dir.join("sing-box.json"), &sb.render()) {
+            eprintln!("gen: {e}"); return 1;
+        }
+        // Grandgetta metadata lives in a sidecar, never in engine JSON.
+        if let Err(e) = write_out(out_dir.join("sing-box.meta.json"), &sb_meta.render()) {
             eprintln!("gen: {e}"); return 1;
         }
         let clash = to_clash_opts(&links, privacy, &clash_yaml, &clash_names, interval);
@@ -1443,8 +1463,13 @@ pub fn configs_run(args: &[String]) -> i32 {
     let rendered: Result<String, String> = match format {
         "clash" | "mihomo" => Ok(to_clash_opts(&links, privacy, &clash_yaml, &clash_names, interval)),
         "singbox" | "sing-box" => {
-            let sb = to_singbox_opts(&links, privacy, arg(args, "--ultra"), &singbox_extra, interval);
-            let unsupported = sb.get("_unsupported").map(|u| u.as_arr().len()).unwrap_or(0);
+            let (sb, sb_meta) = to_singbox_opts_meta(&links, privacy, arg(args, "--ultra"), &singbox_extra, interval);
+            if let Some(meta_out) = arg(args, "--meta-out") {
+                if let Err(e) = std::fs::write(meta_out, sb_meta.render()) {
+                    eprintln!("configs: write {meta_out}: {e}");
+                }
+            }
+            let unsupported = sb_meta.get("_unsupported").map(|u| u.as_arr().len()).unwrap_or(0);
             if unsupported > 0 && has(args, "--strict") {
                 Err(format!("{unsupported} config(s) cannot run in sing-box (e.g. XHTTP); --strict refuses partial output — use --format clash for the full set"))
             } else { Ok(sb.render()) }
@@ -2828,6 +2853,11 @@ fn configs15_mismatches(assigned: &[(&'static Cfg15, String, LinkInfo)]) -> Vec<
 /// `auto` urltest group referencing exactly those tags (60s, tolerance
 /// 50ms), DNS detoured through auto, plain DNS blocked.
 pub fn configs15_singbox(links: &[String]) -> Result<J, String> {
+    configs15_singbox_meta(links).map(|(cfg, _)| cfg)
+}
+/// configs15 engine config + metadata separately (see
+/// to_singbox_opts_meta: sing-box rejects unknown top-level fields).
+pub fn configs15_singbox_meta(links: &[String]) -> Result<(J, J), String> {
     let assigned = assign_configs15(links)?;
     let mut outbounds: Vec<J> = Vec::new();
     let mut unsupported: Vec<String> = Vec::new();
@@ -2860,29 +2890,32 @@ pub fn configs15_singbox(links: &[String]) -> Result<J, String> {
     let mut cfg = vec![
         ("log".into(), obj(vec![("disabled", J::Bool(true))])),
         ("dns".into(), obj(vec![
-            ("servers", J::Arr(vec![obj(vec![("tag", J::s("remote")),
-                ("address", J::s("https://1.1.1.1/dns-query")), ("detour", J::s("auto"))])])),
+            ("servers", J::Arr(vec![obj(vec![("type", J::s("https")),
+                ("tag", J::s("remote")), ("server", J::s("1.1.1.1")),
+                ("path", J::s("/dns-query")), ("detour", J::s("auto"))])])),
             ("final", J::s("remote")), ("strategy", J::s("prefer_ipv4"))])),
         ("inbounds".into(), J::Arr(vec![obj(vec![("type", J::s("mixed")), ("tag", J::s("mixed-in")),
             ("listen", J::s("127.0.0.1")), ("listen_port", J::Num(2080.0))])])),
         ("outbounds".into(), J::Arr(all)),
         ("route".into(), obj(vec![("final", J::s("proxy")),
+            ("default_domain_resolver", J::s("remote")),
             ("auto_detect_interface", J::Bool(true)),
             ("rules", J::Arr(vec![
                 obj(vec![("ip_is_private", J::Bool(true)), ("outbound", J::s("direct"))]),
                 obj(vec![("port", J::Arr(vec![J::Num(53.0)])), ("outbound", J::s("block"))]),
             ]))])),
-        ("_grandgetta".into(), obj(vec![
+    ];
+    let meta = obj(vec![
+        ("_grandgetta", obj(vec![
             ("profile", J::s("configs15")), ("count", J::Num(15.0)),
             ("mapping", J::Arr(assigned.iter().map(|(c, _, i)| obj(vec![
                 ("id", J::s(c.id)), ("name_fa", J::s(c.name_fa)),
                 ("link_name", J::s(&i.name))])).collect())),
             ("mismatches", J::Arr(configs15_mismatches(&assigned))),
         ])),
-    ];
-    let signed = signed_version(&J::Obj(cfg.clone()));
-    cfg.push(("_signed".into(), signed));
-    Ok(J::Obj(cfg))
+        ("_signed", signed_version(&J::Obj(cfg.clone()))),
+    ]);
+    Ok((J::Obj(cfg), meta))
 }
 /// Real Clash/Mihomo client: proxies renamed to the exact Persian names,
 /// AUTO url-test group referencing exactly those names (60s).
@@ -2917,7 +2950,14 @@ pub fn configs15_run(args: &[String]) -> i32 {
     let format = arg(args, "--format").unwrap_or("clash");
     let rendered = match format {
         "clash" | "mihomo" => configs15_clash(&links),
-        "singbox" | "sing-box" => configs15_singbox(&links).map(|j| j.render()),
+        "singbox" | "sing-box" => configs15_singbox_meta(&links).map(|(j, meta)| {
+            if let Some(meta_out) = arg(args, "--meta-out") {
+                if let Err(e) = std::fs::write(meta_out, meta.render()) {
+                    eprintln!("configs15: write {meta_out}: {e}");
+                }
+            }
+            j.render()
+        }),
         other => Err(format!("unknown --format {other} (clash|singbox)")),
     };
     match rendered {
@@ -3436,9 +3476,36 @@ mod tests {
         // Raw direct outbound also excluded in privacy (GG-11).
         let raw = vec![parse_json(r#"{"type":"direct","tag":"sneaky"}"#).unwrap(),
                        parse_json(r#"{"type":"vless","tag":"notls","server":"1.2.3.4","server_port":443,"uuid":"u"}"#).unwrap()];
-        let j2 = to_singbox_opts(&[], true, None, &raw, 60).render();
+        let (cfg2, meta2) = to_singbox_opts_meta(&[], true, None, &raw, 60);
+        let j2 = cfg2.render();
         assert!(j2.contains("\"default\":\"block\""), "{j2}");
-        assert!(j2.contains("raw outbound excluded by privacy"));
+        assert!(!j2.contains("_unsupported"), "metadata must not ride in engine JSON: {j2}");
+        assert!(meta2.render().contains("raw outbound excluded by privacy"));
+    }
+    #[test] fn singbox_114_engine_compatible_output() {
+        // sing-box 1.14 removed legacy DNS `address` servers and
+        // rejects unknown top-level fields. Generated client configs
+        // (privacy, plain, configs15) must contain neither.
+        let links = vec!["vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?security=reality&sni=www.microsoft.com&pbk=PK&sid=ab#Gak-Reality".to_string()];
+        for privacy in [true, false] {
+            let j = to_singbox(&links, privacy, None).render();
+            assert!(j.contains("\"type\":\"https\""), "{j}");
+            assert!(j.contains("\"server\":\"1.1.1.1\""), "{j}");
+            assert!(!j.contains("dns-query\"") || j.contains("\"path\":\"/dns-query\""), "{j}");
+            for bad in ["_grandgetta", "_unsupported", "_ultra_option", "_signed"] {
+                assert!(!j.contains(bad), "{bad} leaked into engine JSON: {j}");
+            }
+        }
+        let links15: Vec<String> = CONFIGS15.iter().enumerate().map(|(i, c)| format!(
+            "vless://11111111-2222-3333-4444-5555555555{:02}@10.0.0.{}:443?security=reality&sni=www.microsoft.com&pbk=PK&sid=ab#{}",
+            i, i + 1, c.id)).collect();
+        let (cfg15, meta15) = configs15_singbox_meta(&links15).unwrap();
+        let j15 = cfg15.render();
+        assert!(j15.contains("\"type\":\"https\""), "{j15}");
+        for bad in ["_grandgetta", "_signed"] {
+            assert!(!j15.contains(bad), "{bad} leaked into configs15 engine JSON");
+            assert!(meta15.render().contains(bad), "{bad} must live in metadata");
+        }
     }
     #[test] fn proto_toggles_remove_inbounds() {
         let cfg = BootCfg { brand: "Gak".into(), domain: String::new(),
