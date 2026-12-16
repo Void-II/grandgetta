@@ -6,6 +6,12 @@
 #
 # Every check prints PASS, FAIL or SKIP plus evidence. The exit code is
 # nonzero only when at least one check FAILs; SKIP never fails the run.
+# This script is also the group orchestrator: after its own checks it
+# runs the browser-auth, traffic-dns and engine-traffic groups, each
+# under its own wall-clock timeout. A failing or hanging group never
+# prevents the other groups from running (no set -e, per-group exit
+# codes are collected); every group's result is printed separately and
+# the final exit code is nonzero if any check or group failed.
 # Safety: everything runs in a temp dir, the panel binds 127.0.0.1 on a
 # high ephemeral port only, and all child processes are killed on exit.
 # The only network use is the release-asset check (GitHub), which SKIPs
@@ -565,6 +571,38 @@ PYEOF
 }
 check_load
 
+# ---------- 11. test groups: browser-auth / traffic-dns / engine-traffic ----------
+# Each group runs to completion (or its wall-clock timeout) regardless
+# of the others' results; a hang in one group is killed by timeout and
+# reported as that group's FAIL, never as a silent whole-run abort.
+GROUP_FAIL_N=0
+run_group() { # name timeout_secs script
+  local name="$1" limit="$2" script="$3" start rc dur
+  echo "==== group $name (timeout ${limit}s): bash $script"
+  start="$(date +%s)"
+  if command -v timeout >/dev/null 2>&1; then
+    GG_BIN="$BIN" timeout --kill-after=10 "$limit" bash "$script"
+    rc=$?
+  else
+    echo "WARN group $name -- GNU timeout not available; running unbounded"
+    GG_BIN="$BIN" bash "$script"
+    rc=$?
+  fi
+  dur=$(( $(date +%s) - start ))
+  if [ "$rc" -eq 0 ]; then
+    echo "GROUP $name: PASS (exit 0, ${dur}s)"
+  elif [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    echo "GROUP $name: FAIL (killed by ${limit}s wall timeout, exit $rc, ${dur}s)"
+    GROUP_FAIL_N=$((GROUP_FAIL_N + 1))
+  else
+    echo "GROUP $name: FAIL (exit $rc, ${dur}s)"
+    GROUP_FAIL_N=$((GROUP_FAIL_N + 1))
+  fi
+}
+run_group "browser-auth" "${GG_BROWSER_GROUP_TIMEOUT:-180}" tests/browser-auth.sh
+run_group "traffic-dns" "${GG_TRAFFIC_GROUP_TIMEOUT:-180}" tests/traffic-dns.sh
+run_group "engine-traffic" "${GG_ENGINE_GROUP_TIMEOUT:-600}" tests/engine-traffic.sh
+
 echo "----"
-echo "acceptance: $PASS_N pass, $FAIL_N fail, $SKIP_N skip"
-[ "$FAIL_N" -eq 0 ]
+echo "acceptance: $PASS_N pass, $FAIL_N fail, $SKIP_N skip; groups failed: $GROUP_FAIL_N"
+[ "$FAIL_N" -eq 0 ] && [ "$GROUP_FAIL_N" -eq 0 ]
