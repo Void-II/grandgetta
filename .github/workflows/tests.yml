@@ -16,7 +16,7 @@ jobs:
       - name: Shell syntax
         run: bash -n install.sh scripts/gak_user_mode.sh tests/run-tests.sh tests/acceptance.sh tests/browser-auth.sh tests/traffic-dns.sh tests/engine-traffic.sh
       - name: Repo tests
-        run: bash tests/run-tests.sh
+        run: GG_STRICT=1 bash tests/run-tests.sh
       - name: Build release binary
         run: cargo build --release --manifest-path rust/Cargo.toml
   acceptance:
@@ -41,13 +41,24 @@ jobs:
       # if any check or group failed, so a failure fails the workflow
       # and never prints green. The step timeout is only a backstop
       # above the per-group timeouts (180+180+600s + soak/checks).
+      # Pinned engines so mandatory operational groups really run;
+      # GG_STRICT=1 makes any mandatory SKIP a FAIL, never green.
+      - name: Install pinned sing-box and Xray
+        run: |
+          curl -fsSL -o /tmp/sb.tgz https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-linux-amd64.tar.gz
+          tar -xzf /tmp/sb.tgz -C /tmp
+          sudo install -m 755 /tmp/sing-box-1.14.9-linux-amd64/sing-box /usr/local/bin/sing-box
+          curl -fsSL -o /tmp/xray.zip https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip
+          unzip -o -q /tmp/xray.zip xray -d /tmp
+          sudo install -m 755 /tmp/xray /usr/local/bin/xray
+          sing-box version; xray version
       - name: Acceptance + browser-auth/traffic-DNS/engine-traffic groups
         timeout-minutes: 18
-        run: GG_BIN=rust/target/release/grandgetta GG_SOAK_SECS=10 GG_OFFLINE=1 bash tests/acceptance.sh
+        run: GG_STRICT=1 GG_BIN=rust/target/release/grandgetta GG_SOAK_SECS=10 bash tests/acceptance.sh
   go:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Vet and build Go helper
-        run: cd go && go vet ./... && go build -o /tmp/grandgetta-go .
+        run: cd go && go vet ./... && go test ./... && go build -o /tmp/grandgetta-go .
