@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const testToken = "0123456789abcdefXYZ"
+var testToken = strings.Repeat("t", 32)
 
 func resetAuthState() {
 	sessionsMu.Lock()

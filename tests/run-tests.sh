@@ -229,13 +229,14 @@ if [ -n "$BIN" ]; then
       grep -q 'GAK_PANEL_TOKEN' /tmp/gak-panel-public.log \
         && pass "panel refuses public bind without login" || fail "panel public bind refusal message"
     fi
-    GAK_PANEL_TOKEN=test-token-123 "$BIN" serve --bind 127.0.0.1 --port $((PPORT + 2)) --root ui >/tmp/gak-panel-auth.log 2>&1 &
+    GG_TEST_PANEL_TOKEN=$(printf "t%.0s" $(seq 1 32))
+    GAK_PANEL_TOKEN=$GG_TEST_PANEL_TOKEN "$BIN" serve --bind 127.0.0.1 --port $((PPORT + 2)) --root ui >/tmp/gak-panel-auth.log 2>&1 &
     PANEL_PID=$!
     sleep 1
     AUTH_OK=1
     [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$((PPORT + 2))/api/system)" = "401" ] || AUTH_OK=0
-    [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer wrong' http://127.0.0.1:$((PPORT + 2))/api/system)" = "401" ] || AUTH_OK=0
-    curl -sf -H 'Authorization: Bearer test-token-123' http://127.0.0.1:$((PPORT + 2))/api/system >/dev/null || AUTH_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer wrong-$GG_TEST_PANEL_TOKEN" http://127.0.0.1:$((PPORT + 2))/api/system)" = "401" ] || AUTH_OK=0
+    curl -sf -H "Authorization: Bearer $GG_TEST_PANEL_TOKEN" http://127.0.0.1:$((PPORT + 2))/api/system >/dev/null || AUTH_OK=0
     curl -sf http://127.0.0.1:$((PPORT + 2))/api/health >/dev/null || AUTH_OK=0
     kill "$PANEL_PID" 2>/dev/null || true
     [ "$AUTH_OK" = "1" ] && pass "panel-http panel token login (401 without, 200 with)" || fail "panel-http panel token login"

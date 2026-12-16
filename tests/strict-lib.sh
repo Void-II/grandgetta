@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # Grandgetta test strictness classification (sourced by tests/*.sh).
 #
 # GG_STRICT=1 (intended for CI): a MANDATORY operational check/group
