@@ -1,6 +1,6 @@
 [package]
 name = "grandgetta"
-version = "1.0.6"
+version = "1.0.7"
 edition = "2021"
 description = "Grandgetta v1.0.6 — fast, low-RAM Rust core (panel server + agent logic). Fully free."
 license = "GPL-3.0-or-later"

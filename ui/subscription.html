@@ -24,9 +24,24 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px 8px;b
 <table><thead><tr><th>نام</th><th>کشور</th><th>پروتکل</th><th>نقش</th></tr></thead><tbody id="rows"><tr><td colspan="4">در حال بارگذاری…</td></tr></tbody></table>
 </section>
 </main>
+<section class="card"><h2>مصرف من</h2><p class="mut" id="me">در حال بارگذاری…</p></section>
 <script>
-fetch('/api/configs15').then(r=>r.json()).then(c=>{
- document.getElementById('rows').innerHTML=c.configs.map(x=>
-  '<tr><td>'+x.name_fa+'</td><td>'+x.country+'</td><td>'+x.protocol+'/'+x.transport+'</td><td>'+x.role+'</td></tr>').join('');
-}).catch(()=>{document.getElementById('rows').innerHTML='<tr><td colspan="4">API کانفیگ در دسترس نیست</td></tr>'});
-</script><script src="/panel.js" defer></script></html>
+// User token arrives in the URL fragment (#token=...) so it never
+// reaches server logs; it is sent only as a Bearer header.
+const tok = new URLSearchParams(location.hash.slice(1)).get('token') || '';
+const hdr = tok ? {Authorization: 'Bearer ' + tok} : {};
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+fetch('/api/me', {headers: hdr}).then(async r => {
+  const el = document.getElementById('me');
+  if (!r.ok) { el.textContent = tok ? 'توکن نامعتبر، منقضی یا کاربر غیرفعال است.' : 'لینک اشتراک کامل نیست (توکن ندارد).'; return; }
+  const u = await r.json();
+  const exp = u.expiry_unix ? new Date(u.expiry_unix * 1000).toLocaleDateString('fa-IR') : 'بدون انقضا';
+  el.textContent = u.name + ' — مصرف: ' + Math.round(u.used_bytes / 1048576) + ' MB از ' +
+    (u.volume_gb ? u.volume_gb + ' GB' : 'نامحدود') + ' — انقضا: ' + exp;
+}).catch(() => { document.getElementById('me').textContent = 'خطای سرور'; });
+fetch('/api/configs15', {headers: hdr}).then(r => { if (!r.ok) throw 0; return r.json(); }).then(c => {
+ document.getElementById('rows').innerHTML = c.configs.map(x =>
+  '<tr><td>' + esc(x.name_fa) + '</td><td>' + esc(x.country) + '</td><td>' +
+  esc(x.protocol) + '/' + esc(x.transport) + '</td><td>' + esc(x.role) + '</td></tr>').join('');
+}).catch(() => { document.getElementById('rows').innerHTML = '<tr><td colspan="4">کانفیگ‌ها در دسترس نیست (توکن را بررسی کنید)</td></tr>'; });
+</script></html>

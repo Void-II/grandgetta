@@ -292,12 +292,15 @@ grep -qi 'original Sanaei 3x-ui' README.md && grep -q 'رابط اصلی ثنا�
 if command -v node >/dev/null 2>&1; then
   node --check ui/panel.js && pass "node --check panel.js" || fail "panel JavaScript syntax"
 fi
-for page in ui/preview.html ui/subscription.html; do
-  grep -q 'lang="fa" dir="rtl"' "$page" \
-    && grep -q 'href="/panel.css"' "$page" && grep -q 'src="/panel.js"' "$page" \
-    && [ -s ui/panel.css ] && [ -s ui/panel.js ] \
-    && pass "$page loads shared RTL panel assets" || fail "standalone panel assets for $page"
-done
+grep -q 'lang="fa" dir="rtl"' ui/preview.html \
+  && grep -q 'href="/panel.css"' ui/preview.html && grep -q 'src="/panel.js"' ui/preview.html \
+  && [ -s ui/panel.css ] && [ -s ui/panel.js ] \
+  && pass "ui/preview.html loads shared RTL panel assets" || fail "standalone panel assets for ui/preview.html"
+# Subscription page is user-scoped: it must NOT load the admin panel.js.
+grep -q 'lang="fa" dir="rtl"' ui/subscription.html \
+  && grep -q 'href="/panel.css"' ui/subscription.html \
+  && ! grep -q 'src="/panel.js"' ui/subscription.html \
+  && pass "ui/subscription.html RTL + css, no admin panel.js" || fail "standalone panel assets for ui/subscription.html"
 grep -qF '/api/configs15' ui/panel.js && grep -qF '/api/system' ui/panel.js \
   && pass "standalone panel uses live Rust APIs" || fail "standalone panel API wiring"
 [ "$(wc -c < ui/preview.html)" -lt 20000 ] && [ "$(wc -c < ui/subscription.html)" -lt 20000 ] \

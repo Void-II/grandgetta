@@ -1097,7 +1097,9 @@ pub fn to_clash_opts(links: &[String], privacy: bool, raw_proxies_yaml: &str,
             format!("    proxies: [{joined}]"), "rules:".into()]);
     }
     if privacy { lines.push("  - DST-PORT,80,REJECT".into()); lines.push("  - DST-PORT,53,REJECT".into()); }
-    lines.extend(["  - GEOIP,private,DIRECT".into(), "  - MATCH,PROXY".into(), String::new()]);
+    // Privacy: private destinations must not bypass the tunnel.
+    lines.extend([format!("  - GEOIP,private,{}", if privacy { "REJECT" } else { "DIRECT" }),
+        "  - MATCH,PROXY".into(), String::new()]);
     lines.join("
 ")
 }
@@ -1612,6 +1614,9 @@ pub fn boot_cfg(args: &[String]) -> BootCfg {
         ultra: arg(args, "--ultra").map(|s| s.to_string()),
     }
 }
+/// totalGB is a per-inbound backstop in 3x-ui (each inbound counts
+/// separately); the aggregate cap is enforced by `engine-sync`
+/// folding trusted engine counters across inbounds/users.
 fn make_client(sub_id: &str, email: &str) -> J {
     let gb: f64 = env_or("GAK_USER_GB", "0").parse().unwrap_or(0.0);
     let days: i64 = env_or("GAK_USER_DAYS", "0").parse().unwrap_or(0);
@@ -1697,7 +1702,13 @@ pub fn build_inbounds(cfg: &BootCfg, privk: &str, pubk: &str, sub_id: &str, tor_
             ("tcpSettings", obj(vec![("acceptProxyProtocol", J::Bool(false)),
                 ("header", obj(vec![("type", J::s("none"))]))]))]),
         "inbound-ss2022", cfg.privacy)); }
-    if proto_on("socks") && proto_on("http_proxy") && env_or("GAK_PROXY", "1") != "0" && !cfg.privacy {
+    // SOCKS/HTTP accounts have no per-user cap in 3x-ui: when a volume
+    // cap is configured they would bypass it, so they are omitted
+    // unless the operator explicitly accepts uncapped inbounds.
+    let cap_set = env_or("GAK_USER_GB", "0").parse::<f64>().unwrap_or(0.0) > 0.0;
+    let uncapped_ok = env_or("GAK_ALLOW_UNCAPPED", "") == "1";
+    if proto_on("socks") && proto_on("http_proxy") && env_or("GAK_PROXY", "1") != "0" && !cfg.privacy
+        && (!cap_set || uncapped_ok) {
         let proxy_user = std::env::var("GAK_PROXY_USER")
             .unwrap_or_else(|_| format!("{}proxy", cfg.brand.to_lowercase()));
         let proxy_pass = std::env::var("GAK_PROXY_PASS").unwrap_or_else(|_| token_urlsafe(18));
@@ -1719,7 +1730,7 @@ pub fn build_inbounds(cfg: &BootCfg, privk: &str, pubk: &str, sub_id: &str, tor_
     }
     // Stealth (WireGuard over WSS/443) forwards to this inbound, so
     // enabling it implies the WireGuard inbound too.
-    if proto_on("wireguard") && (env_or("GAK_WG", "") == "1"
+    if proto_on("wireguard") && (!cap_set || uncapped_ok) && (env_or("GAK_WG", "") == "1"
         || env_or("GAK_PROTO_STEALTH", "") == "1" || env_or("GAK_STEALTH", "") == "1") {
         let wg_port: u16 = env_or("GAK_WG_PORT", "51820").parse().unwrap_or(51820);
         // Real X25519 keygen (native, RFC 7748) — never placeholders.

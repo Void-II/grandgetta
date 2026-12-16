@@ -1,4 +1,4 @@
-// Grandgetta v1.0.5 — Go core option (panel server + toggles).
+// Grandgetta v1.0.7 — Go core option (panel server + toggles).
 // Panel API: /api/health, /api/system, /api/toggles, /api/settings, /api/configs, static ui/.
 // Go wins on concurrency ergonomics (goroutine per connection,
 // net/http keep-alive); Rust wins on binary size and RAM. Measured
@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "1.0.5"
+const version = "1.0.7"
 
 var startTime = time.Now()
 
@@ -348,7 +349,7 @@ func serve(bind string, port int, root string) error {
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		rel := strings.TrimPrefix(r.URL.Path, "/")
-		if rel == "" {
+		if rel == "" || rel == "admin" {
 			rel = "preview.html"
 		}
 		if strings.Contains(rel, "..") || strings.Contains(rel, "\\") || strings.Count(rel, "/") > 1 {
@@ -365,7 +366,7 @@ func serve(bind string, port int, root string) error {
 			return
 		}
 		w.Header().Set("Content-Type", mime(rel)+"; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("Cache-Control", "private, max-age=3600")
 		w.Header().Set("Content-Length", strconv.Itoa(len(b)))
 		w.Write(b)
 	})
@@ -383,6 +384,9 @@ func serve(bind string, port int, root string) error {
 		"/panel.js": true, "/panel.css": true, "/preview.html": true,
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		if !public[r.URL.Path] && !authorized(r, token) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-store")
@@ -392,7 +396,16 @@ func serve(bind string, port int, root string) error {
 		}
 		mux.ServeHTTP(w, r)
 	})
-	return http.ListenAndServe(fmt.Sprintf("%s:%d", bind, port), handler)
+	srv := &http.Server{
+		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    16384,
+	}
+	return srv.ListenAndServe()
 }
 
 func main() {

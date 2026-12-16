@@ -324,6 +324,16 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
         return Ok(format!("{{\"ok\":true,\"updated\":false,\"current\":\"{}\",\"binary_version\":\"{}\",\"latest\":\"{}\",\"note\":\"already up to date\"}}",
             esc(&current), env!("CARGO_PKG_VERSION"), esc(&latest)));
     }
+    // Update lock: concurrent updates must not corrupt the install.
+    let lock_path = dir.join(".update.lock");
+    let _lock = std::fs::OpenOptions::new().write(true).create_new(true)
+        .open(&lock_path)
+        .map_err(|_| "another update is in progress (.update.lock exists);                        remove it only if no update is running".to_string())?;
+    struct LockGuard(std::path::PathBuf);
+    impl Drop for LockGuard {
+        fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+    }
+    let _lock_guard = LockGuard(lock_path);
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)
         .unwrap_or(Duration::ZERO).as_secs();
     let tmp = dir.join(format!(".update-tmp-{}-{stamp}", std::process::id()));
@@ -341,6 +351,16 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
                 if got != want.trim().to_lowercase() {
                     return Err(format!("sha256 mismatch: got {got}, want {}", want.trim()));
                 }
+            }
+        }
+        let listing = Command::new("tar").args(["-tzf"]).arg(&tgz).output()
+            .map_err(|e| format!("tar list: {e}"))?;
+        if !listing.status.success() {
+            return Err("could not list update tarball".into());
+        }
+        for line in String::from_utf8_lossy(&listing.stdout).lines() {
+            if line.starts_with('/') || line.split('/').any(|c| c == "..") {
+                return Err(format!("unsafe path in update tarball: {line}"));
             }
         }
         let st = Command::new("tar").args(["-xzf"]).arg(&tgz)
@@ -385,6 +405,13 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
         if !st.success() { return Err("backup failed — update aborted, nothing changed".into()); }
         std::fs::rename(&backup_tmp, &backup)
             .map_err(|e| format!("store backup: {e}"))?;
+        // Backup may contain settings/secrets: owner-only.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&backup,
+                std::fs::Permissions::from_mode(0o600));
+        }
         // Copy-over only: local settings/data/extra files survive.
         let mut files = 0usize;
         for d in ["ui", "scripts", "docs", "assets", "config"] {

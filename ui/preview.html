@@ -60,6 +60,8 @@ button{background:#1677ff;color:#fff;border:0;border-radius:6px;padding:8px 16px
 <p class="mut">برچسب کشور باید با کشور خروجی واقعی یکی باشد؛ بعد از هر تغییر خروجی را تست کنید.</p></section>
 </main></div>
 <script>
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+document.addEventListener('click',e=>{const b=e.target.closest('button[data-act]');if(b)userAct(b.dataset.act,b.dataset.name)});
 const $=id=>document.getElementById(id);
 let session=sessionStorage.getItem('gg-session')||'';
 async function j(u,opt){opt=opt||{};opt.headers=Object.assign({},opt.headers,session?{Authorization:'Bearer '+session}:{},opt.body?{'Content-Type':'application/json'}:{});
@@ -76,8 +78,8 @@ async function saveSettings(){const body={};document.querySelectorAll('[data-set
  try{await j('/api/settings',{method:'POST',body:JSON.stringify(body)});$('settings-msg').textContent='ذخیره شد؛ با ری‌استارت/نصب بعدی اعمال می‌شود.';}
  catch(e){$('settings-msg').textContent='خطا در ذخیره'}}
 async function loadUsers(){try{const d=await j('/api/users');
- $('users-list').innerHTML=d.users.length?d.users.map(u=>u.name+' — حجم: '+(u.volume_gb||'نامحدود')+' GB، مصرف: '+Math.round(u.used_bytes/1048576)+' MB'+(u.disabled?' (غیرفعال)':'')+
-  ' <button onclick="userAct(\'disable\',\''+u.name+'\')">غیرفعال</button> <button onclick="userAct(\'delete\',\''+u.name+'\')">حذف</button>').join('<br>'):'کاربری نیست';}
+ $('users-list').innerHTML=d.users.length?d.users.map(u=>esc(u.name)+' — حجم: '+(u.volume_gb||'نامحدود')+' GB، مصرف: '+Math.round(u.used_bytes/1048576)+' MB'+(u.disabled?' (غیرفعال)':'')+
+  ' <button data-act="disable" data-name="'+esc(u.name)+'">غیرفعال</button> <button data-act="delete" data-name="'+esc(u.name)+'">حذف</button>').join('<br>'):'کاربری نیست';}
  catch(e){$('users-list').textContent='کاربران در دسترس نیست'}}
 async function createUser(){try{const d=await j('/api/users',{method:'POST',body:JSON.stringify({name:$('u-name').value,volume_gb:+$('u-gb').value||0,days:+$('u-days').value||0})});
  $('users-msg').textContent='توکن (فقط همین یک بار): '+d.token;loadUsers();}catch(e){$('users-msg').textContent='خطا در ساخت کاربر'}}
@@ -90,7 +92,7 @@ async function load(){
   $('version').textContent='نسخه '+s.version;}catch(e){}
  try{const t=await j('/api/toggles');const vals=Object.values(t);$('toggles').textContent=vals.filter(v=>v===true).length;$('toggles-total').textContent='از '+vals.length+' سوییچ';}catch(e){}
  try{const c=await j('/api/configs15');$('rows').innerHTML=c.configs.map(x=>
-  '<tr><td>'+x.name_fa+'</td><td>'+x.country+'</td><td>'+x.protocol+'/'+x.transport+'</td><td>'+x.role+'</td></tr>').join('');}
+  '<tr><td>'+esc(x.name_fa)+'</td><td>'+esc(x.country)+'</td><td>'+esc(x.protocol)+'/'+esc(x.transport)+'</td><td>'+esc(x.role)+'</td></tr>').join('');}
  catch(e){$('rows').innerHTML='<tr><td colspan="4">API کانفیگ در دسترس نیست</td></tr>'}
 }
 load();loadSettings();loadUsers();setInterval(load,5000);
