@@ -7,7 +7,8 @@
 # Every check prints PASS, FAIL or SKIP plus evidence. The exit code is
 # nonzero only when at least one check FAILs; SKIP never fails the run.
 # This script is also the group orchestrator: after its own checks it
-# runs the browser-auth, traffic-dns and engine-traffic groups, each
+# runs the browser-auth, traffic-dns, engine-traffic and
+# singbox-compat groups, each
 # under its own wall-clock timeout. A failing or hanging group never
 # prevents the other groups from running (no set -e, per-group exit
 # codes are collected); every group's result is printed separately and
@@ -571,7 +572,7 @@ PYEOF
 }
 check_load
 
-# ---------- 11. test groups: browser-auth / traffic-dns / engine-traffic ----------
+# ---------- 11. test groups: browser-auth / traffic-dns / engine-traffic / singbox-compat ----------
 # Each group runs to completion (or its wall-clock timeout) regardless
 # of the others' results; a hang in one group is killed by timeout and
 # reported as that group's FAIL, never as a silent whole-run abort.
