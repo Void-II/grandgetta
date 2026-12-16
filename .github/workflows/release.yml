@@ -23,8 +23,17 @@ jobs:
           targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-gnu,aarch64-unknown-linux-musl
       - name: Install ARM64 cross linker
         run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+      - name: Version gate (tag must match VERSION and Cargo)
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          ver="${tag#v}"
+          test "$(cat VERSION)" = "$ver" || { echo "VERSION $(cat VERSION) != tag $tag"; exit 1; }
+          grep -q "^version = \"$ver\"" rust/Cargo.toml || { echo "Cargo version != $ver"; exit 1; }
       - name: Test
-        run: cargo test --manifest-path rust/Cargo.toml
+        run: |
+          cargo test --manifest-path rust/Cargo.toml
+          bash -n install.sh
+          bash tests/release-assets.sh
       - name: Build binaries
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
@@ -41,6 +50,7 @@ jobs:
           cp rust/target/x86_64-unknown-linux-musl/release/grandgetta "dist/grandgetta-${ver}-linux-x86_64-musl-static"
           cp rust/target/aarch64-unknown-linux-gnu/release/grandgetta "dist/grandgetta-${ver}-linux-arm64"
           cp rust/target/aarch64-unknown-linux-musl/release/grandgetta "dist/grandgetta-${ver}-linux-arm64-musl-static"
+          git archive --format=tar.gz --prefix="grandgetta-${ver}/" -o "dist/grandgetta-${ver}-source.tar.gz" HEAD
           cd dist && sha256sum grandgetta-* > SHA256SUMS.txt
           VERSION="$ver" python3 - <<'PY'
           import glob, hashlib, json, os
@@ -49,7 +59,12 @@ jobs:
               with open(name, "rb") as fh:
                   data = fh.read()
               files.append({"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
-          manifest = {"name": "grandgetta", "version": os.environ["VERSION"], "license": "GPL-3.0-or-later", "files": files}
+          manifest = {"name": "grandgetta", "version": os.environ["VERSION"],
+                      "license": "GPL-3.0-or-later",
+                      "repo": os.environ.get("GITHUB_REPOSITORY", ""),
+                      "ref": os.environ.get("GITHUB_REF_NAME", ""),
+                      "commit": os.environ.get("GITHUB_SHA", ""),
+                      "files": files}
           with open("MANIFEST.json", "w", encoding="utf-8") as fh:
               json.dump(manifest, fh, indent=2)
               fh.write("\n")
@@ -69,4 +84,10 @@ jobs:
           cat > /tmp/release-notes.md <<EOF
           Grandgetta ${tag} — fully free, smart, multilayer proxy/VPN panel by Gak. GPL-3.0-or-later, fully free personal and commercial. Install: see README; installer verifies SHA256SUMS.txt and refuses unverified downloads. Verify: sha256sum -c SHA256SUMS.txt and gh attestation verify grandgetta-${ver}-linux-x86_64 --repo tastk90/grandgetta. Full changelog: CHANGELOG.md.
           EOF
-          gh release create "$tag" dist/* --title "Grandgetta $tag — The Stabilization Release" --notes-file /tmp/release-notes.md || gh release upload "$tag" dist/* --clobber
+          # Never silently replace published assets: if the release
+          # already exists, fail loudly instead of clobbering it.
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "release $tag already exists — refusing to replace published assets"
+            exit 1
+          fi
+          gh release create "$tag" dist/* --title "Grandgetta $tag — The Stabilization Release" --notes-file /tmp/release-notes.md

@@ -29,11 +29,13 @@ jobs:
         run: cargo build --release --manifest-path rust/Cargo.toml
       - name: Acceptance tests
         run: GG_BIN=rust/target/release/grandgetta GG_SOAK_SECS=10 GG_OFFLINE=1 bash tests/acceptance.sh
-      - name: Browser-auth, traffic-DNS and engine-traffic tests (diagnostic, exit codes echoed)
+      # Scripts exit 0 on SKIP (missing optional binary) and non-zero
+      # on FAIL; a failure must fail the workflow, never print green.
+      - name: Browser-auth, traffic-DNS and engine-traffic tests
         run: |
-          code=0; GG_BIN=rust/target/release/grandgetta GG_OFFLINE=1 timeout 180 bash tests/browser-auth.sh || code=$?; echo "browser-auth exit: $code"
-          code=0; GG_BIN=rust/target/release/grandgetta GG_OFFLINE=1 timeout 60 bash tests/traffic-dns.sh || code=$?; echo "traffic-dns exit: $code"
-          code=0; GG_BIN=rust/target/release/grandgetta GG_OFFLINE=1 timeout 60 bash tests/engine-traffic.sh || code=$?; echo "engine-traffic exit: $code"
+          GG_BIN=rust/target/release/grandgetta GG_OFFLINE=1 timeout 180 bash tests/browser-auth.sh
+          GG_BIN=rust/target/release/grandgetta GG_OFFLINE=1 timeout 60 bash tests/traffic-dns.sh
+          GG_BIN=rust/target/release/grandgetta GG_OFFLINE=1 timeout 60 bash tests/engine-traffic.sh
   go:
     runs-on: ubuntu-latest
     timeout-minutes: 20
