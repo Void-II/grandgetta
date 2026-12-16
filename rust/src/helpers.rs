@@ -819,6 +819,17 @@ pub fn to_singbox_opts_meta(links: &[String], privacy: bool, ultra: Option<&str>
                 ("why", J::s("plain proxy excluded by privacy mode"))]));
             continue;
         }
+        // Privacy means encrypted to the server with certificate
+        // verification: VLESS/VMess without TLS/Reality and any
+        // insecure=1 link are excluded, never silently downgraded.
+        if privacy && ((matches!(info.kind.as_str(), "vless" | "vmess")
+                && !matches!(info.query.get("security").map(|v| v.as_str()),
+                             Some("tls") | Some("reality")))
+            || info.query.get("insecure").map(|v| v.as_str()) == Some("1")) {
+            unsupported.push(obj(vec![("name", J::s(&info.name)), ("kind", J::s(&info.kind)),
+                ("why", J::s("unencrypted or insecure-TLS link excluded by privacy mode"))]));
+            continue;
+        }
         let base_name = if info.name.trim().is_empty() { format!("{}-{}:{}", info.kind, info.host, info.port) }
                         else { info.name.trim().to_string() };
         let mut name = base_name.clone(); let mut n = 2;
@@ -838,7 +849,12 @@ pub fn to_singbox_opts_meta(links: &[String], privacy: bool, ultra: Option<&str>
             let ty = raw.get("type").map(|t| t.as_str().to_string()).unwrap_or_default();
             let tls_ok = raw.get("tls").and_then(|t| t.get("enabled"))
                 .map(|v| v.as_bool()).unwrap_or(false);
-            let plain = matches!(ty.as_str(), "direct" | "socks" | "http" | "block")
+            let detour_direct = raw.get("detour").map(|d| d.as_str()) == Some("direct");
+            let tls_insecure = raw.get("tls").and_then(|t| t.get("insecure"))
+                .map(|v| v.as_bool()).unwrap_or(false);
+            let plain = matches!(ty.as_str(),
+                    "direct" | "socks" | "http" | "block" | "selector" | "urltest" | "dns")
+                || detour_direct || tls_insecure
                 || (matches!(ty.as_str(), "vless" | "vmess" | "trojan") && !tls_ok);
             if plain {
                 unsupported.push(obj(vec![
@@ -1169,23 +1185,57 @@ fn raw_extras(args: &[String]) -> Result<(Vec<J>, String, Vec<String>), String> 
     Ok((singbox_extra, clash_yaml, clash_names))
 }
 /// GG-03: generated configs carry keys/UUIDs — always 0600 regardless
-/// of umask (create with mode, then chmod to cover pre-existing files).
+/// of umask. Written ATOMICALLY: unpredictable O_EXCL temp file in the
+/// same directory, fsync, rename over the target, fsync the directory.
+/// Truncating the live config in place meant a kill/power loss (or an
+/// engine restart racing the write) left a torn JSON the engine then
+/// refused to load; rename also replaces a planted symlink instead of
+/// following it to its target.
 pub fn write_secret_file(path: &Path, text: &str) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true)
-            .mode(0o600).open(path)
-            .map_err(|e| format!("write {}: {e}", path.display()))?;
-        f.write_all(text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("chmod {}: {e}", path.display()))?;
-        Ok(())
+    use std::io::Write;
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let mut last_err = String::new();
+    for _ in 0..16 {
+        let tmp = dir.join(format!(".{name}.tmp-{}-{}", std::process::id(), token_urlsafe(9)));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
+        let mut f = match opts.open(&tmp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("write {}: {e}", path.display())),
+        };
+        let staged = (|| -> Result<(), String> {
+            f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+            f.sync_all().map_err(|e| e.to_string())?;
+            drop(f);
+            #[cfg(unix)]
+            { use std::os::unix::fs::PermissionsExt;
+              std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+                  .map_err(|e| e.to_string())?; }
+            std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+            // Durability of the rename itself (power loss): best-effort
+            // directory fsync; some filesystems refuse it.
+            #[cfg(unix)]
+            { if let Ok(d) = std::fs::File::open(&dir) { let _ = d.sync_all(); } }
+            Ok(())
+        })();
+        match staged {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                last_err = e;
+                break;
+            }
+        }
     }
-    #[cfg(not(unix))]
-    { std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display())) }
+    Err(format!("write {}: {last_err}", path.display()))
 }
 
 /// Inter-process advisory lock for read-modify-write files shared by
@@ -2499,7 +2549,7 @@ fn agent_status(online: bool) -> J {
         .and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<f64>().ok()))
         .map(|v| J::Num(v / 1024.0)).unwrap_or(J::Null);
     let mut services = Vec::new();
-    for s in ["x-ui", "tor", "gak-mtproto", "gak-dns", "haproxy", "nginx"] {
+    for s in ["x-ui", "grandgetta", "sing-box", "xray", "tor", "gak-mtproto", "gak-dns", "haproxy", "nginx"] {
         let state = if !which("systemctl") { "unknown(no systemd)".to_string() }
             else { std::process::Command::new("systemctl").args(["is-active", s]).output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -2507,7 +2557,10 @@ fn agent_status(online: bool) -> J {
         services.push((s.to_string(), J::s(&state)));
     }
     let mut ports = Vec::new();
-    for p in [443u16, 1080, 2081, 5353, 8446, 9050] {
+    // Root ports AND no-root ports (panel 12053, Reality 18443,
+    // standalone panel 8787): a healthy no-root install must not
+    // report "no panel port answers".
+    for p in [443u16, 1080, 2081, 5353, 8446, 9050, 12053, 18443, 8787] {
         ports.push((p.to_string(), J::Bool(
             tcp_probe("127.0.0.1", p, Duration::from_millis(400)).0)));
     }
@@ -2600,11 +2653,17 @@ pub fn agent_run(args: &[String]) -> i32 {
         "health" => {
             let st = agent_status(has(args, "--online"));
             let mut problems: Vec<J> = Vec::new(); let mut fixes: Vec<J> = Vec::new();
-            let xui = st.get("services").and_then(|s| s.get("x-ui"))
+            let svc = |name: &str| st.get("services").and_then(|s| s.get(name))
                 .map(|v| v.as_str().to_string()).unwrap_or_default();
-            if xui != "active" && xui != "unknown(no systemd)" {
-                problems.push(J::s("سرویس پنل (x-ui) فعال نیست"));
-                fixes.push(J::s("systemctl status x-ui ← لاگ را ببین؛ gakctl.sh restart"));
+            let port_up = |p: &str| st.get("ports_listening_local")
+                .and_then(|m| m.get(p)).map(|v| v.as_bool()).unwrap_or(false);
+            // Panel/engine up in EITHER mode: root x-ui, or no-root
+            // panel/Reality ports. Tor alone listening is not health.
+            let panel_up = svc("x-ui") == "active" || svc("grandgetta") == "active"
+                || port_up("443") || port_up("12053") || port_up("8787") || port_up("18443");
+            if !panel_up {
+                problems.push(J::s("پنل/موتور فعال نیست (نه x-ui روت، نه پورت‌های no-root)"));
+                fixes.push(J::s("systemctl status x-ui یا gak_user_mode.sh status ← لاگ را ببین"));
             }
             if let Some(J::Num(avail)) = st.get("ram_mb").and_then(|r| r.get("available")) {
                 if *avail < 150.0 {
@@ -2616,15 +2675,14 @@ pub fn agent_run(args: &[String]) -> i32 {
                 problems.push(J::s("دیسک تقریباً پر است (<1GB آزاد)"));
                 fixes.push(J::s("لاگ‌ها و بک‌آپ‌های قدیمی را پاک کن"));
             }
-            let any_port = st.get("ports_listening_local")
-                .map(|p| if let J::Obj(m) = p { m.iter().any(|(_, v)| v.as_bool()) } else { false })
-                .unwrap_or(false);
-            if !any_port {
-                problems.push(J::s("هیچ پورت پنلی روی localhost جواب نمی‌دهد (شاید هنوز نصب نشده)"));
-                fixes.push(J::s("اول plan install را ببین، بعد نصب کن"));
-            }
             let healthy = problems.is_empty();
+            // Even with no known problem this probe proves only
+            // process/port liveness: accepting connections, real
+            // traffic, privacy and accounting stay unverified.
             println!("{}", obj(vec![("status", st), ("healthy", J::Bool(healthy)),
+                ("health_status", J::s(if healthy { "degraded" } else { "unavailable" })),
+                ("unverified", arr_str(&["accepting_connections", "real_traffic",
+                    "privacy_verified", "accounting_operational", "config_applied"])),
                 ("problems", J::Arr(problems)), ("fixes", J::Arr(fixes))]).render());
             if healthy { 0 } else { 2 }
         }
@@ -3036,7 +3094,13 @@ def grandgetta_route(environ, start_response, path):
             out = json.dumps({"ok": False, "error": str(e)})
         _GG[cmd[0]] = (now, out)
     if cmd[0] == "version":
-        out = json.dumps({"ok": True, "service": "Grandgetta", "version": out,
+        # Binary answering != VPN healthy: shared hosting runs no
+        # proxy core at all, so health is explicitly degraded.
+        out = json.dumps({"ok": False, "status": "degraded",
+                          "panel": "running", "engine_running": False,
+                          "accepting_connections": "unknown",
+                          "real_traffic": "not_verified",
+                          "service": "Grandgetta", "version": out,
                           "host": "shared-hosting (no root)"})
     return send(out, "application/json; charset=utf-8")
 "#;
@@ -3144,6 +3208,31 @@ pub fn intake_args(args: &[String]) -> IntakeIn {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn write_secret_file_atomic_and_replaces_symlink() {
+        let dir = std::env::temp_dir().join(format!("gg-atomic-{}-{}", std::process::id(), token_urlsafe(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, "original").unwrap();
+        let path = dir.join("config.json");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        write_secret_file(&path, "{\"new\":true}").unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "original",
+            "symlink target must not be followed/overwritten");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"new\":true}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // No temp residue, and a second write replaces cleanly.
+        write_secret_file(&path, "{\"new\":2}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"new\":2}");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-")).collect();
+        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test] fn users_schema_violations_are_errors_not_empty() {
         assert!(parse_users_json(r#"{"users":[]}"#).is_ok());
         assert!(parse_users_json(r#"{}"#).is_err());
@@ -3482,6 +3571,16 @@ mod tests {
         assert!(j2.contains("\"default\":\"block\""), "{j2}");
         assert!(!j2.contains("_unsupported"), "metadata must not ride in engine JSON: {j2}");
         assert!(meta2.render().contains("raw outbound excluded by privacy"));
+        // Unencrypted VLESS and insecure-TLS links are excluded too,
+        // and raw selector/detour-to-direct cannot smuggle egress.
+        let links = vec![
+            "vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?security=none#plain".to_string(),
+            "hysteria2://pw@1.2.3.4:443?sni=x.example&insecure=1#insecure".to_string()];
+        let raw2 = vec![parse_json(r#"{"type":"selector","tag":"grp","outbounds":["direct"]}"#).unwrap(),
+                        parse_json(r#"{"type":"trojan","tag":"det","server":"1.2.3.4","server_port":443,"password":"p","detour":"direct","tls":{"enabled":true}}"#).unwrap()];
+        let (cfg3, meta3) = to_singbox_opts_meta(&links, true, None, &raw2, 60);
+        assert!(cfg3.render().contains("\"default\":\"block\""), "{}", cfg3.render());
+        assert!(meta3.render().contains("unencrypted or insecure-TLS"));
     }
     #[test] fn singbox_114_engine_compatible_output() {
         // sing-box 1.14 removed legacy DNS `address` servers and

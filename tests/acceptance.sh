@@ -94,15 +94,16 @@ free_port() {
   fi
 }
 
-health_ok() { # port
+health_ok() { # port — PANEL LIVENESS only (detail ok:false with no
+  # engine is the honest health verdict, not a dead panel)
   if [ "$have_curl" = 1 ]; then
-    curl -sf --max-time 3 "http://127.0.0.1:$1/api/health" 2>/dev/null | grep -q '"ok":true'
+    curl -sf --max-time 3 "http://127.0.0.1:$1/api/health" 2>/dev/null | grep -q '"panel":"running"'
   elif [ "$have_python3" = 1 ]; then
     python3 - "$1" <<'PYEOF'
 import sys, urllib.request
 try:
     with urllib.request.urlopen("http://127.0.0.1:%s/api/health" % sys.argv[1], timeout=3) as r:
-        sys.exit(0 if b'"ok":true' in r.read() else 1)
+        sys.exit(0 if b'"panel":"running"' in r.read() else 1)
 except Exception:
     sys.exit(1)
 PYEOF
@@ -541,7 +542,7 @@ def hit():
     t0 = time.time()
     try:
         with urllib.request.urlopen(url, timeout=10) as r:
-            ok = r.status == 200 and b'"ok":true' in r.read()
+            ok = r.status == 200 and b'"panel":"running"' in r.read()
     except Exception:
         ok = False
     with lock:

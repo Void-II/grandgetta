@@ -1,4 +1,5 @@
-// Grandgetta v1.0.8 — Go core option (panel server + toggles).
+// Grandgetta — EXPERIMENTAL Go panel (not security-equivalent to
+// the Rust core; do not expose in production). Panel server + toggles.
 // Panel API: /api/health, /api/system, /api/toggles, /api/settings, /api/configs, static ui/.
 // Go wins on concurrency ergonomics (goroutine per connection,
 // net/http keep-alive); Rust wins on binary size and RAM. Measured
@@ -240,9 +241,40 @@ func isLoopbackBind(bind string) bool {
 	return false
 }
 
+
+// jsonContentType requires the exact media type; a substring check
+// would accept the CORS-safelisted "text/plain; application/json"
+// and reopen cross-site CSRF.
+func jsonContentType(r *http.Request) bool {
+	media := strings.Split(r.Header.Get("Content-Type"), ";")[0]
+	return strings.EqualFold(strings.TrimSpace(media), "application/json")
+}
+
+// hostAllowed mirrors the Rust DNS-rebinding guard for the no-token
+// loopback panel: exact loopback Host values only.
+func hostAllowed(r *http.Request) bool {
+	if len(r.Header.Values("Host")) > 1 {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(r.Host))
+	name, _, err := net.SplitHostPort(host)
+	if err != nil {
+		name = strings.Trim(host, "[]")
+	}
+	if name == "localhost" || name == "::1" {
+		return true
+	}
+	ip := net.ParseIP(name)
+	return ip != nil && ip.IsLoopback()
+}
+
 func serve(bind string, port int, root string) error {
 	token := os.Getenv("GAK_PANEL_TOKEN")
 	// Fail closed, same as the Rust core: no public panel without login.
+	fmt.Fprintln(os.Stderr, "WARNING: experimental Go panel — not security-equivalent to the Rust core; do not expose in production")
+	if !isLoopbackBind(bind) && len(token) < 16 {
+		return fmt.Errorf("refusing to serve the panel on a non-loopback address without a GAK_PANEL_TOKEN of at least 16 characters")
+	}
 	if !isLoopbackBind(bind) && token == "" {
 		return fmt.Errorf("refusing to serve the panel on a non-loopback address without login: set GAK_PANEL_TOKEN (then send Authorization: Bearer <token>) or use --bind 127.0.0.1")
 	}
@@ -257,7 +289,7 @@ func serve(bind string, port int, root string) error {
 			return
 		}
 		// JSON content-type required: blocks cross-site form CSRF.
-		if !strings.Contains(r.Header.Get("Content-Type"), "application/json") {
+		if !jsonContentType(r) {
 			w.WriteHeader(415)
 			fmt.Fprint(w, `{"error":"send Content-Type: application/json"}`)
 			return
@@ -286,7 +318,9 @@ func serve(bind string, port int, root string) error {
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		fmt.Fprintf(w, `{"ok":true,"core":"go","version":%q}`, version)
+		// Panel liveness only: the Go core runs no engine, so this
+		// must never read as a healthy VPN.
+		fmt.Fprintf(w, `{"ok":false,"status":"degraded","panel":"running","core":"go","engine_running":"unknown","config":"unknown","accepting_connections":"unknown","real_traffic":"not_verified","privacy_verified":"unknown","accounting_operational":"unknown","version":%q}`, version)
 	})
 	mux.HandleFunc("/api/configs", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -384,6 +418,11 @@ func serve(bind string, port int, root string) error {
 		"/panel.js": true, "/panel.css": true, "/preview.html": true,
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if token == "" && !hostAllowed(r) {
+			w.WriteHeader(403)
+			fmt.Fprint(w, `{"error":"forbidden host"}`)
+			return
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")

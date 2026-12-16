@@ -5,6 +5,8 @@ package main
 // POST /api/settings/reset. Secrets are never accepted or returned.
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,7 +14,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 )
+
+// Serializes settings read-modify-write: concurrent saves with a
+// shared fixed temp path interleaved and silently dropped keys.
+var settingsMu sync.Mutex
 
 type fieldSpec struct {
 	name, env, kind string // text|bool|num|port|country|choice
@@ -150,6 +157,8 @@ func envQuote(v string) string {
 // saveSettings validates and merges into settings.env (0600, atomic).
 // A partial save never wipes settings it did not mention.
 func saveSettings(root string, body map[string]interface{}) (int, error) {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
 	if len(body) == 0 {
 		return 0, fmt.Errorf("empty settings")
 	}
@@ -217,7 +226,11 @@ func saveSettings(root string, body map[string]interface{}) (int, error) {
 		os.MkdirAll(dir, 0o755)
 	}
 	var merged []kv
-	if b, err := os.ReadFile(path); err == nil {
+	b, readErr := os.ReadFile(path)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return 0, fmt.Errorf("existing settings unreadable (%v); refusing to overwrite", readErr)
+	}
+	if readErr == nil {
 		for _, line := range strings.Split(string(b), "\n") {
 			k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
 			if !ok {
@@ -244,12 +257,36 @@ func saveSettings(root string, body map[string]interface{}) (int, error) {
 	for _, m := range merged {
 		sb.WriteString(m.k + "=" + envQuote(m.v) + "\n")
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(sb.String()), 0o600); err != nil {
+	rb := make([]byte, 9)
+	if _, err := rand.Read(rb); err != nil {
+		return 0, err
+	}
+	tmp := path + ".tmp-" + hex.EncodeToString(rb)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := f.WriteString(sb.String()); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return 0, err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return 0, err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
 		return 0, err
 	}
 	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
 		return 0, err
+	}
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		d.Sync()
+		d.Close()
 	}
 	for _, l := range lines {
 		if l.v == "" {
@@ -262,6 +299,8 @@ func saveSettings(root string, body map[string]interface{}) (int, error) {
 }
 
 func resetSettings(root string) error {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
 	err := os.Remove(settingsPath(root))
 	if err != nil && !os.IsNotExist(err) {
 		return err
@@ -303,7 +342,7 @@ func registerSettings(mux *http.ServeMux, root string) {
 				"secrets": "never stored here: set GAK_PANEL_TOKEN / proxy password / WG key on the server only",
 			})
 		case http.MethodPost:
-			if !strings.Contains(r.Header.Get("Content-Type"), "application/json") {
+			if !jsonContentType(r) {
 				w.WriteHeader(415)
 				json.NewEncoder(w).Encode(map[string]string{"error": "send Content-Type: application/json"})
 				return
@@ -339,7 +378,7 @@ func registerSettings(mux *http.ServeMux, root string) {
 		}
 		// Same CSRF guard as POST /api/settings (and the Rust core):
 		// a cross-site form cannot send application/json.
-		if !strings.Contains(r.Header.Get("Content-Type"), "application/json") {
+		if !jsonContentType(r) {
 			w.WriteHeader(415)
 			json.NewEncoder(w).Encode(map[string]string{"error": "send Content-Type: application/json"})
 			return

@@ -190,3 +190,57 @@ sing-box (با حذف v2ray_api از کپی تست) ‏55816/56624/58944 KB؛
    انجام نشده‌اند. (اجرای CI اصلاح مرورگر/RC روی a722afd انجام شد؛
    نتیجه نهایی codeql-rust در زمان این به‌روزرسانی ثبت نشده است.)
 5. موارد باز قبلی (GG-14/16/18، Windows، ARM64 و غیره) سر جایشان‌اند.
+
+## به‌روزرسانی Final Audit — 2026-12-16/17 (شاخه fix/v1.0.8-final-audit)
+
+### تعریف‌های بازیابی‌شده (منبع: اسکوپ/نقد ثبت‌شدهٔ 2026-12-15)
+- **GG-02** (شدت ۸/۱۰): بکاپ خودکار بدون رمز با وجود پیش‌فرض
+  `encrypted_backup` روشن. کد اصلاح هست (`install.sh` کرون رمزدار،
+  `scripts/gakctl.sh` بدون passphrase کپی plaintext نمی‌سازد) ولی
+  تست رگرسیون مسیر کرون وجود ندارد → **OPEN**.
+- **GG-04** (۸/۱۰): هستهٔ جایگزین Go ناقص و جایگزینی خاموش.
+  هشدار صریح و علامت experimental اضافه شد، CSRF/Host guard به
+  برابری نزدیک شد؛ parity کامل و تست access-control دو هسته هنوز
+  نیست → **OPEN**.
+- **GG-05** (۸/۱۰): نصب مجدد کانفیگ خراب sing-box را نگه می‌دارد.
+  کد قرنطینه هست (`scripts/gak_user_mode.sh`) ولی تست پذیرش فقط
+  grep و SKIP است → **OPEN**.
+- **GG-48 تا GG-71 (۲۴ مورد): UNDEFINED.** جستجوی کامل
+  workspace+memory هیچ تعریف تکی نیافت؛ تعریف جعل نشد. عدد درست
+  از این پس ۲۴ است، نه ۲۷.
+
+### اصلاح‌های این شاخه (کامیت‌های منطقی جدا)
+- Host guard سخت‌گیرانهٔ loopback (رد `127.evil.example` و Host
+  تکراری) + `--version`.
+- شمارندهٔ جزئی موتور baseline جهت دیگر را صفر نمی‌کند؛ خرابی
+  API آمار، enforcement انقضا/cap را fail-open نمی‌کند و
+  `ok:false` + خطاها گزارش می‌شود؛ `rmu` bounded و شکستش صریح.
+- نوشتن اتمیک+fsync فایل‌های سکرت/کانفیگ، سلامت لایه‌ای صادقانه
+  (saved/applied/engine/accepting/traffic/privacy/accounting جدا)،
+  rollback آپدیت، قفل‌های سالم، crontab امن، نصب DEGRADED صریح.
+- privacy: رد VLESS/VMess بدون TLS/Reality، رد `insecure=1`، رد
+  raw selector/urltest/dns و detour به direct.
+- Go: CSRF دقیق، Host guard، توکن حداقلی ۱۶ روی bind غیرloopback،
+  علامت experimental (معادل امنیتی Rust نیست).
+- انضباط نسخه: `STABLE_VERSION=1.0.7`، پیش‌فرض‌های عمومی روی
+  stable، `RELEASE-POLICY.md`، updater با SemVer prerelease
+  (`rc.1 < rc.2 < release`)، تست stable-pin.
+
+### Soak و زیرساخت
+- سه اجرای محلی (شروع‌های 2026-12-16T12:27:01Z، 12:53:15Z،
+  15:05:32Z) هر سه با ری‌بوت محیط قطع شدند؛ اجرای سوم آخرین لاگ
+  17:00:37Z با ok=116/fail=0. طبقه‌بندی: **INTERRUPTED** — نه
+  PASS، نه FAIL پنل، و هرگز ترکیب نمی‌شوند. باینری آن اجراها
+  sha256 `c1d95813…698c` از بیلد قدیمی‌تر بود.
+- اجرای جدید روی زیرساخت پایدار (VPS، ایزوله، loopback،
+  MemoryMax=256M/CPUQuota=20%، بدون تغییر سرویس‌های تولیدی):
+  شروع 2026-12-16T20:42:20Z، کامیت کاندید
+  `f739d2c5d1ead76794e9c838178bad0c3b2ce1ba`، باینری sha256
+  `e714fb71f41dd84e2c94827871d1712635cc7f31dc45aa714c2a729237741d2a`،
+  پایان مورد انتظار 2026-12-17T20:42:20Z. تا پایان، نتیجه
+  نامشخص است و PASS اعلام نمی‌شود. هارنس: `tests/soak.sh`.
+
+### حکم: همچنان NO-GO
+soak پیوسته تمام نشده، ۲۴ یافته UNDEFINED است، GG-02/04/05 و
+موارد فقط‌گزارش (ضبط بستهٔ DNS، نصب VM واقعی، cgroup واقعی
+128MB، ARM64/Windows، ژورنال تراکنش، uninstall لینوکس) بازند.

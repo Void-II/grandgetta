@@ -374,9 +374,12 @@ fn env_quote(v: &str) -> String { format!("'{}'", v.replace('\'', "'\\''")) }
 /// atomically, mode 0600. Unknown/secret keys are rejected, never saved.
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 fn save_settings(root: &Path, body: &str) -> Result<usize, String> {
-    // Serialize concurrent saves; unique temp file per writer so two
-    // saves can never interleave into one torn settings.env.
+    // Serialize concurrent saves in-process AND cross-process (two
+    // panel processes, Rust + Go cores): the merge is read-modify-
+    // write, so without the file lock one save silently drops the
+    // other's keys. Atomic rename keeps the file itself untorn.
     let _guard = SETTINGS_LOCK.lock().unwrap();
+    let _file_lock = helpers::lock_file_for(&settings_path(root))?;
     let pairs = parse_flat_json(body)?;
     if pairs.is_empty() { return Err("empty settings".into()); }
     let mut lines: Vec<(String, String)> = Vec::new(); // (env key, value)
@@ -398,7 +401,14 @@ fn save_settings(root: &Path, body: &str) -> Result<usize, String> {
     // Merge with what is already saved: a partial save (simple mode shows
     // only some settings) must never wipe the rest. Empty value = unset.
     let mut merged: Vec<(String, String)> = Vec::new();
-    if let Ok(existing) = std::fs::read_to_string(&path) {
+    // An existing-but-unreadable settings file must abort the save:
+    // treating it as empty silently wipes every previously saved key.
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("existing settings unreadable ({e}); refusing to overwrite")),
+    };
+    if let Some(existing) = existing {
         for line in existing.lines() {
             if let Some((k, v)) = line.trim().split_once('=') {
                 let v = v.trim().trim_start_matches('\'').trim_end_matches('\'').replace("'\\''", "'");
@@ -414,12 +424,7 @@ fn save_settings(root: &Path, body: &str) -> Result<usize, String> {
     for (k, v) in &merged {
         text.push_str(&format!("{k}={}\n", env_quote(v)));
     }
-    let tmp = path.with_extension(format!("env.tmp.{}-{}", std::process::id(), crypto::token_urlsafe(6)));
-    std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    { use std::os::unix::fs::PermissionsExt;
-      let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)); }
-    std::fs::rename(&tmp, &path).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })?;
+    helpers::write_secret_file(&path, &text)?;
     for (k, v) in &lines {
         if v.is_empty() { std::env::remove_var(k); } else { std::env::set_var(k, v); }
     }
@@ -427,6 +432,7 @@ fn save_settings(root: &Path, body: &str) -> Result<usize, String> {
 }
 fn reset_settings(root: &Path) -> Result<(), String> {
     let _guard = SETTINGS_LOCK.lock().unwrap();
+    let _file_lock = helpers::lock_file_for(&settings_path(root))?;
     let path = settings_path(root);
     match std::fs::remove_file(&path) {
         Ok(()) => {}
@@ -553,17 +559,38 @@ fn json_content_type(req: &str) -> bool {
     })
 }
 fn host_allowed(req: &str) -> bool {
-    // DNS-rebinding guard for the no-token loopback panel: only
-    // loopback Host values may reach it.
-    header_lines(req).find_map(|l| {
+    // DNS-rebinding guard for the no-token loopback panel: only exact
+    // loopback Host values may reach it. A prefix match would let
+    // attacker domains such as 127.evil.example through, and a
+    // duplicate Host header is ambiguous, so both are rejected.
+    let mut hosts = header_lines(req).filter_map(|l| {
         let (k, v) = l.split_once(':')?;
-        if k.trim().eq_ignore_ascii_case("host") { Some(v.trim().to_string()) } else { None }
-    }).map(|h| {
-        let h = h.to_ascii_lowercase();
-        let name = h.rsplit_once(':').map(|(n, _)| n).unwrap_or(&h);
-        matches!(name, "127.0.0.1" | "localhost" | "[::1]" | "::1")
-            || name.starts_with("127.")
-    }).unwrap_or(false)
+        if k.trim().eq_ignore_ascii_case("host") { Some(v.trim().to_ascii_lowercase()) } else { None }
+    });
+    let Some(h) = hosts.next() else { return false };
+    if hosts.next().is_some() { return false; }
+    let name = if let Some(rest) = h.strip_prefix('[') {
+        // Bracketed IPv6, optionally with :port.
+        match rest.split_once(']') {
+            Some((addr, "")) => addr,
+            Some((addr, port)) if port.starts_with(':')
+                && port[1..].bytes().all(|b| b.is_ascii_digit()) && port.len() > 1 => addr,
+            _ => return false,
+        }
+    } else {
+        match h.rsplit_once(':') {
+            Some((n, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => n,
+            _ => h.as_str(),
+        }
+    };
+    if matches!(name, "localhost" | "::1") { return true; }
+    // Numeric IPv4 in 127.0.0.0/8 only; hostnames never qualify.
+    let parts: Vec<&str> = name.split('.').collect();
+    parts.len() == 4
+        && parts[0] == "127"
+        && parts.iter().all(|p| !p.is_empty() && p.len() <= 3
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().map(|v| v <= 255).unwrap_or(false))
 }
 fn bearer_token(req: &str) -> Option<String> {
     for line in header_lines(req) {
@@ -647,6 +674,20 @@ fn proc_running(name: &str) -> bool {
     }
     false
 }
+/// Pure health verdict: (ok, status). healthy only when engine is
+/// running AND config is valid AND dns+outbound pass; unavailable
+/// when the engine is down or config invalid; degraded otherwise
+/// (unknowns, DNS/outbound failure with a running engine).
+fn health_status(core: &str, config: &str, dns_ok: bool, outbound_ok: bool)
+    -> (bool, &'static str) {
+    if core != "running" || config == "invalid" {
+        (false, "unavailable")
+    } else if config == "valid" && dns_ok && outbound_ok {
+        (true, "healthy")
+    } else {
+        (false, "degraded")
+    }
+}
 fn health_json() -> String {
     if let Some((t, body)) = HEALTH_CACHE.lock().unwrap().as_ref() {
         if t.elapsed() < Duration::from_secs(10) { return body.clone(); }
@@ -690,11 +731,18 @@ fn health_json() -> String {
     let outbound_ok = "1.1.1.1:443".parse::<std::net::SocketAddr>().ok()
         .and_then(|a| TcpStream::connect_timeout(&a, Duration::from_secs(2)).ok())
         .is_some();
-    // ok only when nothing KNOWN is broken; unknowns are reported as
-    // unknowns, never dressed up as healthy.
-    let ok = config_state != "invalid";
+    // A live panel process is NOT a healthy VPN. ok=true requires
+    // every layer we can actually check to pass: engine running,
+    // config present+valid, DNS and outbound TCP working. Anything
+    // unknown or broken is degraded/unavailable, explicitly — the
+    // old `ok = config != invalid` reported ok:true with no engine
+    // at all. Layers this probe cannot prove (accepting client
+    // connections, real proxied traffic, privacy/leak state,
+    // accounting) are named as unknown, never implied by ok.
+    let (ok, status) = health_status(core_state, config_state, dns_ok, outbound_ok);
     let body = format!(
-        "{{\"ok\":{ok},\"panel\":\"running\",\"core\":\"{core_state}\",\"sing_box\":{singbox},\"xray\":{xray},\"config\":\"{config_state}\",\"dns\":{},\"outbound_tcp\":{},\"version\":\"{VERSION}\"}}",
+        "{{\"ok\":{ok},\"status\":\"{status}\",\"panel\":\"running\",\"core\":\"{core_state}\",\"engine_running\":{},\"sing_box\":{singbox},\"xray\":{xray},\"config\":\"{config_state}\",\"config_saved\":\"unknown\",\"config_applied\":\"unknown\",\"accepting_connections\":\"unknown\",\"real_traffic\":\"not_verified\",\"privacy_verified\":\"unknown\",\"accounting_operational\":\"unknown\",\"dns\":{},\"outbound_tcp\":{},\"version\":\"{VERSION}\"}}",
+        singbox || xray,
         if dns_ok { "\"ok\"" } else { "\"fail\"" },
         if outbound_ok { "\"ok\"" } else { "\"fail\"" });
     *HEALTH_CACHE.lock().unwrap() = Some((Instant::now(), body.clone()));
@@ -1042,7 +1090,25 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
         } else {
             match users_api(root, method, path, body) {
                 Ok(j) => {
-                    if method == "POST" { traffic::regen_from_env(&users_path(root)); }
+                    // Saved != applied: if engine config regeneration
+                    // fails, say so in the response instead of a bare
+                    // ok:true (the edit IS saved; the engine just has
+                    // not picked it up yet).
+                    let j = if method == "POST" {
+                        match traffic::regen_from_env(&users_path(root)) {
+                            Ok(true) => format!("{},\"config_saved\":true,\"config_applied\":true}}",
+                                j.trim_end_matches('}')),
+                            Ok(false) => format!("{},\"config_saved\":true,\"config_applied\":\"not_configured\"}}",
+                                j.trim_end_matches('}')),
+                            Err(e) => {
+                                let mut m = format!("{},\"config_saved\":true,\"config_applied\":false,\"engine_error\":\"",
+                                    j.trim_end_matches('}'));
+                                esc_into(&mut m, &e);
+                                m.push_str("\"}");
+                                m
+                            }
+                        }
+                    } else { j };
                     ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store")
                 }
                 Err((code, e)) => {
@@ -1166,7 +1232,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("help");
     let code = match cmd {
-        "version" => { println!("grandgetta {VERSION} (rust core)"); 0 }
+        "version" | "--version" | "-V" => { println!("grandgetta {VERSION} (rust core)"); 0 }
         "update" => update::run(&args),
         "engine-sync" => traffic::run(&args),
         "service" => service::run(&args, serve),
@@ -1408,6 +1474,14 @@ mod tests {
         assert!(host_allowed("GET / HTTP/1.1\r\nHost: 127.0.0.1:8787\r\n\r\n"));
         assert!(!host_allowed("GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n"));
         assert!(!host_allowed("GET / HTTP/1.1\r\n\r\n"));
+        // DNS-rebinding bypasses: attacker domains that merely start
+        // with a loopback-looking prefix must be rejected.
+        assert!(!host_allowed("GET / HTTP/1.1\r\nHost: 127.evil.example\r\n\r\n"));
+        assert!(!host_allowed("GET / HTTP/1.1\r\nHost: 127.0.0.1.evil.example:8787\r\n\r\n"));
+        assert!(!host_allowed("GET / HTTP/1.1\r\nHost: 127.0.0.1:8787\r\nHost: evil.example\r\n\r\n"));
+        assert!(host_allowed("GET / HTTP/1.1\r\nHost: 127.0.0.2:8787\r\n\r\n"));
+        assert!(host_allowed("GET / HTTP/1.1\r\nHost: [::1]:8787\r\n\r\n"));
+        assert!(!host_allowed("GET / HTTP/1.1\r\nHost: 127.0.0.999\r\n\r\n"));
         assert!(json_content_type("POST / HTTP/1.1\r\nContent-Type: application/json; charset=utf-8\r\n\r\n{}"));
         // Safelisted text/plain smuggling the substring must fail.
         assert!(!json_content_type("POST / HTTP/1.1\r\nContent-Type: text/plain; x=application/json\r\n\r\n{}"));
@@ -1437,8 +1511,25 @@ mod tests {
     }
     #[test] fn health_shape_honest() {
         let j = health_json();
-        for k in ["\"panel\":\"running\"", "\"core\":", "\"config\":", "\"dns\":", "\"outbound_tcp\":"] {
+        for k in ["\"panel\":\"running\"", "\"core\":", "\"config\":", "\"dns\":", "\"outbound_tcp\":",
+                  "\"status\":", "\"engine_running\":", "\"accepting_connections\":\"unknown\"",
+                  "\"real_traffic\":\"not_verified\"", "\"privacy_verified\":\"unknown\"",
+                  "\"accounting_operational\":\"unknown\""] {
             assert!(j.contains(k), "missing {k} in {j}");
         }
+        // No engine in the test environment must never read ok:true
+        // merely because the panel process is alive.
+        if j.contains("\"core\":\"not_running\"") {
+            assert!(j.contains("\"ok\":false"), "dead engine reported healthy: {j}");
+            assert!(j.contains("\"status\":\"unavailable\""), "{j}");
+        }
+    }
+    #[test] fn health_status_layers() {
+        assert_eq!(health_status("running", "valid", true, true), (true, "healthy"));
+        assert_eq!(health_status("not_running", "valid", true, true), (false, "unavailable"));
+        assert_eq!(health_status("running", "invalid", true, true), (false, "unavailable"));
+        assert_eq!(health_status("running", "unknown_no_config", true, true), (false, "degraded"));
+        assert_eq!(health_status("running", "valid", false, true), (false, "degraded"));
+        assert_eq!(health_status("running", "valid", true, false), (false, "degraded"));
     }
 }

@@ -1,6 +1,6 @@
 # Grandgetta — Changelog
 
-## v1.0.8 — unreleased (branch fix/v1.0.8-hardening)
+## Unreleased — v1.0.8 (stabilization; internal candidates 1.0.8-rc.1, rc.2, …)
 
 Fixes from the external v1.0.7 review; no new features.
 
@@ -9,7 +9,7 @@ Fixes from the external v1.0.7 review; no new features.
 - Users file: panel and `engine-sync` now share a cross-process lock (`users.json.lock`, stale-lock breaking) around every read-modify-write, so concurrent edits cannot silently drop each other.
 - Traffic: sing-box counters are read via its v2ray_api StatsService (`--singbox-api <addr>`, Xray CLI as gRPC client) with separate baselines so Xray + sing-box folds never double-count; without the address it still reports NOT RUN. Revoked users' existing connections are cut when the operator sets `GAK_ENGINE_RESTART_CMD` (opt-in engine restart; reported as `existing_connections_cut` only on success).
 - CI: browser-auth / traffic-dns / engine-traffic failures now fail the workflow (SKIP still exits 0); previously exit codes were only echoed, so a failing test could print green.
-- Docs/version: v1.0.7 marked released below; README badge/current version and site version text aligned to v1.0.8.
+- Docs/version: public defaults (installer, docs, README badge, site) pin the latest stable v1.0.7; v1.0.8 is unreleased and must not be advertised as downloadable (RELEASE-POLICY.md).
 - Still open, not claimed: main-branch protection ruleset (needs maintainer GitHub approval), 24h soak (CI runs the short acceptance only), hand-rolled SHA-256/HMAC (zero-dependency design; known-answer tested).
 
 ## v1.0.7 — 2026-12-16 — Production Reliability & Security Hardening

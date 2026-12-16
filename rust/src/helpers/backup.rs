@@ -13,9 +13,11 @@ fn chmod_path(path: &Path, mode: u32) {
 /// GG-13: enumeration errors are fatal, never silently skipped — a
 /// backup that quietly omitted an unreadable users.json or key file
 /// is worse than no backup, because it looks healthy.
-fn collect_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+fn collect_files(paths: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
     let mut out = Vec::new();
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut skipped_symlinks = Vec::new();
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>,
+            skipped: &mut Vec<PathBuf>) -> Result<(), String> {
         let rd = std::fs::read_dir(dir)
             .map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
         for e in rd {
@@ -24,8 +26,10 @@ fn collect_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
             let name = e.file_name().to_string_lossy().into_owned();
             // Never follow symlinks: a link inside a backed-up tree
             // must not pull files from outside it into the archive.
-            if p.is_symlink() { continue; }
-            if p.is_dir() && name != "__pycache__" && name != ".git" { walk(&p, out)?; }
+            // But skipping one SILENTLY makes an incomplete backup
+            // look complete — record it in the manifest + warn.
+            if p.is_symlink() { skipped.push(p); continue; }
+            if p.is_dir() && name != "__pycache__" && name != ".git" { walk(&p, out, skipped)?; }
             else if p.is_file() { out.push(p); }
         }
         Ok(())
@@ -35,10 +39,12 @@ fn collect_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
             return Err(format!("refusing to back up symlink {}", p.display()));
         }
         if p.is_file() { out.push(p.clone()); }
-        else if p.is_dir() { walk(p, &mut out)?; }
+        else if p.is_dir() { walk(p, &mut out, &mut skipped_symlinks)?; }
         else { return Err(format!("backup path does not exist: {}", p.display())); }
     }
-    out.sort(); out.dedup(); Ok(out)
+    out.sort(); out.dedup();
+    skipped_symlinks.sort(); skipped_symlinks.dedup();
+    Ok((out, skipped_symlinks))
 }
 fn stamp() -> String {
     // UTC stamp without chrono: days->date conversion
@@ -296,7 +302,7 @@ pub fn backup_run(args: &[String]) -> i32 {
                     _ => { eprintln!("--keep must be >= 1 (got {v}); nothing created"); return 2; }
                 },
             };
-            let files = match collect_files(&paths) {
+            let (files, skipped_symlinks) = match collect_files(&paths) {
                 Ok(f) => f,
                 Err(e) => { eprintln!("backup: {e} — aborting, no archive written"); return 1; }
             };
@@ -308,10 +314,12 @@ pub fn backup_run(args: &[String]) -> i32 {
             let archive = match out_arg {
                 Some(o) if o.ends_with(".tar.gz") || o.ends_with(".tgz") => PathBuf::from(o),
                 Some(o) => { let _ = std::fs::create_dir_all(o); chmod_path(Path::new(o), 0o700);
-                    PathBuf::from(o).join(format!("gak-backup-{}.tar.gz", stamp())) }
+                    PathBuf::from(o).join(format!("gak-backup-{}-{}-{}.tar.gz",
+                        stamp(), std::process::id(), token_urlsafe(6))) }
                 None => { let d = expand_home("~/gak-backups");
                     let _ = std::fs::create_dir_all(&d); chmod_path(&d, 0o700);
-                    d.join(format!("gak-backup-{}.tar.gz", stamp())) }
+                    d.join(format!("gak-backup-{}-{}-{}.tar.gz",
+                        stamp(), std::process::id(), token_urlsafe(6))) }
             };
             // Stage in a private dir; any copy failure aborts the whole
             // backup instead of silently producing an incomplete archive.
@@ -352,9 +360,17 @@ pub fn backup_run(args: &[String]) -> i32 {
                     ("sha256", J::s(&digest)), ("size", J::Num(size as f64)),
                     ("mode", J::Num(mode as f64))]));
             }
+            if !skipped_symlinks.is_empty() {
+                eprintln!("backup: WARNING {} symlink(s) NOT followed and NOT in the archive (recorded in manifest skipped_symlinks): {}",
+                    skipped_symlinks.len(),
+                    skipped_symlinks.iter().map(|p| p.display().to_string())
+                        .collect::<Vec<_>>().join(", "));
+            }
             let manifest = obj(vec![("created", J::s(&stamp())),
                 ("host", J::s(std::fs::read_to_string("/etc/hostname").unwrap_or_default().trim())),
-                ("tool", J::s("grandgetta backup (rust)")), ("files", J::Arr(man_files))]);
+                ("tool", J::s("grandgetta backup (rust)")), ("files", J::Arr(man_files)),
+                ("skipped_symlinks", J::Arr(skipped_symlinks.iter()
+                    .map(|p| J::s(&p.to_string_lossy())).collect()))]);
             if let Err(e) = std::fs::write(stage.join("gak-manifest.json"), manifest.render()) {
                 eprintln!("backup: manifest write failed: {e}");
                 let _ = std::fs::remove_dir_all(&stage);
@@ -381,11 +397,18 @@ pub fn backup_run(args: &[String]) -> i32 {
                 { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
                 opts.open(path).is_ok()
             };
-            if !precreate_private(&archive) {
+            let work_name = format!(".tmp-{}-{}-{}", std::process::id(), token_urlsafe(9),
+                archive.file_name().map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "backup.tar.gz".into()));
+            let work_archive = archive.parent()
+                .map(|d| d.join(&work_name)).unwrap_or_else(|| PathBuf::from(&work_name));
+            if !precreate_private(&work_archive) {
                 let _ = std::fs::remove_dir_all(&stage);
-                eprintln!("backup: cannot create {} privately", archive.display());
+                eprintln!("backup: cannot create {} privately", work_archive.display());
                 return 1;
             }
+            let dest_archive = archive.clone();
+            let archive = work_archive;
             let tar_ok = std::process::Command::new("tar").args(["-czf"]).arg(&archive)
                 .arg("-C").arg(&stage).arg(".")
                 .status().map(|s| s.success()).unwrap_or(false);
@@ -395,7 +418,6 @@ pub fn backup_run(args: &[String]) -> i32 {
                 eprintln!("tar create failed"); return 1;
             }
             chmod_path(&archive, 0o600);
-            if let Some(parent) = archive.parent() { chmod_path(parent, 0o700); }
             let mut final_path = archive.clone();
             if let Some(pass) = &encrypt_pass {
                 let enc = PathBuf::from(format!("{}.enc", archive.display()));
@@ -451,6 +473,19 @@ pub fn backup_run(args: &[String]) -> i32 {
                 eprintln!("backup: new archive failed verification; old backups kept, new archive left at {} for inspection", final_path.display());
                 return 1;
             }
+            // Publish atomically now that the archive is verified.
+            let dest_final = if encrypt_pass.is_some() {
+                PathBuf::from(format!("{}.enc", dest_archive.display()))
+            } else {
+                dest_archive.clone()
+            };
+            if dest_final != final_path {
+                if let Err(e) = std::fs::rename(&final_path, &dest_final) {
+                    eprintln!("backup: cannot publish {} -> {}: {e}", final_path.display(), dest_final.display());
+                    return 1;
+                }
+                final_path = dest_final;
+            }
             println!("backup: {} ({} files)", final_path.display(), files.len());
             if let Some(dir) = final_path.parent() {
                 let mut backs: Vec<PathBuf> = std::fs::read_dir(dir).map(|rd| rd.flatten()
@@ -474,6 +509,12 @@ pub fn backup_run(args: &[String]) -> i32 {
         Some("restore") => {
             let archive = match args.get(2) { Some(a) => PathBuf::from(a),
                 None => { eprintln!("usage: grandgetta backup restore ARCHIVE [--target-prefix DIR] [--dry-run] [--yes]"); return 2; } };
+            // Serialize restores (same archive): two concurrent
+            // applies would interleave file replaces.
+            let _restore_lock = match lock_file_for(&archive) {
+                Ok(l) => l,
+                Err(e) => { eprintln!("restore: {e}"); return 1; }
+            };
             if backup_verify(&archive, true) != 0 {
                 eprintln!("refusing to restore an unverified archive"); return 1;
             }
@@ -564,7 +605,29 @@ pub fn backup_run(args: &[String]) -> i32 {
                         #[cfg(not(unix))]
                         let _ = mode;
                         touched.push((dest.clone(), *existed));
-                        std::fs::copy(tmp.join(arc), dest).map_err(|e| e.to_string())?;
+                        // Atomic per-file replace: copying in place
+                        // truncates the live file first, so a kill
+                        // mid-copy leaves a torn DB/config. Stage in
+                        // the same directory, fsync, rename.
+                        {
+                            let parent = dest.parent().map(|p| p.to_path_buf())
+                                .unwrap_or_else(|| PathBuf::from("."));
+                            let tmp_dest = parent.join(format!(".restore-{}-{}",
+                                std::process::id(), token_urlsafe(9)));
+                            let staged = (|| -> Result<(), String> {
+                                std::fs::copy(tmp.join(arc), &tmp_dest)
+                                    .map_err(|e| e.to_string())?;
+                                let f = std::fs::File::open(&tmp_dest)
+                                    .map_err(|e| e.to_string())?;
+                                f.sync_all().map_err(|e| e.to_string())?;
+                                drop(f);
+                                std::fs::rename(&tmp_dest, dest).map_err(|e| e.to_string())
+                            })();
+                            if let Err(e) = staged {
+                                let _ = std::fs::remove_file(&tmp_dest);
+                                return Err(e);
+                            }
+                        }
                         #[cfg(unix)]
                         {
                             use std::os::unix::fs::PermissionsExt;

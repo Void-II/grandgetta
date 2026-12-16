@@ -28,7 +28,7 @@ bash scripts/gak_user_mode.sh stop
 ```
 حتی با یک خط هم می‌شود (فایل‌های ریپو زیر خانه‌ات دانلود می‌شوند):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tastk90/grandgetta/v1.0.8/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tastk90/grandgetta/v1.0.7/install.sh | bash
 ```
 همه‌چیز در `~/.gak-panel` نصب می‌شود و پنل روی
 `http://127.0.0.1:12053` است (پورت با `GAK_PANEL_PORT` عوض می‌شود؛ برای

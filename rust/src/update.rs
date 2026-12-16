@@ -27,25 +27,70 @@ fn arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 }
 fn has(args: &[String], name: &str) -> bool { args.iter().any(|a| a == name) }
 
-/// Parse "1.2.3" / "v1.2" into comparable parts. None = not a version.
-pub fn parse_version(s: &str) -> Option<Vec<u64>> {
+/// Parse SemVer "1.2.3" / "v1.2" / "1.0.8-rc.1" into
+/// (core parts, prerelease parts). None = not a version.
+pub fn parse_version(s: &str) -> Option<(Vec<u64>, Vec<String>)> {
     let s = s.trim().trim_start_matches('v');
-    if s.is_empty() || s.len() > 32 { return None; }
+    if s.is_empty() || s.len() > 48 { return None; }
+    let (core, pre) = match s.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (s, None),
+    };
     let mut out = Vec::new();
-    for p in s.split('.') {
+    for p in core.split('.') {
         if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) { return None; }
         out.push(p.parse::<u64>().ok()?);
     }
-    if out.is_empty() { None } else { Some(out) }
+    if out.is_empty() { return None; }
+    let mut pre_parts = Vec::new();
+    if let Some(pre) = pre {
+        if pre.is_empty() { return None; }
+        for p in pre.split('.') {
+            if p.is_empty() || !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return None;
+            }
+            pre_parts.push(p.to_string());
+        }
+    }
+    Some((out, pre_parts))
 }
 pub fn version_gt(a: &str, b: &str) -> bool {
+    // SemVer precedence: core first; a prerelease is LOWER than the
+    // release (1.0.8-rc.2 < 1.0.8); prerelease identifiers compare
+    // numerically when numeric, lexically otherwise, shorter first.
     match (parse_version(a), parse_version(b)) {
-        (Some(x), Some(y)) => {
+        (Some((x, xp)), Some((y, yp))) => {
             for i in 0..x.len().max(y.len()) {
                 let (xi, yi) = (x.get(i).copied().unwrap_or(0), y.get(i).copied().unwrap_or(0));
                 if xi != yi { return xi > yi; }
             }
-            false
+            match (xp.is_empty(), yp.is_empty()) {
+                (true, true) => false,
+                (true, false) => true,
+                (false, true) => false,
+                (false, false) => {
+                    for i in 0..xp.len().max(yp.len()) {
+                        let (xi, yi) = (xp.get(i), yp.get(i));
+                        match (xi, yi) {
+                            (None, Some(_)) => return false,
+                            (Some(_), None) => return true,
+                            (Some(u), Some(v)) => {
+                                let ord = match (u.parse::<u64>(), v.parse::<u64>()) {
+                                    (Ok(un), Ok(vn)) => un.cmp(&vn),
+                                    (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                                    (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                                    _ => u.cmp(v),
+                                };
+                                if ord != std::cmp::Ordering::Equal {
+                                    return ord == std::cmp::Ordering::Greater;
+                                }
+                            }
+                            (None, None) => return false,
+                        }
+                    }
+                    false
+                }
+            }
         }
         _ => false,
     }
@@ -209,13 +254,7 @@ fn download_release_binary(repo: &str, version: &str, tmp: &Path) -> Result<Path
     if std::env::var("GAK_PREFER_MUSL").ok().as_deref() == Some("1") { candidates.reverse(); }
     let mut last_err = String::new();
     for asset in candidates {
-        let want = sums.lines().find_map(|l| {
-            let mut it = l.split_whitespace();
-            match (it.next(), it.next()) {
-                (Some(h), Some(n)) if n.trim_start_matches('*') == asset => Some(h.to_lowercase()),
-                _ => None,
-            }
-        });
+        let want = sums_entry(&sums, &asset);
         let Some(want) = want else {
             last_err = format!("{asset} not listed in SHA256SUMS.txt");
             continue;
@@ -457,6 +496,23 @@ fn apply(args: &[String]) -> i32 {
         Err(e) => { println!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e)); 1 }
     }
 }
+/// Stale = owner process dead, or lock older than 2h, or an
+/// unparseable/empty lock (killed between create and owner-write)
+/// whose mtime is over 60s old. A FRESH unparseable lock is NOT
+/// stale: a concurrent updater may be mid-acquire.
+fn lock_is_stale(content: &str, now: u64, mtime_age_secs: Option<u64>,
+                 owner_alive: &dyn Fn(u32) -> bool) -> bool {
+    let mut it = content.split_whitespace();
+    let parsed = match (it.next().and_then(|v| v.parse::<u32>().ok()),
+                        it.next().and_then(|v| v.parse::<u64>().ok())) {
+        (Some(pid), Some(started)) => Some((pid, started)),
+        _ => None,
+    };
+    match parsed {
+        Some((pid, started)) => !owner_alive(pid) || now.saturating_sub(started) > 7200,
+        None => mtime_age_secs.map(|age| age > 60).unwrap_or(false),
+    }
+}
 fn apply_inner(args: &[String]) -> Result<String, String> {
     let dir = resolve_dir(args);
     let force = has(args, "--force");
@@ -486,24 +542,34 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
         use std::io::Write as _;
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true)
             .open(path).map_err(|e| e.to_string())?;
-        let _ = writeln!(f, "{} {}", std::process::id(),
+        // A lock whose owner record never landed (kill/disk-full
+        // between create and write) must not wedge updates forever:
+        // fail the acquire and remove the empty lock instead of
+        // leaving an unparseable one behind.
+        let rec = format!("{} {}
+", std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)
                 .unwrap_or(Duration::ZERO).as_secs());
+        if f.write_all(rec.as_bytes()).and_then(|_| f.sync_all()).is_err() {
+            drop(f);
+            let _ = std::fs::remove_file(path);
+            return Err("could not write .update.lock owner record".into());
+        }
         Ok(f)
     };
     let _lock = match acquire(&lock_path) {
         Ok(f) => f,
         Err(_) => {
-            let stale = std::fs::read_to_string(&lock_path).ok()
-                .and_then(|t| {
-                    let mut it = t.split_whitespace();
-                    let pid: u32 = it.next()?.parse().ok()?;
-                    let started: u64 = it.next()?.parse().ok()?;
-                    let now = SystemTime::now().duration_since(UNIX_EPOCH)
-                        .unwrap_or(Duration::ZERO).as_secs();
-                    let owner_dead = !Path::new(&format!("/proc/{pid}")).exists();
-                    Some(owner_dead || now.saturating_sub(started) > 7200)
-                }).unwrap_or(false);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)
+                .unwrap_or(Duration::ZERO).as_secs();
+            let mtime_age = std::fs::metadata(&lock_path)
+                .and_then(|m| m.modified()).ok()
+                .and_then(|t| t.elapsed().ok())
+                .map(|d| d.as_secs());
+            let stale = lock_is_stale(
+                &std::fs::read_to_string(&lock_path).unwrap_or_default(),
+                now, mtime_age,
+                &|pid| Path::new(&format!("/proc/{pid}")).exists());
             if stale {
                 eprintln!("update: reclaiming stale .update.lock (owner dead or >2h old)");
                 let _ = std::fs::remove_file(&lock_path);
@@ -587,7 +653,46 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
             let _ = std::fs::set_permissions(&backup,
                 std::fs::Permissions::from_mode(0o600));
         }
+        // Snapshot the pre-update file set so rollback can also
+        // remove files the failed update ADDED (tar extract alone
+        // only restores overwritten files, leaving a mixed tree).
+        fn snapshot_paths(dir: &Path) -> std::collections::BTreeSet<PathBuf> {
+            fn walk(base: &Path, cur: &Path, out: &mut std::collections::BTreeSet<PathBuf>) {
+                let Ok(rd) = std::fs::read_dir(cur) else { return };
+                for e in rd.flatten() {
+                    let p = e.path();
+                    let rel = p.strip_prefix(base).unwrap_or(&p).to_path_buf();
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with(".backup-") || name.starts_with(".update-tmp-")
+                        || name == ".update.lock" || rel == Path::new("rust/target") {
+                        continue;
+                    }
+                    if p.is_dir() && !p.is_symlink() { walk(base, &p, out); }
+                    else { out.insert(rel); }
+                }
+            }
+            let mut out = std::collections::BTreeSet::new();
+            walk(dir, dir, &mut out);
+            out
+        }
+        let pre_existing = snapshot_paths(&dir);
+        let rollback = |dir: &Path, backup: &Path,
+                        pre: &std::collections::BTreeSet<PathBuf>| -> bool {
+            let extracted = Command::new("tar").args(["-xzf"]).arg(backup)
+                .arg("-C").arg(dir).status()
+                .map(|st| st.success()).unwrap_or(false);
+            if !extracted { return false; }
+            for rel in snapshot_paths(dir).difference(pre) {
+                let _ = std::fs::remove_file(dir.join(rel));
+            }
+            let _ = std::fs::remove_file(dir.join("grandgetta.new"));
+            true
+        };
         // Copy-over only: local settings/data/extra files survive.
+        // ANY failure from here on rolls back: previously a copy
+        // error mid-tree left new files beside the old VERSION with
+        // no rollback at all.
+        let applied = (|| -> Result<(usize, bool, &'static str), String> {
         let mut files = 0usize;
         for d in ["ui", "scripts", "docs", "assets", "config"] {
             if root.join(d).is_dir() { files += copy_tree(&root.join(d), &dir.join(d))?; }
@@ -638,14 +743,7 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
                 Ok(()) => { binary_updated = true; }
                 Err(e) => {
                     let _ = std::fs::remove_file(dir.join("grandgetta.new"));
-                    let rb = Command::new("tar").args(["-xzf"]).arg(&backup)
-                        .arg("-C").arg(&dir).status()
-                        .map(|st| st.success()).unwrap_or(false);
-                    return Err(if rb {
-                        format!("{e} — rolled back from {}", backup.display())
-                    } else {
-                        format!("{e} — ROLLBACK ALSO FAILED; restore manually from {}", backup.display())
-                    });
+                    return Err(e);
                 }
             }
         } else if cargo_ok {
@@ -667,15 +765,35 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
                 binary_updated = true;
                 note = "files + binary updated; running services keep the old binary until restarted (no disconnect forced)";
             } else {
-                let rb = Command::new("tar").args(["-xzf"]).arg(&backup)
-                    .arg("-C").arg(&dir).status()
-                    .map(|st| st.success()).unwrap_or(false);
-                return Err(if rb {
-                    format!("cargo build failed — rolled back from {}", backup.display())
+                return Err("cargo build failed".into());
+            }
+        }
+        Ok((files, binary_updated, note))
+        })();
+        let (files, binary_updated, note) = match applied {
+            Ok(v) => v,
+            Err(e) => {
+                return Err(if rollback(&dir, &backup, &pre_existing) {
+                    format!("{e} — rolled back from {}", backup.display())
                 } else {
-                    format!("cargo build failed — ROLLBACK ALSO FAILED; restore manually from {}",
-                        backup.display())
+                    format!("{e} — ROLLBACK ALSO FAILED; restore manually from {}", backup.display())
                 });
+            }
+        };
+        // Retention: keep the 3 newest update backups (tool-owned
+        // .backup-*.tar.gz only); unbounded growth fills weak disks.
+        {
+            let mut backs: Vec<PathBuf> = std::fs::read_dir(&dir).map(|rd| rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.file_name().map(|n| {
+                    let n = n.to_string_lossy();
+                    n.starts_with(".backup-") && n.ends_with(".tar.gz")
+                }).unwrap_or(false))
+                .collect()).unwrap_or_default();
+            backs.sort_by_key(|p| std::cmp::Reverse(
+                p.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH)));
+            for old in backs.iter().skip(3) {
+                if *old != backup { let _ = std::fs::remove_file(old); }
             }
         }
         let mut restarted = false;
@@ -700,10 +818,22 @@ pub fn strip_cron(existing: &str) -> String {
         .filter(|l| !l.contains(MARKER))
         .collect::<Vec<_>>().join("\n")
 }
-fn crontab_read() -> String {
-    Command::new("crontab").arg("-l").output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default()
+/// Err on any crontab read failure other than "no crontab yet":
+/// treating a permission/daemon error as an empty crontab and then
+/// writing back would silently DELETE every user cron entry.
+fn crontab_read() -> Result<String, String> {
+    let out = Command::new("crontab").arg("-l").output()
+        .map_err(|e| format!("crontab: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).to_string());
+    }
+    let err = String::from_utf8_lossy(&out.stderr).to_lowercase();
+    if err.contains("no crontab") {
+        Ok(String::new())
+    } else {
+        Err(format!("crontab -l failed ({}); refusing to overwrite the existing crontab",
+            err.trim()))
+    }
 }
 fn crontab_write(content: &str) -> Result<(), String> {
     use std::io::Write;
@@ -734,7 +864,8 @@ fn auto(args: &[String]) -> i32 {
     let hour: u32 = arg(args, "--hour").and_then(|v| v.parse().ok())
         .filter(|h| *h < 24).unwrap_or(4);
     let line = cron_line(&exe, &dir.display().to_string(), hour);
-    let cron_on = crontab_read().contains(MARKER);
+    let cron_existing = crontab_read();
+    let cron_on = cron_existing.as_ref().map(|c| c.contains(MARKER)).unwrap_or(false);
     match action {
         "status" => {
             let timer = Command::new("systemctl")
@@ -771,11 +902,24 @@ fn auto(args: &[String]) -> i32 {
                     run(&["daemon-reload"]) && run(&["enable", "--now", "grandgetta-update.timer"])
                 };
             if systemd_ok {
+                // One scheduler only: a leftover cron line plus the
+                // timer would run the update twice a day.
+                if let Ok(existing) = &cron_existing {
+                    if existing.contains(MARKER) {
+                        let mut content = strip_cron(existing);
+                        if !content.is_empty() { content.push('\n'); }
+                        let _ = crontab_write(&content);
+                    }
+                }
                 println!("{{\"ok\":true,\"auto_update\":true,\"via\":\"systemd-timer\",\"schedule\":\"daily {:02}:23\",\"dir\":\"{}\"}}",
                     hour, esc(&dir.display().to_string()));
                 return 0;
             }
-            let mut content = strip_cron(&crontab_read());
+            let existing = match &cron_existing {
+                Ok(c) => c.clone(),
+                Err(e) => { println!("{{\"ok\":false,\"error\":\"{}\"}}", esc(e)); return 1; }
+            };
+            let mut content = strip_cron(&existing);
             if !content.is_empty() && !content.ends_with('\n') { content.push('\n'); }
             content.push_str(&line);
             content.push('\n');
@@ -803,7 +947,11 @@ fn auto(args: &[String]) -> i32 {
             let _ = std::fs::remove_file(unit_dir.join("grandgetta-update.timer"));
             let _ = std::fs::remove_file(unit_dir.join("grandgetta-update.service"));
             let _ = Command::new("systemctl").args(&base).arg("daemon-reload").status();
-            let mut content = strip_cron(&crontab_read());
+            let existing = match &cron_existing {
+                Ok(c) => c.clone(),
+                Err(e) => { println!("{{\"ok\":false,\"error\":\"{}\"}}", esc(e)); return 1; }
+            };
+            let mut content = strip_cron(&existing);
             if !content.is_empty() { content.push('\n'); }
             match crontab_write(&content) {
                 Ok(()) => { println!("{{\"ok\":true,\"auto_update\":false}}"); 0 }
@@ -843,6 +991,12 @@ mod tests {
         assert!(!version_gt("1.0.1", "1.0.1"));
         assert!(!version_gt("1.0", "1.0.1"));
         assert!(!version_gt("junk", "1.0.0"));
+        // SemVer prerelease precedence for the internal RC sequence.
+        assert!(version_gt("1.0.8-rc.2", "1.0.8-rc.1"));
+        assert!(!version_gt("1.0.8-rc.1", "1.0.8-rc.2"));
+        assert!(version_gt("1.0.8", "1.0.8-rc.2"));
+        assert!(!version_gt("1.0.8-rc.2", "1.0.8"));
+        assert!(version_gt("1.0.8-rc.1", "1.0.7"));
         assert!(parse_version("1.2.3").is_some());
         assert!(parse_version("1.x").is_none());
         assert!(parse_version("").is_none());
@@ -863,6 +1017,22 @@ mod tests {
         assert!(line.contains("update apply"));
         let existing = format!("0 1 * * * other\n{line}\n");
         assert_eq!(strip_cron(&existing), "0 1 * * * other");
+    }
+    #[test] fn lock_stale_rules() {
+        let alive = |pid: u32| pid == 4242;
+        assert!(!lock_is_stale("4242 1000", 2000, Some(10), &alive), "live owner");
+        assert!(lock_is_stale("9999 1000", 2000, Some(10), &alive), "dead owner");
+        assert!(lock_is_stale("4242 1000", 1000 + 7201, Some(10), &alive), "older than 2h");
+        assert!(!lock_is_stale("", 2000, Some(5), &alive), "fresh empty lock may be mid-acquire");
+        assert!(lock_is_stale("", 2000, Some(3600), &alive), "old empty lock wedged updates forever");
+        assert!(lock_is_stale("garbage", 2000, Some(3600), &alive));
+        assert!(!lock_is_stale("garbage", 2000, None, &alive), "unknown mtime: do not steal");
+    }
+    #[test] fn sums_duplicate_ambiguous_refused() {
+        let h1 = "a".repeat(64); let h2 = "b".repeat(64);
+        assert_eq!(sums_entry(&format!("{h1}  asset\n{h1}  asset\n"), "asset"), Some(h1.clone()));
+        assert_eq!(sums_entry(&format!("{h1}  asset\n{h2}  asset\n"), "asset"), None);
+        assert_eq!(sums_entry(&format!("{h1}  other\n"), "asset"), None);
     }
     #[test] fn units_carry_command() {
         let (svc, tmr) = systemd_units("/bin/grandgetta", "/srv/gak", 4);

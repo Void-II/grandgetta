@@ -27,7 +27,7 @@
 #                    installer sha256 baked in; a custom repo/ref needs
 #                    GAK_3XUI_INSTALL_SHA256 or the install refuses)
 #   GAK_REPO         owner/repo of THIS repo (fetch full tree when curl-piped)
-#   GAK_REPO_REF     branch/tag for the curl-pipe tarball   (default: v1.0.8, pinned)
+#   GAK_REPO_REF     branch/tag for the curl-pipe tarball   (default: v1.0.7, latest stable, pinned)
 #   GAK_REPO_SHA256 / GAK_3XUI_INSTALL_SHA256 / GAK_MTG_SHA256 /
 #   GAK_DNSPROXY_SHA256   expected sha256 for downloads; mismatch = abort.
 #                    Unset = warn unverified (release checksums.txt is
@@ -86,7 +86,7 @@ if [ "$FORK_REPO" != "MHSanaei/3x-ui" ] || [ "$FORK_REF" != "v3.12.0" ]; then
 fi
 REPO="${GAK_REPO:-}"
 # Pinned stable release by default, never the moving main branch.
-REPO_REF="${GAK_REPO_REF:-v1.0.8}"
+REPO_REF="${GAK_REPO_REF:-v1.0.7}"
 INSTALL_RUST="${GAK_INSTALL_RUST:-0}"
 BOOTSTRAP="${GAK_BOOTSTRAP:-1}"
 SKIP_PANEL="${GAK_SKIP_PANEL:-0}"
@@ -290,6 +290,13 @@ if [ "$DRY_RUN" = 1 ]; then
 [dry-run] Nothing was changed.
 EOF
   exit 0
+fi
+
+# One installer at a time: two concurrent installs interleave file
+# copies, service restarts and crontab rewrites.
+if command -v flock >/dev/null 2>&1; then
+  exec 9>/var/lock/grandgetta-install.lock
+  flock -n 9 || die "another Grandgetta install is already running"
 fi
 
 pkg_install() {
@@ -643,7 +650,7 @@ copy_tree() { # src_dir
   for d in ui scripts docs assets config; do
     if [ -d "$1/$d" ]; then
       mkdir -p "$SHARE_DIR/$d"
-      cp -a "$1/$d/." "$SHARE_DIR/$d/" 2>/dev/null || warn "Could not copy $d/ from $1."
+      cp -a "$1/$d/." "$SHARE_DIR/$d/" || die "Could not copy $d/ from $1 — partial install, aborting (re-run to retry)."
     fi
   done
   for f in README.md README.fa_IR.md README.en.md README.ru_RU.md \
@@ -654,8 +661,12 @@ copy_tree() { # src_dir
 }
 build_rust_core() { # src_dir
   # Rust core = default path for helpers (bootstrap/checker/agent/backup/...).
-  if [ -x "$1/rust/target/release/grandgetta" ]; then
-    cp "$1/rust/target/release/grandgetta" "$SHARE_DIR/grandgetta"
+  _want_ver="$(cat "$1/VERSION" 2>/dev/null || echo '')"
+  if [ -x "$1/rust/target/release/grandgetta" ] \
+     && { [ -z "$_want_ver" ] || "$1/rust/target/release/grandgetta" version 2>/dev/null | grep -q "grandgetta ${_want_ver} "; }; then
+    cp "$1/rust/target/release/grandgetta" "$SHARE_DIR/.grandgetta.new.$$" \
+      && chmod +x "$SHARE_DIR/.grandgetta.new.$$" \
+      && mv "$SHARE_DIR/.grandgetta.new.$$" "$SHARE_DIR/grandgetta"
   elif [ -f "$1/rust/Cargo.toml" ]; then
     if ! command -v cargo >/dev/null 2>&1 && [ "$INSTALL_RUST" = 1 ]; then
       log "Installing cargo (GAK_INSTALL_RUST=1) to build the Rust core…"
@@ -753,7 +764,14 @@ fi
 chmod 600 "$BACKUP_ENV_FILE" 2>/dev/null || true
 if [ -x "$SHARE_DIR/scripts/gakctl.sh" ]; then
   mkdir -p /var/log/gak-panel
-  ( crontab -l 2>/dev/null | grep -vE 'gakctl.sh backup|grandgetta checker --self|autoheal.sh|grandgetta auto-update' || true
+  # A crontab READ error (permission/daemon) must not become an
+  # empty crontab write that deletes the admin's other entries.
+  _cron_existing="$(crontab -l 2>/tmp/gak-crontab-err.$$)" || {
+    if grep -qi 'no crontab' /tmp/gak-crontab-err.$$ 2>/dev/null; then _cron_existing=""
+    else die "crontab -l failed ($(cat /tmp/gak-crontab-err.$$ 2>/dev/null)) — refusing to overwrite the existing crontab"; fi
+  }
+  rm -f /tmp/gak-crontab-err.$$
+  ( printf '%s\n' "$_cron_existing" | grep -vE 'gakctl.sh backup|grandgetta checker --self|autoheal.sh|grandgetta auto-update' || true
     echo "17 4 * * 1 bash $SHARE_DIR/scripts/gakctl.sh backup >>/var/log/gak-panel/backup.log 2>&1 # gakctl.sh backup"
     if [ -x "$SHARE_DIR/grandgetta" ]; then
       echo "*/15 * * * * $SHARE_DIR/grandgetta checker --self --quiet >>/var/log/gak-panel/checker.log 2>&1 # gak checker"
@@ -807,4 +825,16 @@ SERVER_IP="$(curl -s --max-time 5 https://api.ipify.org || hostname -I 2>/dev/nu
 } > "$SUMMARY"
 chmod 600 "$SUMMARY"
 cat "$SUMMARY"
+# Honest final state: a partial install (no UI tree, no Rust binary
+# when bootstrap was requested, bootstrap failed) is DEGRADED/FAILED
+# with a nonzero exit — never a bare "Done".
+if [ ! -f "$SHARE_DIR/ui/preview.html" ]; then
+  die "INSTALL DEGRADED: UI tree missing in ${SHARE_DIR} (set GAK_REPO=<owner>/grandgetta or run from a checkout, then re-run)."
+fi
+if [ "$BOOTSTRAP" = 1 ] && [ ! -x "$SHARE_DIR/grandgetta" ]; then
+  die "INSTALL DEGRADED: Rust grandgetta binary missing — bootstrap/helpers unavailable. Re-run with GAK_INSTALL_RUST=1 or provide a prebuilt binary."
+fi
+case "$BOOT_RESULT" in
+  FAILED*) die "INSTALL DEGRADED: bootstrap failed (${BOOT_RESULT}). Panel/exits installed; fix and re-run (idempotent)." ;;
+esac
 log "Done. Credentials live in /etc/x-ui/install-result.env — open it yourself, never paste it in chat."
