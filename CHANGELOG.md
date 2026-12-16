@@ -1,5 +1,19 @@
 # Grandgetta — Changelog
 
+## v1.0.7 — unreleased (branch fix/v1.0.7-stabilization) — Production Reliability & Security Hardening
+
+Draft/release-candidate only: not merged, tagged, or published without maintainer approval.
+
+- Panel auth: per-IP login rate limit (10 failures / 5 min), `/api/logout` session revocation, bounded session store (64, earliest-expiry eviction), weak panel tokens (<16 chars) refused on non-loopback binds, loud plain-HTTP warning.
+- DNS-rebinding/CSRF: loopback Host allowlist for the no-token panel, exact `application/json` media-type parsing from headers only (body lines and `text/plain; x=application/json` no longer pass), duplicate Content-Length rejected, bearer token read from headers only.
+- HTTP: CSP/X-Frame-Options/nosniff/referrer headers, authenticated static files `Cache-Control: private`, public `/api/health` returns only `{"ok":true}` (detail requires admin auth).
+- Users: corrupt users file is quarantined and reported instead of silently emptying accounts; volume cap also enforced at token-auth time; each user gets a persistent protocol UUID at creation. Real engine traffic accounting: `grandgetta engine-sync` maps each panel user to VLESS credentials (persistent UUID + name as stats identity), folds trusted Xray per-user counters (statsquery, loopback API) into users.json restart-safely without double counting, and enforces cap/expiry/disable by live removal (`xray api rmu`) plus regenerated Xray/sing-box configs (0600) excluding revoked users. Existing connections are not forcibly cut (reported in sync output); sing-box counter read is NOT RUN (no CLI stats client), config revocation sync only. Bootstrap: uncapped SOCKS/HTTP/WireGuard inbounds are omitted when a volume cap is set unless GAK_ALLOW_UNCAPPED=1; Clash privacy rejects private destinations instead of DIRECT.
+- Backup: decrypted temp files created owner-only (0600) up front, never world-readable in shared /tmp.
+- Supply chain: installer defaults to pinned tag v1.0.6 (never main), unsafe archive paths/links rejected before extraction (installer + updater), update lock against concurrent updates, update backup archive 0600, release workflow emits attested MANIFEST.json, all GitHub Actions pinned to immutable SHAs.
+- CI: acceptance (10s soak; 24h NOT RUN), browser-auth, traffic-dns and Go vet/build jobs added; CODEOWNERS expanded.
+- Go fallback: server timeouts + header limits, security headers, `/admin` fixed, version aligned, private cache. Go still lacks /api/users*, /api/me, /api/configs15, /api/carrier (explicit limitation, Rust core is the reference).
+- Tests: 80 Rust unit tests, acceptance 9 pass / 0 fail / 4 skip locally, and tests/engine-traffic.sh PASS with real Xray 26.11.9 (200,000-byte VLESS transfer counted as 200,194 used bytes; cap revocation denied new traffic live and after engine restart; expired user excluded). Traffic leg used a loopback target with a test-only private-route patch because the sandbox has no direct egress.
+
 ## v1.0.6 — 2026-12-15 — "The Stabilization Release"
 
 Security/install/proof release (no new feature sprawl):

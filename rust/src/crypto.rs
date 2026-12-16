@@ -168,7 +168,21 @@ pub fn private_temp_dir(prefix: &str) -> Result<PathBuf, String> {
     Err("could not create a private temp dir".into())
 }
 pub fn private_temp_file(prefix: &str, suffix: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("{prefix}-{}{suffix}", token_urlsafe(12)))
+    // Create the file owner-only up front: decrypted backups must
+    // never sit world-readable in shared /tmp, even briefly.
+    for _ in 0..64 {
+        let path = std::env::temp_dir()
+            .join(format!("{prefix}-{}{suffix}", token_urlsafe(12)));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        if opts.open(&path).is_ok() { return path; }
+    }
+    std::env::temp_dir().join(format!("{prefix}-{}{suffix}", token_urlsafe(16)))
 }
 /// Validated checker timeout: negative/zero/NaN/inf used to panic in
 /// Duration::from_secs_f64; absurd values hang the checker for hours.

@@ -10,3 +10,9 @@ rust/src/main.rs @tastk90
 rust/src/helpers/backup.rs @tastk90
 go/ @tastk90
 SECURITY.md @tastk90
+rust/src/helpers.rs @tastk90
+rust/src/helpers/ @tastk90
+rust/src/service.rs @tastk90
+rust/Cargo.toml @tastk90
+ui/ @tastk90
+config/ @tastk90

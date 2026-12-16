@@ -27,7 +27,7 @@
 #                    installer sha256 baked in; a custom repo/ref needs
 #                    GAK_3XUI_INSTALL_SHA256 or the install refuses)
 #   GAK_REPO         owner/repo of THIS repo (fetch full tree when curl-piped)
-#   GAK_REPO_REF     branch/tag for the curl-pipe tarball   (default: main)
+#   GAK_REPO_REF     branch/tag for the curl-pipe tarball   (default: v1.0.6, pinned)
 #   GAK_REPO_SHA256 / GAK_3XUI_INSTALL_SHA256 / GAK_MTG_SHA256 /
 #   GAK_DNSPROXY_SHA256   expected sha256 for downloads; mismatch = abort.
 #                    Unset = warn unverified (release checksums.txt is
@@ -85,7 +85,8 @@ if [ "$FORK_REPO" != "MHSanaei/3x-ui" ] || [ "$FORK_REF" != "v3.12.0" ]; then
   FORK_INSTALL_SHA256=""
 fi
 REPO="${GAK_REPO:-}"
-REPO_REF="${GAK_REPO_REF:-main}"
+# Pinned stable release by default, never the moving main branch.
+REPO_REF="${GAK_REPO_REF:-v1.0.6}"
 INSTALL_RUST="${GAK_INSTALL_RUST:-0}"
 BOOTSTRAP="${GAK_BOOTSTRAP:-1}"
 SKIP_PANEL="${GAK_SKIP_PANEL:-0}"
@@ -164,18 +165,26 @@ if [ "$(id -u)" -ne 0 ] && [ "$DRY_RUN" != 1 ]; then
   command -v tar >/dev/null 2>&1 || die "tar is required for the no-root curl-pipe install."
   _noroot_tmp="$(mktemp -d "${HOME:-/tmp}/.grandgetta-install.XXXXXX")" \
     || die "Could not create a temp directory under ${HOME:-/tmp}."
+  case "$REPO_REF" in v[0-9]*) _ref_kind=tags ;; *) _ref_kind=heads ;; esac
+  _tar_url="https://codeload.github.com/${_noroot_repo}/tar.gz/refs/${_ref_kind}/${REPO_REF}"
   log "Fetching ${_noroot_repo}@${REPO_REF} into ${_noroot_tmp} …"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "https://codeload.github.com/${_noroot_repo}/tar.gz/refs/heads/${REPO_REF}" \
-      -o "$_noroot_tmp/repo.tgz" || die "Could not download the repo tarball from ${_noroot_repo}@${REPO_REF}."
+    curl -fsSL "$_tar_url" -o "$_noroot_tmp/repo.tgz" \
+      || die "Could not download the repo tarball from ${_noroot_repo}@${REPO_REF}."
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$_noroot_tmp/repo.tgz" \
-      "https://codeload.github.com/${_noroot_repo}/tar.gz/refs/heads/${REPO_REF}" \
+    wget -qO "$_noroot_tmp/repo.tgz" "$_tar_url" \
       || die "Could not download the repo tarball from ${_noroot_repo}@${REPO_REF}."
   else
     die "curl or wget is required for the no-root curl-pipe install."
   fi
   verify_sha256 "$_noroot_tmp/repo.tgz" "${GAK_REPO_SHA256:-}" "Grandgetta repo tarball (${_noroot_repo}@${REPO_REF})"
+  # Reject unsafe archive paths/symlinks before extraction.
+  if tar -tzf "$_noroot_tmp/repo.tgz" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+    die "Repo tarball contains unsafe paths — refusing to extract."
+  fi
+  if tar -tvzf "$_noroot_tmp/repo.tgz" | grep -Eq '^[lh]'; then
+    die "Repo tarball contains links — refusing to extract."
+  fi
   tar -xzf "$_noroot_tmp/repo.tgz" -C "$_noroot_tmp" \
     || die "Could not extract the repo tarball from ${_noroot_repo}."
   _noroot_src="$(find "$_noroot_tmp" -mindepth 1 -maxdepth 1 -type d | head -1)"
