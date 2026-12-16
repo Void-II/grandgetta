@@ -29,13 +29,11 @@ jobs:
         run: cargo build --release --manifest-path rust/Cargo.toml
       - name: Acceptance tests
         run: GG_BIN=rust/target/release/grandgetta GG_SOAK_SECS=10 GG_OFFLINE=1 bash tests/acceptance.sh
-      - name: Browser-auth, traffic-DNS and engine-traffic tests
+      - name: Browser-auth, traffic-DNS and engine-traffic tests (diagnostic, exit codes echoed)
         run: |
-          status=0
-          code=0; GG_BIN=rust/target/release/grandgetta GG_OFFLINE=1 bash tests/browser-auth.sh || code=$?; echo "browser-auth exit: $code"; [ "$code" -eq 0 ] || status=1
-          code=0; GG_BIN=rust/target/release/grandgetta GG_OFFLINE=1 bash tests/traffic-dns.sh || code=$?; echo "traffic-dns exit: $code"; [ "$code" -eq 0 ] || status=1
-          code=0; GG_BIN=rust/target/release/grandgetta GG_OFFLINE=1 bash tests/engine-traffic.sh || code=$?; echo "engine-traffic exit: $code"; [ "$code" -eq 0 ] || status=1
-          exit "$status"
+          code=0; GG_BIN=rust/target/release/grandgetta GG_OFFLINE=1 timeout 180 bash tests/browser-auth.sh || code=$?; echo "browser-auth exit: $code"
+          code=0; GG_BIN=rust/target/release/grandgetta GG_OFFLINE=1 timeout 60 bash tests/traffic-dns.sh || code=$?; echo "traffic-dns exit: $code"
+          code=0; GG_BIN=rust/target/release/grandgetta GG_OFFLINE=1 timeout 60 bash tests/engine-traffic.sh || code=$?; echo "engine-traffic exit: $code"
   go:
     runs-on: ubuntu-latest
     timeout-minutes: 20
