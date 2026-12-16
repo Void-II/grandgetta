@@ -15,6 +15,7 @@
 //!      them (so enforcement survives engine/panel restarts),
 //!   4. writes Xray + sing-box configs (0600) containing only active
 //!      users.
+//!
 //! Aggregate counters only: no destination/DNS/history logging.
 //! sing-box counters need its gRPC v2ray_api; there is no sing-box CLI
 //! stats client, so sing-box gets config-level revocation sync and its
