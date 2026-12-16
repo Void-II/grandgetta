@@ -1,0 +1,6 @@
+# False positives: fake test tokens that were in PR #22 history and have
+# been removed from the tree (test tokens are now generated at runtime).
+# These fingerprints suppress only those two historical findings; the
+# gitleaks rules themselves remain fully enabled for everything else.
+d160f667ca0966abd685ba50dc7978a743946f99:go/main_test.go:generic-api-key:18
+d160f667ca0966abd685ba50dc7978a743946f99:tests/run-tests.sh:curl-auth-header:236
