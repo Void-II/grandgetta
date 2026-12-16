@@ -543,11 +543,24 @@ pub fn regen_from_env(users_file: &Path) -> Result<bool, String> {
         restart_cmd: None,
     };
     match sync(&opts) {
-        Ok(_) => Ok(true),
+        Ok(report) => regen_result(&report),
         Err(e) => { eprintln!("engine config regen: {e}"); Err(e) }
     }
 }
 
+/// GG-54/64: sync() reports partial failures inside an Ok report
+/// (ok:false + errors). Treating any Ok as "config applied" hid
+/// live-revocation/accounting failures behind a success response.
+pub fn regen_result(report: &J) -> Result<bool, String> {
+    if report.get("ok").map(|v| v.as_bool()).unwrap_or(false) {
+        Ok(true)
+    } else {
+        let errs: Vec<String> = report.get("errors").map(|e| e.as_arr().iter()
+            .map(|x| x.as_str().to_string()).collect()).unwrap_or_default();
+        Err(if errs.is_empty() { "engine sync reported failure".to_string() }
+            else { errs.join("; ") })
+    }
+}
 fn arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].as_str())
 }
@@ -694,6 +707,14 @@ mod tests {
             .args(["-c", "head -c 300000 /dev/zero | tr '\\0' 'x'"]), 10).unwrap();
         assert!(out.status.success());
         assert_eq!(out.stdout.len(), 300000);
+    }
+    #[test] fn regen_result_never_hides_sync_failure() {
+        let ok = obj(vec![("ok", J::Bool(true)), ("errors", J::Arr(vec![]))]);
+        assert_eq!(regen_result(&ok), Ok(true));
+        let bad = obj(vec![("ok", J::Bool(false)),
+            ("errors", J::Arr(vec![J::s("live removal failed")]))]);
+        assert!(regen_result(&bad).unwrap_err().contains("live removal"));
+        assert!(regen_result(&obj(vec![])).is_err(), "missing ok is not success");
     }
     #[test] fn cut_pending_set_once_not_on_every_sync() {
         let mut users = vec![user("ali", 0.000001, 0), user("sara", 0.0, 0)];

@@ -44,9 +44,16 @@ function element(tag, value, className) {
 
 async function request(path) {
   const headers = {};
-  const tok = sessionStorage.getItem("grandgetta-token");
+  const tok = sessionStorage.getItem("gg-session");
   if (tok) headers["Authorization"] = "Bearer " + tok;
   let response = await fetch(path, { cache: "no-store", headers, signal: AbortSignal.timeout(8000) });
+  if (response.status === 401) {
+    // Another layer may have logged in meanwhile; reuse its session first.
+    const shared = sessionStorage.getItem("gg-session");
+    if (shared && shared !== tok) {
+      response = await fetch(path, { cache: "no-store", headers: { "Authorization": "Bearer " + shared }, signal: AbortSignal.timeout(8000) });
+    }
+  }
   if (response.status === 401) {
     const entered = window.prompt("Panel token (GAK_PANEL_TOKEN):");
     if (entered) {
@@ -61,7 +68,7 @@ async function request(path) {
       const data = login.ok ? await login.json().catch(() => null) : null;
       const session = data?.session_token;
       if (session) {
-        sessionStorage.setItem("grandgetta-token", session);
+        sessionStorage.setItem("gg-session", session);
         response = await fetch(path, { cache: "no-store", headers: { "Authorization": "Bearer " + session }, signal: AbortSignal.timeout(8000) });
       }
     }

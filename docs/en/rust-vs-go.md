@@ -1,6 +1,9 @@
 # Rust vs Go — measured, not guessed
 
-Same panel API (`/api/health`, `/api/toggles`, `/api/system`, static UI),
+Partial panel API only (`/api/health`, `/api/toggles`, static UI) — the Go core is
+experimental and panel-only: no user management, traffic accounting, configs15
+or carrier (those return explicit 501). It is not a security or feature
+equivalent of the Rust core (GG-04/GG-71). Measured on the
 same machine, 2026-12-14. Go 1.23.4, `-trimpath -ldflags="-s -w"`, CGO off.
 Rust release: opt-level z, LTO, strip, panic=abort, zero dependencies.
 

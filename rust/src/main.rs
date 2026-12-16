@@ -191,15 +191,15 @@ fn toggles_json(t: &[(&'static str, Val)]) -> String {
 // Non-secret fields only: secrets (panel token, proxy password, WG key,
 // signing key, backup passphrase) are NEVER accepted or returned here.
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Text, Bool, Num, Port, Country, Choice(&'static [&'static str]) }
+enum Kind { Text, Bool, Num, Port, Country, Host, HostPort, Prefix, Choice(&'static [&'static str]) }
 struct Field { name: &'static str, env: &'static str, kind: Kind }
 const fn f(name: &'static str, env: &'static str, kind: Kind) -> Field { Field { name, env, kind } }
 static FIELDS: &[Field] = &[
     f("profile", "GAK_PROFILE", Kind::Choice(&["", "full", "lite", "nano", "ultra-nano"])),
     f("brand", "GAK_BRAND", Kind::Text),
-    f("domain", "GAK_DOMAIN", Kind::Text),
+    f("domain", "GAK_DOMAIN", Kind::Host),
     f("site_name", "GAK_SITE_NAME", Kind::Text),
-    f("site_domain", "GAK_SITE_DOMAIN", Kind::Text),
+    f("site_domain", "GAK_SITE_DOMAIN", Kind::Host),
     f("support_id", "GAK_SUPPORT_ID", Kind::Text),
     f("powered_by_required", "GAK_POWERED_BY_REQUIRED", Kind::Bool),
     f("user_gb", "GAK_USER_GB", Kind::Num),
@@ -213,19 +213,19 @@ static FIELDS: &[Field] = &[
     f("proxy", "GAK_PROXY", Kind::Bool),
     f("socks_port", "GAK_SOCKS_PORT", Kind::Port),
     f("http_proxy_port", "GAK_HTTP_PROXY_PORT", Kind::Port),
-    f("mtg_domain", "GAK_MTG_DOMAIN", Kind::Text),
+    f("mtg_domain", "GAK_MTG_DOMAIN", Kind::Host),
     f("wg_port", "GAK_WG_PORT", Kind::Port),
     f("warp", "GAK_WARP", Kind::Bool),
     f("tor_country", "GAK_TOR_COUNTRY", Kind::Country),
     f("tor_strict", "GAK_TOR_STRICT", Kind::Bool),
-    f("reality_dest", "GAK_REALITY_DEST", Kind::Text),
+    f("reality_dest", "GAK_REALITY_DEST", Kind::HostPort),
     f("panel_port", "GAK_PANEL_PORT", Kind::Port),
     f("workers", "GAK_WORKERS", Kind::Num),
     f("ipv4_tunnel_engine", "GAK_IPV4_TUNNEL_ENGINE", Kind::Choice(&["", "auto", "warp", "jool", "tayga"])),
-    f("nat64_prefix", "GAK_NAT64_PREFIX", Kind::Text),
+    f("nat64_prefix", "GAK_NAT64_PREFIX", Kind::Prefix),
     f("ipv6_tunnel_engine", "GAK_IPV6_TUNNEL_ENGINE", Kind::Choice(&["", "auto", "warp", "broker"])),
-    f("ipv6_broker_server", "GAK_IPV6_BROKER_SERVER", Kind::Text),
-    f("ipv6_broker_prefix", "GAK_IPV6_BROKER_PREFIX", Kind::Text),
+    f("ipv6_broker_server", "GAK_IPV6_BROKER_SERVER", Kind::Host),
+    f("ipv6_broker_prefix", "GAK_IPV6_BROKER_PREFIX", Kind::Prefix),
 ];
 fn settings_path(root: &Path) -> PathBuf {
     match std::env::var("GAK_SETTINGS_FILE") {
@@ -233,22 +233,94 @@ fn settings_path(root: &Path) -> PathBuf {
         _ => root.join("../settings.env"),
     }
 }
+/// GG-61: the environment the process was STARTED with (systemd
+/// unit / shell export) is the admin's original configuration.
+/// Panel save/reset must never destroy it: reset restores these
+/// values, and unsetting a panel value falls back to them.
+static ORIGINAL_ENV: OnceLock<HashMap<String, Option<String>>> = OnceLock::new();
+fn original_env() -> &'static HashMap<String, Option<String>> {
+    ORIGINAL_ENV.get_or_init(|| {
+        let mut m = HashMap::new();
+        for spec in &REGISTRY { m.insert(spec.env.to_string(), std::env::var(spec.env).ok()); }
+        for field in FIELDS { m.insert(field.env.to_string(), std::env::var(field.env).ok()); }
+        m
+    })
+}
+/// Pure reset plan: every known key returns to its original value
+/// (Some) or is removed only if it was never in the original env.
+fn reset_env_plan(originals: &HashMap<String, Option<String>>)
+    -> Vec<(String, Option<String>)> {
+    let mut keys: Vec<&str> = REGISTRY.iter().map(|s| s.env)
+        .chain(FIELDS.iter().map(|x| x.env)).collect();
+    keys.sort(); keys.dedup();
+    keys.into_iter().map(|k| (k.to_string(),
+        originals.get(k).cloned().unwrap_or(None))).collect()
+}
+fn env_restore_original(key: &str) {
+    match original_env().get(key) {
+        Some(Some(v)) => std::env::set_var(key, v),
+        _ => std::env::remove_var(key),
+    }
+}
 /// Load saved settings.env into the process env (real env wins), so a
 /// panel restart keeps what the UI saved.
-fn load_settings_file(root: &Path) {
-    let Ok(text) = std::fs::read_to_string(settings_path(root)) else { return };
-    let known = |k: &str| REGISTRY.iter().any(|s| s.env == k) || FIELDS.iter().any(|x| x.env == k);
-    for line in text.lines() {
-        let Some((k, v)) = line.trim().split_once('=') else { continue };
-        if !known(k) || std::env::var_os(k).is_some() { continue; }
+/// GG-57: an existing-but-unreadable or malformed settings file is
+/// an ERROR, never silently "no settings" — starting with defaults
+/// while the admin believes saved settings are live is worse than
+/// refusing to start with a clear message. Missing file is fine.
+fn load_settings_file(root: &Path) -> Result<usize, String> {
+    load_settings_file_from(&settings_path(root))
+}
+fn load_settings_file_from(path: &Path) -> Result<usize, String> {
+    let originals = original_env();
+    let path = path.to_path_buf();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("settings file {} unreadable: {e}", path.display())),
+    };
+    // Validate everything before applying anything (no half-load).
+    let mut to_apply: Vec<(String, String)> = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') { continue; }
+        let Some((k, v)) = line.split_once('=') else {
+            return Err(format!("settings file {} line {}: malformed (expected KEY=value)",
+                path.display(), n + 1));
+        };
+        let k = k.trim();
         let v = v.trim().trim_start_matches('\'').trim_end_matches('\'').replace("'\\''", "'");
-        std::env::set_var(k, v);
+        if let Some(spec) = REGISTRY.iter().find(|s| s.env == k) {
+            parse(spec, &v).map_err(|e| format!("settings file {} line {}: {e}",
+                path.display(), n + 1))?;
+        } else if let Some(field) = FIELDS.iter().find(|x| x.env == k) {
+            validate_field(field, &v).map_err(|e| format!(
+                "settings file {} line {}: {e}", path.display(), n + 1))?;
+        } else {
+            eprintln!("WARNING: settings file {} line {}: unknown key {k} ignored",
+                path.display(), n + 1);
+            continue;
+        }
+        to_apply.push((k.to_string(), v));
     }
+    let mut applied = 0;
+    for (k, v) in to_apply {
+        // Real (original) environment wins over the saved file.
+        if matches!(originals.get(&k), Some(Some(_))) { continue; }
+        std::env::set_var(&k, &v);
+        applied += 1;
+    }
+    Ok(applied)
 }
 fn field_value(field: &Field) -> String {
     std::env::var(field.env).unwrap_or_default()
 }
+static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 fn settings_json() -> Result<String, String> {
+    // GG-60: hold the settings lock for the whole snapshot so a
+    // concurrent save/reset cannot produce a mixed old/new view
+    // (toggles from before, fields from after).
+    let _guard = SETTINGS_LOCK.lock().unwrap();
     let toggles = resolve_env()?;
     let mut s = String::with_capacity(2048);
     s.push_str("{\"ok\":true,\"toggles\":");
@@ -331,6 +403,22 @@ fn parse_flat_json(body: &str) -> Result<Vec<(String, String)>, String> {
     }
     Ok(out)
 }
+/// GG-62: hostname/IP validation for structured config values
+/// (domains end up in cert paths, SNI, generated configs — free
+/// text with spaces/quotes/slashes is not acceptable there).
+fn valid_host(v: &str) -> bool {
+    if v.parse::<std::net::IpAddr>().is_ok() { return true; }
+    if v.len() > 253 || v.starts_with('.') || v.ends_with('.') || !v.contains('.') {
+        return false;
+    }
+    v.split('.').all(|label| {
+        !label.is_empty() && label.len() <= 63
+            && !label.starts_with('-') && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    }) && v.rsplit('.').next().map(|tld| {
+        tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())
+    }).unwrap_or(false)
+}
 fn validate_field(field: &Field, raw: &str) -> Result<String, String> {
     let v = raw.trim();
     if v.is_empty() { return Ok(String::new()); } // empty = unset / auto
@@ -343,10 +431,42 @@ fn validate_field(field: &Field, raw: &str) -> Result<String, String> {
         Kind::Num => {
             let n: f64 = v.parse().map_err(|_| format!("{}: not a number", field.name))?;
             if !n.is_finite() || n < 0.0 { return Err(format!("{}: must be >= 0", field.name)); }
+            // GG-62: structured numeric fields get real bounds, not
+            // "any non-negative float" (1e308 GB, 0.5 workers...).
+            if n > 1e9 { return Err(format!("{}: unreasonably large", field.name)); }
+            if matches!(field.name, "workers" | "user_days" | "budget_ram_mb")
+                && n.fract() != 0.0 {
+                return Err(format!("{}: must be a whole number", field.name));
+            }
             if field.name == "workers" && !(1.0..=8.0).contains(&n) {
                 return Err("workers: must be 1-8".into());
             }
+            if field.name == "user_days" && n > 36500.0 {
+                return Err("user_days: must be <= 36500".into());
+            }
             Ok(v.to_string())
+        }
+        Kind::Host => {
+            if valid_host(v) { Ok(v.to_ascii_lowercase()) }
+            else { Err(format!("{}: not a valid hostname/IP", field.name)) }
+        }
+        Kind::HostPort => {
+            let ok = v.rsplit_once(':').map(|(h, p)| {
+                valid_host(h) && p.parse::<u32>().map(|p| (1..=65535).contains(&p)).unwrap_or(false)
+            }).unwrap_or(false);
+            if ok { Ok(v.to_string()) }
+            else { Err(format!("{}: must be host:port (e.g. www.microsoft.com:443)", field.name)) }
+        }
+        Kind::Prefix => {
+            let ok = v.split_once('/').map(|(addr, len)| {
+                match (addr.parse::<std::net::IpAddr>(), len.parse::<u32>()) {
+                    (Ok(std::net::IpAddr::V4(_)), Ok(l)) => l <= 32,
+                    (Ok(std::net::IpAddr::V6(_)), Ok(l)) => l <= 128,
+                    _ => false,
+                }
+            }).unwrap_or(false);
+            if ok { Ok(v.to_string()) }
+            else { Err(format!("{}: must be an IP prefix (e.g. 64:ff9b::/96)", field.name)) }
         }
         Kind::Port => {
             let p: u32 = v.parse().map_err(|_| format!("{}: not a port", field.name))?;
@@ -372,12 +492,12 @@ fn validate_field(field: &Field, raw: &str) -> Result<String, String> {
 fn env_quote(v: &str) -> String { format!("'{}'", v.replace('\'', "'\\''")) }
 /// Validate + persist settings (toggles + fields) to settings.env
 /// atomically, mode 0600. Unknown/secret keys are rejected, never saved.
-static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 fn save_settings(root: &Path, body: &str) -> Result<usize, String> {
     // Serialize concurrent saves in-process AND cross-process (two
     // panel processes, Rust + Go cores): the merge is read-modify-
     // write, so without the file lock one save silently drops the
     // other's keys. Atomic rename keeps the file itself untorn.
+    let _ = original_env(); // snapshot before any mutation (GG-61)
     let _guard = SETTINGS_LOCK.lock().unwrap();
     let _file_lock = helpers::lock_file_for(&settings_path(root))?;
     let pairs = parse_flat_json(body)?;
@@ -426,11 +546,14 @@ fn save_settings(root: &Path, body: &str) -> Result<usize, String> {
     }
     helpers::write_secret_file(&path, &text)?;
     for (k, v) in &lines {
-        if v.is_empty() { std::env::remove_var(k); } else { std::env::set_var(k, v); }
+        // Unset = back to the admin's original env value, not
+        // deletion of it (GG-61).
+        if v.is_empty() { env_restore_original(k); } else { std::env::set_var(k, v); }
     }
     Ok(lines.len())
 }
 fn reset_settings(root: &Path) -> Result<(), String> {
+    let originals = original_env().clone();
     let _guard = SETTINGS_LOCK.lock().unwrap();
     let _file_lock = helpers::lock_file_for(&settings_path(root))?;
     let path = settings_path(root);
@@ -439,8 +562,12 @@ fn reset_settings(root: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.to_string()),
     }
-    for s in &REGISTRY { std::env::remove_var(s.env); }
-    for x in FIELDS { std::env::remove_var(x.env); }
+    // GG-61: reset removes PANEL-saved settings only; the admin's
+    // original environment is restored, not deleted.
+    for (k, v) in reset_env_plan(&originals) {
+        match v { Some(val) => std::env::set_var(&k, val),
+                  None => std::env::remove_var(&k) }
+    }
     Ok(())
 }
 
@@ -526,7 +653,8 @@ fn tcp_check(target: &str) -> String {
         },
         None => s.push_str(",\"ok\":false,\"error\":\"dns\""),
     }
-    s.push('}');
+    // GG-50: label the scope — TCP reachability is not a working tunnel.
+    s.push_str(",\"scope\":\"tcp_only\",\"tunnel_verified\":false}");
     s
 }
 
@@ -688,27 +816,77 @@ fn health_status(core: &str, config: &str, dns_ok: bool, outbound_ok: bool)
         (false, "degraded")
     }
 }
+/// GG-49: where the sing-box config actually lives. Rootless
+/// generation writes ~/.gak-panel/etc/sing-box.json (see
+/// scripts/gak_user_mode.sh); the old health default
+/// ~/.gak-panel/sing-box.json never existed there, so config was
+/// permanently "unknown". Env overrides from BOTH naming schemes
+/// (health GAK_SINGBOX_CONFIG, engine-sync GAK_ENGINE_SINGBOX_CONFIG)
+/// are honored, then the real rootless paths.
+fn singbox_config_candidates(home: &str, env_cfg: Option<String>,
+                             engine_cfg: Option<String>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for c in [env_cfg, engine_cfg].into_iter().flatten() {
+        if !c.trim().is_empty() { out.push(PathBuf::from(c)); }
+    }
+    if !home.is_empty() {
+        out.push(PathBuf::from(format!("{home}/.gak-panel/etc/sing-box.json")));
+        out.push(PathBuf::from(format!("{home}/.gak-panel/sing-box.json")));
+        out.push(PathBuf::from(format!("{home}/.gak-panel/etc/sing-box-nano.json")));
+    }
+    out.dedup();
+    out
+}
+/// GG-51: health computation runs slow external checks (engine
+/// `check`, DNS, outbound TCP). Concurrent probes must NOT queue
+/// behind the compute lock holding panel worker threads — they
+/// get the stale cache, or an honest "computing" degraded body,
+/// immediately. Only the first probe computes.
+fn health_json_cached(cache: &Mutex<Option<(Instant, String)>>,
+                      compute_lock: &Mutex<()>, busy_body: &str,
+                      compute: impl FnOnce() -> String) -> String {
+    if let Some((t, body)) = cache.lock().unwrap().as_ref() {
+        if t.elapsed() < Duration::from_secs(10) { return body.clone(); }
+    }
+    let _compute = match compute_lock.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::WouldBlock) => {
+            if let Some((_, body)) = cache.lock().unwrap().as_ref() {
+                return body.clone(); // stale beats blocking
+            }
+            return busy_body.to_string();
+        }
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+    };
+    if let Some((t, body)) = cache.lock().unwrap().as_ref() {
+        if t.elapsed() < Duration::from_secs(10) { return body.clone(); }
+    }
+    let body = compute();
+    *cache.lock().unwrap() = Some((Instant::now(), body.clone()));
+    body
+}
+const HEALTH_BUSY_BODY: &str = "{\"ok\":false,\"status\":\"degraded\",\"panel\":\"running\",\"core\":\"unknown\",\"engine_running\":false,\"config\":\"unknown\",\"config_saved\":\"unknown\",\"config_applied\":\"unknown\",\"config_verified\":\"unknown\",\"accepting_connections\":\"unknown\",\"real_traffic\":\"not_verified\",\"detail\":\"health check already in progress\"}";
+/// GG-48: the unauthenticated probe must not claim ok:true — the
+/// panel answering proves only that the panel process is alive.
+const PUBLIC_HEALTH_BODY: &str = "{\"ok\":false,\"status\":\"unknown\",\"panel\":\"running\",\"detail\":\"authenticated health check required for engine status\"}";
 fn health_json() -> String {
-    if let Some((t, body)) = HEALTH_CACHE.lock().unwrap().as_ref() {
-        if t.elapsed() < Duration::from_secs(10) { return body.clone(); }
-    }
-    // One computer at a time: 100 concurrent health probes must not
-    // each run DNS/outbound checks (measured 4s avg before this lock).
-    let _compute = HEALTH_COMPUTE.lock().unwrap();
-    if let Some((t, body)) = HEALTH_CACHE.lock().unwrap().as_ref() {
-        if t.elapsed() < Duration::from_secs(10) { return body.clone(); }
-    }
+    health_json_cached(&HEALTH_CACHE, &HEALTH_COMPUTE, HEALTH_BUSY_BODY, compute_health_json)
+}
+fn compute_health_json() -> String {
     let singbox = proc_running("sing-box");
     let xray = proc_running("xray");
     let core_state = if singbox || xray { "running" } else { "not_running" };
     // Config validity only when a config + binary are actually present.
-    let cfg_path = std::env::var("GAK_SINGBOX_CONFIG")
-        .unwrap_or_else(|_| format!("{}/.gak-panel/sing-box.json",
-            std::env::var("HOME").unwrap_or_default()));
-    let config_state = if !Path::new(&cfg_path).exists() { "unknown_no_config" }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let cfg_path = singbox_config_candidates(&home,
+            std::env::var("GAK_SINGBOX_CONFIG").ok(),
+            std::env::var("GAK_ENGINE_SINGBOX_CONFIG").ok())
+        .into_iter().find(|p| p.exists())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let config_state = if cfg_path.is_empty() { "unknown_no_config" }
         else {
-            let home_bin = format!("{}/.gak-panel/bin/sing-box",
-                std::env::var("HOME").unwrap_or_default());
+            let home_bin = format!("{home}/.gak-panel/bin/sing-box");
             let bin = ["sing-box", home_bin.as_str()]
                 .iter().find(|b| std::process::Command::new("timeout")
                     .args(["3", b, "check", "-c", &cfg_path])
@@ -740,13 +918,20 @@ fn health_json() -> String {
     // connections, real proxied traffic, privacy/leak state,
     // accounting) are named as unknown, never implied by ok.
     let (ok, status) = health_status(core_state, config_state, dns_ok, outbound_ok);
-    let body = format!(
-        "{{\"ok\":{ok},\"status\":\"{status}\",\"panel\":\"running\",\"core\":\"{core_state}\",\"engine_running\":{},\"sing_box\":{singbox},\"xray\":{xray},\"config\":\"{config_state}\",\"config_saved\":\"unknown\",\"config_applied\":\"unknown\",\"accepting_connections\":\"unknown\",\"real_traffic\":\"not_verified\",\"privacy_verified\":\"unknown\",\"accounting_operational\":\"unknown\",\"dns\":{},\"outbound_tcp\":{},\"version\":\"{VERSION}\"}}",
+    // GG-54: saved / applied / verified are separate states. A
+    // config file on disk is "saved"; sing-box check passing is
+    // "verified"; whether the RUNNING engine loaded this exact
+    // config is "applied" — unproven here, so unknown, never
+    // implied by the other two.
+    let config_saved = if cfg_path.is_empty() { "false" } else { "true" };
+    let config_verified = match config_state {
+        "valid" => "true", "invalid" => "false", _ => "\"unknown\"",
+    };
+    format!(
+        "{{\"ok\":{ok},\"status\":\"{status}\",\"panel\":\"running\",\"core\":\"{core_state}\",\"engine_running\":{},\"sing_box\":{singbox},\"xray\":{xray},\"config\":\"{config_state}\",\"config_saved\":{config_saved},\"config_applied\":\"unknown\",\"config_verified\":{config_verified},\"accepting_connections\":\"unknown\",\"real_traffic\":\"not_verified\",\"privacy_verified\":\"unknown\",\"accounting_operational\":\"unknown\",\"dns\":{},\"outbound_tcp\":{},\"version\":\"{VERSION}\"}}",
         singbox || xray,
         if dns_ok { "\"ok\"" } else { "\"fail\"" },
-        if outbound_ok { "\"ok\"" } else { "\"fail\"" });
-    *HEALTH_CACHE.lock().unwrap() = Some((Instant::now(), body.clone()));
-    body
+        if outbound_ok { "\"ok\"" } else { "\"fail\"" })
 }
 
 // ---------- standalone users (create/delete/disable/cap/expiry) ----------
@@ -915,6 +1100,31 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
         _ => Err((404, "unknown users endpoint".into())),
     }
 }
+/// GG-54/64: saving settings is NOT applying them. The response
+/// states saved/applied/verified separately; applied stays false
+/// until restart/reinstall, verified stays unknown until a real
+/// engine check passes.
+fn settings_saved_response(saved: usize, reset: bool) -> String {
+    format!("{{\"ok\":true,\"saved\":{saved},\"reset\":{reset},\"file\":\"settings.env\",\"config_saved\":true,\"config_applied\":false,\"config_verified\":\"unknown\",\"restart_required\":true,\"note\":\"saved to settings.env only; NOT applied yet — core/install settings apply on restart or reinstall\"}}")
+}
+/// GG-54/64: a user edit is saved to users.json; engine config
+/// regeneration only WRITES the config file — the running engine
+/// has not reloaded it (panel edits never restart the engine),
+/// so applied is "pending_engine_reload", never true, and
+/// verified stays unknown until traffic/accounting prove it.
+fn users_regen_response(j: &str, regen: &Result<bool, String>) -> String {
+    let base = j.trim_end_matches('}');
+    match regen {
+        Ok(true) => format!("{base},\"config_saved\":true,\"config_written\":true,\"config_applied\":\"pending_engine_reload\",\"config_verified\":\"unknown\"}}"),
+        Ok(false) => format!("{base},\"config_saved\":true,\"config_written\":false,\"config_applied\":\"not_configured\",\"config_verified\":\"unknown\"}}"),
+        Err(e) => {
+            let mut m = format!("{base},\"config_saved\":true,\"config_written\":false,\"config_applied\":false,\"config_verified\":\"unknown\",\"engine_error\":\"");
+            esc_into(&mut m, e);
+            m.push_str("\"}");
+            m
+        }
+    }
+}
 fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
     let _ = START.get_or_init(Instant::now);
     let token = std::env::var("GAK_PANEL_TOKEN").unwrap_or_default();
@@ -932,7 +1142,8 @@ fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
             "refusing to serve the panel on a non-loopback address without login: \
              set GAK_PANEL_TOKEN (then send Authorization: Bearer <token>) or use --bind 127.0.0.1"));
     }
-    load_settings_file(&root);
+    load_settings_file(&root).map_err(|e| std::io::Error::new(
+        std::io::ErrorKind::InvalidData, e))?;
     let listener = TcpListener::bind((bind, port))?;
     println!("Grandgetta panel (Rust) v{VERSION} on http://{bind}:{port} root={} auth={}",
         root.display(), if token.is_empty() { "off (loopback only)" } else { "token" });
@@ -1095,19 +1306,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                     // ok:true (the edit IS saved; the engine just has
                     // not picked it up yet).
                     let j = if method == "POST" {
-                        match traffic::regen_from_env(&users_path(root)) {
-                            Ok(true) => format!("{},\"config_saved\":true,\"config_applied\":true}}",
-                                j.trim_end_matches('}')),
-                            Ok(false) => format!("{},\"config_saved\":true,\"config_applied\":\"not_configured\"}}",
-                                j.trim_end_matches('}')),
-                            Err(e) => {
-                                let mut m = format!("{},\"config_saved\":true,\"config_applied\":false,\"engine_error\":\"",
-                                    j.trim_end_matches('}'));
-                                esc_into(&mut m, &e);
-                                m.push_str("\"}");
-                                m
-                            }
-                        }
+                        users_regen_response(&j, &traffic::regen_from_env(&users_path(root)))
                     } else { j };
                     ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store")
                 }
@@ -1132,9 +1331,8 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                 reset_settings(root).map(|()| 0usize)
             } else { save_settings(root, body) };
             match result {
-                Ok(n) => ("200 OK", "application/json", Arc::new(format!(
-                    "{{\"ok\":true,\"saved\":{n},\"file\":\"settings.env\",\"restart_required\":true,\"note\":\"saved; core/install settings apply on restart or reinstall\"}}"
-                ).into_bytes()), "no-store"),
+                Ok(n) => ("200 OK", "application/json", Arc::new(
+                    settings_saved_response(n, path == "/api/settings/reset").into_bytes()), "no-store"),
                 Err(e) => {
                     let mut m = String::with_capacity(160);
                     m.push_str("{\"error\":\""); esc_into(&mut m, &e); m.push_str("\"}");
@@ -1190,7 +1388,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
         if authorized(req, token) {
             ("200 OK", "application/json", Arc::new(health_json().into_bytes()), "no-store")
         } else {
-            ("200 OK", "application/json", Arc::new(b"{\"ok\":true}".to_vec()), "no-store")
+            ("200 OK", "application/json", Arc::new(PUBLIC_HEALTH_BODY.as_bytes().to_vec()), "no-store")
         }
     } else {
         let rel = if path == "/" || path == "/admin" { "preview.html" } else { path.trim_start_matches('/') };
@@ -1241,7 +1439,9 @@ fn main() {
         "ipv4-tunnel" => ipv4tunnel::run(&args),
         "ipv6-tunnel" => ipv6tunnel::run(&args),
         "settings" => {
-            load_settings_file(Path::new("ui"));
+            if let Err(e) = load_settings_file(Path::new("ui")) {
+                eprintln!("error: {e}"); std::process::exit(1);
+            }
             match settings_json() {
                 Ok(j) => { println!("{j}"); 0 }
                 Err(e) => { eprintln!("error: {e}"); 1 }
@@ -1523,6 +1723,138 @@ mod tests {
             assert!(j.contains("\"ok\":false"), "dead engine reported healthy: {j}");
             assert!(j.contains("\"status\":\"unavailable\""), "{j}");
         }
+    }
+    #[test] fn structured_fields_validated_not_free_text() {
+        // GG-62: domain / reality dest / prefixes are structured.
+        let domain = FIELDS.iter().find(|x| x.name == "domain").unwrap();
+        assert!(validate_field(domain, "panel.example.com").is_ok());
+        assert!(validate_field(domain, "bad domain!").is_err());
+        assert!(validate_field(domain, "a..b").is_err());
+        let dest = FIELDS.iter().find(|x| x.name == "reality_dest").unwrap();
+        assert!(validate_field(dest, "www.microsoft.com:443").is_ok());
+        assert!(validate_field(dest, "www.microsoft.com").is_err());
+        assert!(validate_field(dest, "www.microsoft.com:99999").is_err());
+    }
+    #[test] fn tcp_check_labels_tcp_only_scope() {
+        // GG-50/63: ephemeral port (no fixed-port collision), and the
+        // result must say TCP-only / tunnel not verified.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let out = tcp_check(&format!("127.0.0.1:{port}"));
+        assert!(out.contains("\"ok\":true"), "{out}");
+        assert!(out.contains("\"scope\":\"tcp_only\""), "{out}");
+        assert!(out.contains("\"tunnel_verified\":false"), "{out}");
+    }
+    #[test] fn health_candidates_match_rootless_generation() {
+        // GG-49: rootless generation writes etc/sing-box.json.
+        let c = singbox_config_candidates("/home/u", None, None);
+        assert_eq!(c[0], PathBuf::from("/home/u/.gak-panel/etc/sing-box.json"));
+        let c = singbox_config_candidates("/home/u",
+            None, Some("/x/engine.json".into()));
+        assert_eq!(c[0], PathBuf::from("/x/engine.json"),
+            "engine-sync env name must be honored by health too");
+        let c = singbox_config_candidates("/home/u",
+            Some("/x/health.json".into()), Some("/x/engine.json".into()));
+        assert_eq!(c[0], PathBuf::from("/x/health.json"));
+    }
+    #[test] fn health_probe_never_blocks_behind_compute() {
+        // GG-51: while one probe computes (slow external checks),
+        // another returns immediately with the busy body.
+        let cache: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+        let lock = Mutex::new(());
+        let _held = lock.lock().unwrap();
+        let t = Instant::now();
+        let body = health_json_cached(&cache, &lock, HEALTH_BUSY_BODY,
+            || panic!("must not compute while another probe holds the lock"));
+        assert!(t.elapsed() < Duration::from_secs(1));
+        assert!(body.contains("\"ok\":false"), "{body}");
+        drop(_held);
+        // Stale cache beats the busy body.
+        *cache.lock().unwrap() = Some((Instant::now() - Duration::from_secs(60),
+            "{\"ok\":true,\"stale\":true}".into()));
+        let _held = lock.lock().unwrap();
+        let body = health_json_cached(&cache, &lock, HEALTH_BUSY_BODY,
+            || panic!("must not compute"));
+        assert!(body.contains("stale"), "{body}");
+    }
+    #[test] fn public_health_never_claims_ok() {
+        assert!(PUBLIC_HEALTH_BODY.contains("\"ok\":false"));
+        assert!(PUBLIC_HEALTH_BODY.contains("\"status\":\"unknown\""));
+    }
+    #[test] fn saved_is_not_applied_in_responses() {
+        let r = settings_saved_response(3, false);
+        assert!(r.contains("\"config_saved\":true"), "{r}");
+        assert!(r.contains("\"config_applied\":false"), "{r}");
+        assert!(r.contains("\"config_verified\":\"unknown\""), "{r}");
+        let u = users_regen_response("{\"ok\":true}", &Ok(true));
+        assert!(u.contains("\"config_written\":true"), "{u}");
+        assert!(u.contains("\"config_applied\":\"pending_engine_reload\""), "{u}");
+        assert!(!u.contains("\"config_applied\":true"), "{u}");
+        let u = users_regen_response("{\"ok\":true}", &Err("boom".into()));
+        assert!(u.contains("\"config_applied\":false") && u.contains("boom"), "{u}");
+    }
+    #[test] fn reset_restores_original_env_plan() {
+        // GG-61: admin's original env survives reset; panel-only
+        // keys are removed.
+        let mut originals: HashMap<String, Option<String>> = HashMap::new();
+        originals.insert("GAK_BRAND".into(), Some("AdminBrand".into()));
+        originals.insert("GAK_PRIVACY".into(), None);
+        let plan = reset_env_plan(&originals);
+        assert!(plan.contains(&("GAK_BRAND".to_string(), Some("AdminBrand".to_string()))));
+        assert!(plan.contains(&("GAK_PRIVACY".to_string(), None)));
+    }
+    #[test] fn settings_load_malformed_is_error_not_defaults() {
+        // GG-57: existing-but-broken settings file must error.
+        let dir = std::env::temp_dir().join(format!("gg-load-test-{}-{}",
+            std::process::id(), crypto::token_urlsafe(6)));
+        let root = dir.join("ui");
+        std::fs::create_dir_all(&root).unwrap();
+        // Missing file: fine.
+        assert_eq!(load_settings_file_from(&dir.join("settings.env")).unwrap(), 0);
+        std::fs::write(dir.join("settings.env"), "NOT A SETTING LINE\n").unwrap();
+        assert!(load_settings_file_from(&dir.join("settings.env")).is_err());
+        std::fs::write(dir.join("settings.env"), "GAK_WORKERS='99'\n").unwrap();
+        assert!(load_settings_file_from(&dir.join("settings.env")).is_err(), "invalid saved value must error");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test] fn serve_port_collision_is_explicit_error() {
+        // GG-63: binding an occupied port fails loudly (ephemeral
+        // port first, so the test itself never collides).
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dir = std::env::temp_dir().join(format!("gg-serve-test-{}", std::process::id()));
+        let root = dir.join("ui");
+        std::fs::create_dir_all(&root).unwrap();
+        let err = serve("127.0.0.1", port, root).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse, "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test] fn settings_snapshot_never_mixed_old_new() {
+        // GG-59/60: paired fields saved together must always be
+        // read together (same token), never one old + one new.
+        let dir = std::env::temp_dir().join(format!("gg-snap-test-{}-{}",
+            std::process::id(), crypto::token_urlsafe(6)));
+        let root = dir.join("ui");
+        std::fs::create_dir_all(&root).unwrap();
+        save_settings(&root, "{\"site_name\":\"tok0\",\"support_id\":\"tok0\"}").unwrap();
+        let r2 = root.clone();
+        let writer = std::thread::spawn(move || {
+            for i in 1..40 {
+                save_settings(&r2, &format!(
+                    "{{\"site_name\":\"tok{i}\",\"support_id\":\"tok{i}\"}}")).unwrap();
+            }
+        });
+        for _ in 0..200 {
+            let j = helpers::parse_json(&settings_json().unwrap()).unwrap();
+            let fields = j.get("fields").unwrap();
+            let a = fields.get("site_name").unwrap().as_str();
+            let b = fields.get("support_id").unwrap().as_str();
+            // A concurrent reset in another test may clear both
+            // together; a mixed pair is the failure.
+            assert_eq!(a, b, "mixed snapshot: site_name={a} support_id={b}");
+        }
+        writer.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test] fn health_status_layers() {
         assert_eq!(health_status("running", "valid", true, true), (true, "healthy"));

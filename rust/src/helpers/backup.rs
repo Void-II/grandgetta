@@ -2,11 +2,15 @@
 //! encrypt-then-MAC). Split out of helpers.rs; behavior unchanged.
 use super::*;
 /// GG-03/GG-12: backup dirs 0700, archives 0600 regardless of umask.
-fn chmod_path(path: &Path, mode: u32) {
+/// GG-58: a chmod failure is an ERROR the caller must surface —
+/// backups hold secrets, so "archive written but world-readable"
+/// must never pass silently.
+fn chmod_path(path: &Path, mode: u32) -> Result<(), String> {
     #[cfg(unix)]
     { use std::os::unix::fs::PermissionsExt;
-      let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)); }
-    #[cfg(not(unix))] { let _ = (path, mode); }
+      std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+          .map_err(|e| format!("chmod {mode:o} {}: {e}", path.display())) }
+    #[cfg(not(unix))] { let _ = (path, mode); Ok(()) }
 }
 
 // ---------- gak_backup (tar.gz via system tar; sha256 native) ----------
@@ -313,11 +317,17 @@ pub fn backup_run(args: &[String]) -> i32 {
             let out_arg = arg(args, "--out");
             let archive = match out_arg {
                 Some(o) if o.ends_with(".tar.gz") || o.ends_with(".tgz") => PathBuf::from(o),
-                Some(o) => { let _ = std::fs::create_dir_all(o); chmod_path(Path::new(o), 0o700);
+                Some(o) => { let _ = std::fs::create_dir_all(o);
+                    if let Err(e) = chmod_path(Path::new(o), 0o700) {
+                        eprintln!("backup: {e} — aborting, no archive written"); return 1;
+                    }
                     PathBuf::from(o).join(format!("gak-backup-{}-{}-{}.tar.gz",
                         stamp(), std::process::id(), token_urlsafe(6))) }
                 None => { let d = expand_home("~/gak-backups");
-                    let _ = std::fs::create_dir_all(&d); chmod_path(&d, 0o700);
+                    let _ = std::fs::create_dir_all(&d);
+                    if let Err(e) = chmod_path(&d, 0o700) {
+                        eprintln!("backup: {e} — aborting, no archive written"); return 1;
+                    }
                     d.join(format!("gak-backup-{}-{}-{}.tar.gz",
                         stamp(), std::process::id(), token_urlsafe(6))) }
             };
@@ -417,7 +427,10 @@ pub fn backup_run(args: &[String]) -> i32 {
                 let _ = std::fs::remove_file(&archive);
                 eprintln!("tar create failed"); return 1;
             }
-            chmod_path(&archive, 0o600);
+            if let Err(e) = chmod_path(&archive, 0o600) {
+                let _ = std::fs::remove_file(&archive);
+                eprintln!("backup: {e} — archive removed"); return 1;
+            }
             let mut final_path = archive.clone();
             if let Some(pass) = &encrypt_pass {
                 let enc = PathBuf::from(format!("{}.enc", archive.display()));
@@ -463,7 +476,10 @@ pub fn backup_run(args: &[String]) -> i32 {
                     eprintln!("backup MAC failed; archive removed"); return 1;
                 }
                 let _ = std::fs::remove_file(&archive);
-                chmod_path(&enc, 0o600);
+                if let Err(e) = chmod_path(&enc, 0o600) {
+                    let _ = std::fs::remove_file(&enc);
+                    eprintln!("backup: {e} — archive removed"); return 1;
+                }
                 final_path = enc;
             }
             // GG-12: verify the NEW archive before pruning anything —
@@ -554,7 +570,7 @@ pub fn backup_run(args: &[String]) -> i32 {
                     let snap = expand_home(&format!("~/gak-backups/pre-restore-{}.tar.gz", stamp()));
                     if let Some(p) = snap.parent() {
                         std::fs::create_dir_all(p).map_err(|e| format!("pre-restore backup dir: {e}"))?;
-                        chmod_path(p, 0o700);
+                        chmod_path(p, 0o700)?;
                     }
                     // Pre-create 0600: the snapshot holds the same
                     // secrets as the files it protects.
@@ -577,7 +593,7 @@ pub fn backup_run(args: &[String]) -> i32 {
                         let _ = std::fs::remove_file(&snap);
                         return Err("pre-restore safety backup FAILED — restore aborted, nothing overwritten".into());
                     }
-                    chmod_path(&snap, 0o600);
+                    chmod_path(&snap, 0o600)?;
                     println!("safety snapshot: {}", snap.display());
                     snap_path = Some(snap);
                 }
@@ -638,8 +654,12 @@ pub fn backup_run(args: &[String]) -> i32 {
                                 .any(|k| dest.to_string_lossy().contains(k));
                             let fallback = if sensitive { 0o600 }
                                 else if arc.ends_with(".sh") { 0o755 } else { 0o644 };
-                            let _ = std::fs::set_permissions(dest,
-                                std::fs::Permissions::from_mode(mode.unwrap_or(fallback)));
+                            // GG-58: failing to restore a restrictive
+                            // mode must fail the restore (rollback),
+                            // not leave a secret file world-readable.
+                            std::fs::set_permissions(dest,
+                                std::fs::Permissions::from_mode(mode.unwrap_or(fallback)))
+                                .map_err(|e| format!("chmod {}: {e}", dest.display()))?;
                         }
                     }
                     Ok(())
@@ -701,3 +721,23 @@ pub fn backup_run(args: &[String]) -> i32 {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn chmod_failure_is_an_error_not_silence() {
+        // GG-58: chmod on a missing path must surface as Err so
+        // callers abort instead of leaving secrets world-readable.
+        assert!(chmod_path(Path::new("/nonexistent-gg-dir/x"), 0o600).is_err());
+        let dir = std::env::temp_dir().join(format!("gg-chmod-{}-{}",
+            std::process::id(), token_urlsafe(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(chmod_path(&dir, 0o700).is_ok());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

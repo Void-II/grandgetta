@@ -156,8 +156,8 @@ EOF_ASSETS
   if [ -f "$src/rust/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
     (cd "$src/rust" && cargo build --release && cp target/release/grandgetta "$BASE/bin/grandgetta") && return 0
   fi
-  if [ -f "$src/go/go.mod" ] && command -v go >/dev/null 2>&1; then
-    echo "WARNING: building the Go core (no cargo found) — it is PANEL-ONLY: serve/toggles/version with token+session auth parity, but NO backup/bootstrap/checker/agent helpers. Install the Rust core for the full feature set." >&2
+  if [ "${GAK_ALLOW_GO_CORE:-0}" = 1 ] && [ -f "$src/go/go.mod" ] && command -v go >/dev/null 2>&1; then
+    echo "WARNING: building the EXPERIMENTAL Go core (GAK_ALLOW_GO_CORE=1, no cargo found) — it is PANEL-ONLY: no user management, traffic accounting, backup/bootstrap/checker/agent helpers, and not a security equivalent of the Rust core. Install the Rust core for production." >&2
     (cd "$src/go" && CGO_ENABLED=0 go build -o "$BASE/bin/grandgetta" .) && return 0
   fi
   if [ "${GAK_NO_RUSTUP:-0}" != 1 ] && [ -f "$src/rust/Cargo.toml" ]; then

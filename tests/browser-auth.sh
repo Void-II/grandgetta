@@ -14,14 +14,19 @@
 # it (reproduced locally: exit 124, no PNG; a bare prompt() page hangs
 # the same way, a no-token panel screenshots in ~1s).
 #
-# SKIP is printed only when no Chrome binary exists at all. When Chrome
-# is present but the browser test fails, times out, or produces no/empty
+# MANDATORY operational group: no Chrome at all is SKIP-MANDATORY /
+# DEGRADED locally and a FAIL under GG_STRICT=1. When Chrome is
+# present but the browser test fails, times out, or produces no/empty
 # screenshot, that is an explicit FAIL with diagnostics (Chrome version,
 # wall-clock duration, exit code, stderr tail) -- never a SKIP.
+# Everything here is panel-http (loopback panel + browser UI); it
+# proves nothing about VPN tunnel-traffic.
 set -u
+# shellcheck disable=SC1091
+. "$(dirname "$0")/strict-lib.sh"
 cd "$(dirname "$0")/.." || exit 1
 BIN="${GG_BIN:-rust/target/release/grandgetta}"
-PORT="${GG_PORT:-18798}"
+PORT="${GG_PORT:-$((20000 + $$ % 20000))}"  # PID-derived: fixed ports collide with parallel runs
 TOKEN="test-token-$$"
 BROWSER_TIMEOUT="${GG_BROWSER_TIMEOUT:-60}"
 if [ ! -x "$BIN" ]; then
@@ -32,7 +37,7 @@ if [ ! -x "$BIN" ]; then
     echo "FAIL browser-auth -- GG_BIN=$BIN is set but not executable (build missing?)"
     exit 1
   fi
-  echo "SKIP browser-auth -- binary $BIN missing (build first)"
+  gg_mandatory_skip "browser-auth" "binary $BIN missing (build first); panel-http auth NOT verified" || exit 1
   exit 0
 fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/gg-browser-auth.XXXXXX")" || exit 1
@@ -54,20 +59,20 @@ for _ in $(seq 1 50); do
   sleep 0.2
 done
 if [ "$ready" != 1 ]; then
-  echo "FAIL panel-start -- panel did not answer /api/health on $base; log tail:"
+  echo "FAIL panel-http panel-start -- panel did not answer /api/health on $base; log tail:"
   tail -n 5 "$WORK/panel.log" 2>/dev/null
   exit 1
 fi
 code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$base/api/settings")
-[ "$code" = 401 ] && echo "PASS auth-required -- /api/settings without token = 401" || { echo "FAIL auth-required -- got $code"; fail=1; }
+[ "$code" = 401 ] && echo "PASS panel-http auth-required -- /api/settings without token = 401" || { echo "FAIL panel-http auth-required -- got $code"; fail=1; }
 code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: text/plain' -d '{}' "$base/api/settings/reset")
-[ "$code" = 401 ] || [ "$code" = 415 ] && echo "PASS reset-csrf -- non-JSON reset refused ($code)" || { echo "FAIL reset-csrf -- got $code"; fail=1; }
+[ "$code" = 401 ] || [ "$code" = 415 ] && echo "PASS panel-http reset-csrf -- non-JSON reset refused ($code)" || { echo "FAIL panel-http reset-csrf -- got $code"; fail=1; }
 session=$(curl -s --max-time 10 -X POST -H 'Content-Type: application/json' -d "{\"token\":\"$TOKEN\"}" "$base/api/login" | sed -n 's/.*"session_token":"\([^"]*\)".*/\1/p')
-[ -n "$session" ] && echo "PASS login-session -- session token issued" || { echo "FAIL login-session"; fail=1; }
+[ -n "$session" ] && echo "PASS panel-http login-session -- session token issued" || { echo "FAIL panel-http login-session"; fail=1; }
 code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $session" "$base/api/settings")
-[ "$code" = 200 ] && echo "PASS session-bearer -- settings with session = 200" || { echo "FAIL session-bearer -- got $code"; fail=1; }
+[ "$code" = 200 ] && echo "PASS panel-http session-bearer -- settings with session = 200" || { echo "FAIL panel-http session-bearer -- got $code"; fail=1; }
 code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $session" -H 'Content-Type: text/plain' -d '{}' "$base/api/settings/reset")
-[ "$code" = 415 ] && echo "PASS reset-json-required -- authenticated non-JSON reset = 415" || { echo "FAIL reset-json-required -- got $code"; fail=1; }
+[ "$code" = 415 ] && echo "PASS panel-http reset-json-required -- authenticated non-JSON reset = 415" || { echo "FAIL panel-http reset-json-required -- got $code"; fail=1; }
 
 # ---------- browser part: real login + mobile viewport via CDP ----------
 CHROME="${CHROME:-}"
@@ -77,21 +82,22 @@ if [ -z "$CHROME" ]; then
   done
 fi
 if [ -z "$CHROME" ]; then
-  echo "SKIP mobile-viewport -- no headless Chrome available"
-  exit $fail
+  if [ "$fail" != 0 ]; then exit "$fail"; fi
+  gg_mandatory_skip "mobile-viewport" "no headless Chrome available (CHROME unset, none of google-chrome/chromium/chromium-browser/chrome-headless-shell on PATH); browser panel-http login NOT verified" || exit 1
+  exit 0
 fi
 if [ ! -x "$CHROME" ]; then
-  echo "FAIL mobile-viewport -- CHROME=$CHROME is set but not executable"
+  echo "FAIL panel-http mobile-viewport -- CHROME=$CHROME is set but not executable"
   exit 1
 fi
 chrome_version="$(timeout --kill-after=2 10 "$CHROME" --version 2>&1 | head -n 1)"
 echo "browser: $CHROME ($chrome_version)"
 if ! command -v python3 >/dev/null 2>&1; then
-  echo "FAIL mobile-viewport -- Chrome present ($chrome_version) but python3 missing for the CDP driver"
+  echo "FAIL panel-http mobile-viewport -- Chrome present ($chrome_version) but python3 missing for the CDP driver"
   exit 1
 fi
 if ! command -v timeout >/dev/null 2>&1; then
-  echo "FAIL mobile-viewport -- Chrome present ($chrome_version) but GNU timeout missing; refusing an unbounded browser run"
+  echo "FAIL panel-http mobile-viewport -- Chrome present ($chrome_version) but GNU timeout missing; refusing an unbounded browser run"
   exit 1
 fi
 
@@ -154,7 +160,8 @@ def reader():
                     pending[obj["id"]] = obj
             elif obj.get("method") == "Page.javascriptDialogOpening":
                 dialogs[0] += 1
-                print("dialog: %s" % obj["params"].get("type"), flush=True)
+                print("dialog: %s %r" % (obj["params"].get("type"),
+                      obj["params"].get("message")), flush=True)
                 with lock:
                     _id[0] += 1
                     mid = _id[0]
@@ -206,6 +213,32 @@ try:
          {"width": 390, "height": 844, "deviceScaleFactor": 1,
           "mobile": True}, session=sid)
     send("Page.navigate", {"url": BASE + "/"}, session=sid)
+    # The DOM health label must match the health API truth, not an
+    # unconditional "healthy": with no engine/config (the CI case)
+    # /api/health honestly reports ok:false / core:not_running and
+    # the page renders the degraded label. Asserting the healthy
+    # label there can never pass and says nothing about the login
+    # flow; asserting DOM == API is the stronger, honest check.
+    import urllib.request
+    with urllib.request.urlopen(BASE + "/api/health", timeout=10) as r:
+        health_api = json.loads(r.read())
+    expected_health = "سالم" if health_api.get("ok") else "مشکل"
+    print("health api: ok=%r status=%r core=%r -> expected DOM %r"
+          % (health_api.get("ok"), health_api.get("status"),
+             health_api.get("core"), expected_health), flush=True)
+    def settings_loaded(d):
+        text = (d or {}).get("settings") or ""
+        return bool(text) and "در حال بارگذاری" not in text \
+            and "در دسترس نیست" not in text
+    # Wait for the FULL authenticated state, settings included.
+    # Regression (PR #22 CI): the loop used to break as soon as a
+    # session existed and health rendered, then assert settings
+    # immediately -- but loadSettings() races three concurrent
+    # 401->prompt->login flows (settings/users/system, plus the
+    # panel.js layer), so settings was still "loading" at break
+    # time and the assert failed on a healthy page. This is a
+    # condition wait with a hard cap, not a retry: one navigation,
+    # one deadline, final state asserted exactly as before.
     dom = None
     deadline = time.time() + 30
     while time.time() < deadline:
@@ -217,17 +250,40 @@ try:
         if val:
             dom = json.loads(val)
             print("dom: %s" % dom, flush=True)
-            if dom.get("session") and dom.get("health") == "سالم":
+            if dom.get("session") and dom.get("health") == expected_health \
+                    and settings_loaded(dom):
                 break
         time.sleep(0.5)
     if not dom or not dom.get("session"):
         raise AssertionError("no browser session after prompt login; "
                              "dialogs=%d dom=%r" % (dialogs[0], dom))
-    if dom.get("health") != "سالم":
-        raise AssertionError("panel health not ok in DOM: %r" % dom)
-    if not dom.get("settings") or "در دسترس نیست" in dom["settings"] \
-            or "در حال بارگذاری" in dom["settings"]:
-        raise AssertionError("settings did not load in DOM: %r" % dom)
+    if dom.get("health") != expected_health:
+        raise AssertionError(
+            "DOM health %r does not match /api/health ok=%r "
+            "(expected %r): %r"
+            % (dom.get("health"), health_api.get("ok"),
+               expected_health, dom))
+    if not settings_loaded(dom):
+        # Diagnose, don't guess: does the API accept the browser's
+        # own session for /api/settings right now? (status only,
+        # the session value is never printed)
+        api_status = "unprobed"
+        try:
+            sess = evaluate(sid, "sessionStorage.getItem('gg-session')")
+            req = urllib.request.Request(
+                BASE + "/api/settings",
+                headers={"Authorization": "Bearer " + (sess or "")})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    api_status = r.status
+            except urllib.error.HTTPError as e:
+                api_status = e.code
+        except Exception as e:
+            api_status = "probe-error:%s" % type(e).__name__
+        raise AssertionError(
+            "settings did not load in DOM within 30s: dom=%r "
+            "dialogs=%d api-settings-with-browser-session=%s"
+            % (dom, dialogs[0], api_status))
     if dialogs[0] < 1:
         raise AssertionError("token prompt never appeared; login flow "
                              "was not exercised")
@@ -243,8 +299,11 @@ try:
                              % (width, height))
     with open(PNG, "wb") as fh:
         fh.write(data)
-    print("evidence: dialogs=%d session=true health=ok settings-loaded "
-          "png=%d bytes %dx%d" % (dialogs[0], len(data), width, height))
+    print("evidence: dialogs=%d session=true health-dom=%s "
+          "health-api-ok=%r settings-loaded png=%d bytes %dx%d "
+          "(panel-http only, not tunnel-traffic)"
+          % (dialogs[0], dom.get("health"), health_api.get("ok"),
+             len(data), width, height))
 except Exception:
     traceback.print_exc()
     errlog.flush()
@@ -276,9 +335,9 @@ rc=$?
 dur=$(( $(date +%s) - start_s ))
 cat "$WORK/browser.log"
 if [ "$rc" -eq 0 ] && [ -s "$shot" ]; then
-  echo "PASS mobile-viewport -- real prompt login + authenticated 390x844 screenshot (${dur}s, $chrome_version)"
+  echo "PASS panel-http mobile-viewport -- real prompt login + authenticated 390x844 screenshot (${dur}s, $chrome_version; panel-http only, not tunnel-traffic)"
 else
-  echo "FAIL mobile-viewport -- browser test failed: exit=$rc duration=${dur}s timeout=${BROWSER_TIMEOUT}s chrome='$chrome_version' screenshot=$([ -s "$shot" ] && echo present || echo missing/empty)"
+  echo "FAIL panel-http mobile-viewport -- browser test failed: exit=$rc duration=${dur}s timeout=${BROWSER_TIMEOUT}s chrome='$chrome_version' screenshot=$([ -s "$shot" ] && echo present || echo missing/empty)"
   fail=1
 fi
 exit $fail

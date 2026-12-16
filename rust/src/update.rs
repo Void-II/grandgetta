@@ -647,11 +647,14 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
         std::fs::rename(&backup_tmp, &backup)
             .map_err(|e| format!("store backup: {e}"))?;
         // Backup may contain settings/secrets: owner-only.
+        // GG-58: if it cannot be made private, abort the update
+        // rather than leave a world-readable secrets archive.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&backup,
-                std::fs::Permissions::from_mode(0o600));
+            std::fs::set_permissions(&backup,
+                std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("chmod 600 backup {}: {e} — update aborted", backup.display()))?;
         }
         // Snapshot the pre-update file set so rollback can also
         // remove files the failed update ADDED (tar extract alone
@@ -757,8 +760,9 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&staged,
-                        std::fs::Permissions::from_mode(0o755));
+                    std::fs::set_permissions(&staged,
+                        std::fs::Permissions::from_mode(0o755))
+                        .map_err(|e| format!("chmod 755 staged binary: {e}"))?;
                 }
                 std::fs::rename(&staged, dir.join("grandgetta"))
                     .map_err(|e| format!("install new binary: {e}"))?;
