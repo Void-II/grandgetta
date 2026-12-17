@@ -26,6 +26,7 @@ mod update;
 mod traffic;
 mod vpngate;
 mod proxy;
+mod ads;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -1304,7 +1305,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                  Arc::new(b"{\"error\":\"unauthorized\"}".to_vec()), "no-store")
             }
         }
-    } else if !matches!(path, "/api/health" | "/" | "/admin" | "/panel.js" | "/session.js" | "/panel.css" | "/preview.html" | "/subscription.html")
+    } else if !matches!(path, "/api/health" | "/" | "/admin" | "/panel.js" | "/session.js" | "/panel.css" | "/preview.html" | "/subscription.html" | "/ads.js" | "/api/ads" | "/api/ads/click")
         && !authorized(req, token)
         && !(matches!(path, "/api/configs15" | "/api/me")
              && bearer_token(req).and_then(|t| user_by_token(root, &t)).is_some()) {
@@ -1366,6 +1367,27 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                 }
             }
         }
+    } else if path == "/api/ads" || path.starts_with("/api/ads/") {
+        // Owner ads: public read/click, admin config needs panel auth
+        // (the auth gate above already 401s /api/ads/admin).
+        if method == "POST" && !json_content_type(req) {
+            ("415 Unsupported Media Type", "application/json",
+             Arc::new(b"{\"error\":\"send Content-Type: application/json\"}".to_vec()), "no-store")
+        } else {
+            let target = req.split_whitespace().nth(1).unwrap_or("");
+            let query = target.split('?').nth(1).unwrap_or("");
+            match ads::api(root, method, path, query, body, authorized(req, token)) {
+                Ok(j) => ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store"),
+                Err((code, e)) => {
+                    let mut m = String::from("{\"error\":\"");
+                    esc_into(&mut m, &e); m.push_str("\"}");
+                    (if code == 404 { "404 Not Found" } else if code == 503 {
+                        "503 Service Unavailable" } else if code == 500 {
+                        "500 Internal Server Error" } else { "400 Bad Request" },
+                     "application/json", Arc::new(m.into_bytes()), "no-store")
+                }
+            }
+        }
     } else if method == "POST" && (path == "/api/settings" || path == "/api/settings/reset") {
         // JSON content-type required: blocks cross-site form CSRF on loopback.
         let json_ct = json_content_type(req);
@@ -1398,7 +1420,21 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
             }
         }
     } else if path == "/api/configs15" {
-        ("200 OK", "application/json", Arc::new(helpers::configs15_json().render().into_bytes()), "no-store")
+        // Owner ad in config names/remarks + subscription title,
+        // only when the admin enabled those places (ads.rs).
+        let mut profile = helpers::configs15_json();
+        if let Some(helpers::J::Arr(configs)) = profile.get_mut("configs") {
+            for c in configs.iter_mut() {
+                let name = c.get("name_fa").map(|v| v.as_str().to_string()).unwrap_or_default();
+                if !name.is_empty() {
+                    c.set("name_fa", helpers::J::s(&ads::decorate_name(root, &name)));
+                }
+            }
+        }
+        if let Some(title) = ads::sub_title(root) {
+            profile.set("sub_title_ad", helpers::J::s(&title));
+        }
+        ("200 OK", "application/json", Arc::new(profile.render().into_bytes()), "no-store")
     } else if path == "/api/carrier" {
         // Auto carrier detection from signals already at hand: ?asn= /
         // ?org= / ?ptr= or an X-Client-ASN header set by the reverse

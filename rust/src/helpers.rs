@@ -14,6 +14,9 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 pub enum J { Null, Bool(bool), Num(f64), Str(String), Arr(Vec<J>), Obj(Vec<(String, J)>) }
 impl J {
     pub fn s(v: &str) -> J { J::Str(v.to_string()) }
+    pub fn get_mut(&mut self, k: &str) -> Option<&mut J> {
+        if let J::Obj(m) = self { m.iter_mut().find(|(n, _)| n == k).map(|(_, v)| v) } else { None }
+    }
     pub fn get(&self, k: &str) -> Option<&J> {
         if let J::Obj(m) = self { m.iter().find(|(n, _)| n == k).map(|(_, v)| v) } else { None }
     }

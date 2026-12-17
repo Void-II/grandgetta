@@ -348,3 +348,81 @@ function proxySection() {
   poll();
 }
 proxySection();
+
+// --- Owner ads (monetization): admin settings ---
+function adsSection() {
+  if (!dashboard || byId("ads-admin")) return;
+  const box = element("section", "", "card");
+  box.id = "ads-admin";
+  const title = element("h2", "تبلیغات (درآمدزایی)");
+  const hint = element("p", "تبلیغ خودت را اینجا بگذار؛ پیش‌فرض خاموش است. هرجا روشنش کنی با برچسب «تبلیغ» نشان داده می‌شود و کاربر می‌تواند ببنددش. کلیک‌ها فقط به‌صورت مجموع شمرده می‌شوند، بدون ردیابی کاربر.");
+  const field = (label, input) => {
+    const wrap = element("label", label + " ");
+    wrap.style.display = "block"; wrap.style.margin = "6px 0";
+    wrap.append(input); return wrap;
+  };
+  const text = document.createElement("input"); text.id = "ad-text"; text.maxLength = 280;
+  text.placeholder = "متن تبلیغ";
+  const link = document.createElement("input"); link.id = "ad-link"; link.placeholder = "https://… لینک";
+  const image = document.createElement("input"); image.id = "ad-image"; image.placeholder = "https://… عکس (اختیاری)";
+  const template = document.createElement("input"); template.id = "ad-template";
+  template.placeholder = "{name} | {text}";
+  const label = document.createElement("select"); label.id = "ad-label";
+  [["تبلیغ", "تبلیغ"], ["اسپانسر", "اسپانسر"]].forEach(([v, n]) => {
+    const o = element("option", n); o.value = v; label.append(o);
+  });
+  const starts = document.createElement("input"); starts.type = "datetime-local"; starts.id = "ad-starts";
+  const ends = document.createElement("input"); ends.type = "datetime-local"; ends.id = "ad-ends";
+  const enabled = document.createElement("input"); enabled.type = "checkbox"; enabled.id = "ad-enabled";
+  const places = {};
+  const placeRow = element("div", "");
+  [["sub", "صفحهٔ اشتراک"], ["panel", "پنل"], ["login", "ورود"],
+   ["config_name", "نام کانفیگ‌ها"], ["sub_title", "عنوان اشتراک"]].forEach(([key, name]) => {
+    const c = document.createElement("input"); c.type = "checkbox"; c.id = "ad-place-" + key;
+    places[key] = c;
+    const l = element("label", " " + name + "  "); l.prepend(c); placeRow.append(l);
+  });
+  const stats = element("p", "آمار: —"); stats.id = "ad-stats";
+  const save = element("button", "ذخیرهٔ تبلیغ"); save.type = "button";
+  const msg = element("span", "");
+  const toLocal = (unix) => unix ? new Date(unix * 1000).toISOString().slice(0, 16) : "";
+  const show = (data) => {
+    const ad = data?.ad || {};
+    enabled.checked = !!ad.enabled;
+    text.value = ad.text || ""; link.value = ad.link || ""; image.value = ad.image || "";
+    template.value = ad.name_template || "{name} | {text}";
+    label.value = ad.label || "تبلیغ";
+    starts.value = toLocal(ad.starts_unix); ends.value = toLocal(ad.ends_unix);
+    Object.keys(places).forEach((k) => { places[k].checked = !!ad.places?.[k]; });
+    stats.textContent = `آمار: ${number.format(ad.views || 0)} نمایش، ${number.format(ad.clicks || 0)} کلیک` +
+      (data?.live_now ? " · الان زنده است" : " · الان نشان داده نمی‌شود");
+  };
+  request("/api/ads/admin").then(show, () => {});
+  save.addEventListener("click", async () => {
+    const payload = {
+      enabled: enabled.checked, text: text.value, link: link.value, image: image.value,
+      name_template: template.value, label: label.value,
+      places: Object.fromEntries(Object.entries(places).map(([k, c]) => [k, c.checked])),
+      starts_unix: starts.value ? Math.floor(new Date(starts.value).getTime() / 1000) : 0,
+      ends_unix: ends.value ? Math.floor(new Date(ends.value).getTime() / 1000) : 0,
+    };
+    try {
+      const response = await GGSession.request("/api/ads/admin", {
+        method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }, "Panel token (GAK_PANEL_TOKEN):");
+      if (!response.ok) throw new Error("save failed");
+      msg.textContent = "ذخیره شد ✅";
+      request("/api/ads/admin").then(show, () => {});
+    } catch { msg.textContent = "خطا: متن و لینک https را بررسی کن"; }
+  });
+  box.append(title, hint, field("روشن باشد", enabled), field("متن", text),
+    field("لینک", link), field("عکس", image),
+    field("برچسب", label), field("قالب نام کانفیگ ({name} و {text})", template),
+    element("p", "کجاها نشان داده شود:"), placeRow,
+    field("شروع (اختیاری)", starts), field("پایان (اختیاری)", ends),
+    stats, save, msg);
+  dashboard.append(box);
+}
+adsSection();

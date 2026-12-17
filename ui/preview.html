@@ -34,8 +34,10 @@ button{background:#1677ff;color:#fff;border:0;border-radius:6px;padding:8px 16px
 <h1>Grandgetta</h1><div class="mut">پنل مدیریت</div>
 <nav><a href="#dash">داشبورد</a><a href="#configs">کانفیگ‌ها</a><a href="subscription.html">صفحه اشتراک</a></nav>
 </aside>
-<main id="dash">
+<main id="dash" data-dashboard>
+<div data-ad-place="login"></div>
 <div class="note">رابط پنل، <b>UI اصلی ثنایی (3x-ui)</b> است — دقیقاً همان که داخل خود 3x-ui هست، بدون تم سفارشی. این صفحه فقط وضعیت زندهٔ هستهٔ Rust در حالت بدون‌روت/هاست اشتراکی است، تا UI نهایی Grandgetta طراحی شود.</div>
+<div data-ad-place="panel"></div>
 <div class="grid">
 <div class="card"><span class="lbl">وضعیت هسته</span><b><span class="dot" id="dot"></span> <span id="health">…</span></b><span class="mut" id="version"></span></div>
 <div class="card"><span class="lbl">رم پنل (دقیق)</span><b id="rss">…</b><span class="mut" id="mem"></span></div>
@@ -94,4 +96,4 @@ async function load(){
  catch(e){$('rows').innerHTML='<tr><td colspan="4">API کانفیگ در دسترس نیست</td></tr>'}
 }
 load();loadSettings();loadUsers();setInterval(load,5000);
-</script><script src="/panel.js" defer></script></html>
+</script><script src="/ads.js" defer></script><script src="/panel.js" defer></script></html>

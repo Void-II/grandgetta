@@ -11,6 +11,7 @@
 .row b{font-weight:700}.row span{color:var(--mut);font-size:13px}
 </style>
 <main>
+<div data-ad-place="sub_title"></div>
 <div class="head"><h1>اشتراک من<span class="dot"></span></h1><span class="mut">Grandgetta</span></div>
 <section class="card" style="margin-bottom:14px">
 <div class="mut" id="me-name">در حال بارگذاری…</div>
@@ -18,6 +19,7 @@
 <div class="bar" style="margin:10px 0"><i id="me-bar" style="width:0%"></i></div>
 <div class="mut" id="me-exp"></div>
 </section>
+<div data-ad-place="sub"></div>
 <h2 style="font-size:18px">کانفیگ‌ها</h2>
 <p class="mut">گروه <b>auto</b> اول اشتراک است؛ سریع‌ترین مسیر سالم روی شبکهٔ تو خودش انتخاب می‌شود.</p>
 <div class="rows" id="rows"><div class="row">در حال بارگذاری…</div></div>
@@ -40,4 +42,4 @@ fetch('/api/configs15',{headers:hdr}).then(r=>{if(!r.ok)throw 0;return r.json();
  document.getElementById('rows').innerHTML=c.configs.map(x=>
  '<div class="row"><b>'+esc(x.name_fa)+'</b><span>'+esc(x.country)+' · '+esc(x.protocol)+'/'+esc(x.transport)+'</span></div>').join('');
 }).catch(()=>{document.getElementById('rows').innerHTML='<div class="row">کانفیگ‌ها در دسترس نیست (توکن را بررسی کنید)</div>';});
-</script></html>
+</script><script src="/ads.js" defer></script></html>
