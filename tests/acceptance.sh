@@ -46,7 +46,7 @@ ROOT="$PWD"
 
 PASS_N=0; FAIL_N=0; SKIP_N=0; SKIP_MANDATORY_N=0; SKIP_OPTIONAL_N=0
 pass() { PASS_N=$((PASS_N + 1)); printf 'PASS %s -- %s\n' "$1" "$2"; }
-fail() { FAIL_N=$((FAIL_N + 1)); printf 'FAIL %s -- %s\n' "$1" "$2"; }
+fail() { FAIL_N=$((FAIL_N + 1)); printf 'FAIL %s -- %s\n' "$1" "$2"; printf '::error title=acceptance %s::%s\n' "$1" "$2"; }
 # Mandatory operational check that cannot run: degraded locally,
 # counted as FAIL under GG_STRICT=1. Reason is always printed.
 skip_mandatory() {
@@ -54,6 +54,7 @@ skip_mandatory() {
   if gg_strict; then
     FAIL_N=$((FAIL_N + 1))
     printf 'FAIL %s -- GG_STRICT=1: mandatory operational check cannot run: %s\n' "$1" "$2"
+    printf '::error title=acceptance %s::GG_STRICT=1 mandatory skip: %s\n' "$1" "$2"
   else
     printf 'SKIP-MANDATORY %s -- %s (DEGRADED: not operational success)\n' "$1" "$2"
   fi
@@ -652,6 +653,7 @@ run_group() { # name timeout_secs script
     rc=${PIPESTATUS[0]}
   fi
   dur=$(( $(date +%s) - start ))
+  group_fail_lines="$(grep -E '^(FAIL|AssertionError)' "$log" 2>/dev/null | tail -3 | tr '\n' ' ' | cut -c1-400)"
   # Mandatory-skip detection from the group's own output, so a group
   # script that exits 0 on a mandatory skip can never look like a
   # full PASS here. traffic-dns live-traffic is the one optional leg
@@ -660,13 +662,16 @@ run_group() { # name timeout_secs script
   case "$mandatory_skips" in ''|*[!0-9]*) mandatory_skips=0 ;; esac
   if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
     echo "GROUP $name: FAIL (killed by ${limit}s wall timeout, exit $rc, ${dur}s)"
+    printf '::error title=acceptance group %s::exit=%s dur=%ss %s\n' "$name" "$rc" "$dur" "$group_fail_lines"
     GROUP_FAIL_N=$((GROUP_FAIL_N + 1))
   elif [ "$rc" -ne 0 ]; then
     echo "GROUP $name: FAIL (exit $rc, ${dur}s)"
+    printf '::error title=acceptance group %s::exit=%s dur=%ss %s\n' "$name" "$rc" "$dur" "$group_fail_lines"
     GROUP_FAIL_N=$((GROUP_FAIL_N + 1))
   elif [ "$mandatory_skips" -gt 0 ]; then
     if gg_strict; then
       echo "GROUP $name: FAIL (GG_STRICT=1: $mandatory_skips mandatory operational skip(s), exit 0, ${dur}s)"
+      printf '::error title=acceptance group %s::exit=%s dur=%ss %s\n' "$name" "$rc" "$dur" "$group_fail_lines"
       GROUP_FAIL_N=$((GROUP_FAIL_N + 1))
     else
       echo "GROUP $name: DEGRADED-SKIPPED ($mandatory_skips mandatory operational skip(s), exit 0, ${dur}s -- NOT full operational success)"
