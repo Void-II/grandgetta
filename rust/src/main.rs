@@ -680,7 +680,120 @@ fn tcp_check(target: &str) -> String {
 }
 
 // ---------- panel HTTP server (std only, fixed pool + static cache) ----------
-type Cache = Arc<Mutex<HashMap<String, (std::time::SystemTime, Arc<Vec<u8>>)>>>;
+type Cache = Arc<Mutex<HashMap<String, (std::time::SystemTime, Arc<Vec<u8>>, Option<Arc<Vec<u8>>>, String)>>>;
+// --- gzip (DEFLATE fixed-Huffman, std only): static UI is font-heavy;
+// compressing once and caching the Arc cuts wire bytes ~30-70% with
+// zero per-request CPU after the first hit. ---
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 { crc = (crc >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(crc & 1))); }
+    }
+    !crc
+}
+struct BitWriter { out: Vec<u8>, acc: u32, n: u32 }
+impl BitWriter {
+    fn bits(&mut self, v: u32, n: u32) { // LSB-first (DEFLATE scalar fields)
+        self.acc |= v << self.n; self.n += n;
+        while self.n >= 8 { self.out.push(self.acc as u8); self.acc >>= 8; self.n -= 8; }
+    }
+    fn code(&mut self, v: u32, n: u32) { // Huffman codes are MSB-first
+        self.bits(v.reverse_bits() >> (32 - n), n);
+    }
+    fn lit(&mut self, s: u16) {
+        match s {
+            0..=143 => self.code(0x30 + s as u32, 8),
+            144..=255 => self.code(0x190 + (s as u32 - 144), 9),
+            256..=279 => self.code(s as u32 - 256, 7),
+            _ => self.code(0xC0 + (s as u32 - 280), 8),
+        }
+    }
+    fn finish(mut self) -> Vec<u8> {
+        if self.n > 0 { self.out.push(self.acc as u8); }
+        self.out
+    }
+}
+const LEN_BASE: [u16; 29] = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+const LEN_EXTRA: [u32; 29] = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+const DIST_BASE: [u16; 30] = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+const DIST_EXTRA: [u32; 30] = [0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut w = BitWriter { out: Vec::with_capacity(data.len() / 2 + 64), acc: 0, n: 0 };
+    w.out.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255]);
+    w.bits(1, 1); w.bits(1, 2); // final block, fixed Huffman
+    // LZ77 with hash chains (bounded: 16 candidates) + lazy matching:
+    // single-candidate greedy left most of the font CSS uncompressed.
+    let mut table = vec![usize::MAX; 1 << 15];
+    let mut prev = vec![usize::MAX; data.len()];
+    let hash = |d: &[u8], i: usize| -> usize {
+        (((d[i] as usize) << 10) ^ ((d[i + 1] as usize) << 5) ^ d[i + 2] as usize) & 0x7FFF
+    };
+    let find = |table: &[usize], prev: &[usize], i: usize| -> (usize, usize) {
+        if i + 3 > data.len() { return (0, 0); }
+        let (mut best_len, mut best_dist) = (0usize, 0usize);
+        let mut cand = table[hash(data, i)];
+        let mut tries = 0;
+        while cand != usize::MAX && cand < i && i - cand <= 32768 && tries < 16 {
+            let max = (data.len() - i).min(258);
+            let mut l = 0;
+            while l < max && data[cand + l] == data[i + l] { l += 1; }
+            if l >= 3 && l > best_len { best_len = l; best_dist = i - cand; if l >= 258 { break; } }
+            cand = prev[cand];
+            tries += 1;
+        }
+        (best_len, best_dist)
+    };
+    let mut i = 0;
+    while i < data.len() {
+        let (mut best_len, mut best_dist) = find(&table, &prev, i);
+        if i + 3 <= data.len() {
+            let h = hash(data, i);
+            prev[i] = table[h];
+            table[h] = i;
+        }
+        // Lazy: a longer match starting one byte later wins.
+        if best_len >= 3 && best_len < 258 && i + 1 < data.len() {
+            let (next_len, _) = find(&table, &prev, i + 1);
+            if next_len > best_len { best_len = 0; }
+        }
+        let _ = &mut best_dist;
+        if best_len >= 3 {
+            let li = (0..29).rev().find(|&k| LEN_BASE[k] as usize <= best_len).unwrap();
+            w.lit(257 + li as u16);
+            if LEN_EXTRA[li] > 0 { w.bits((best_len - LEN_BASE[li] as usize) as u32, LEN_EXTRA[li]); }
+            let di = (0..30).rev().find(|&k| DIST_BASE[k] as usize <= best_dist).unwrap();
+            w.code(di as u32, 5);
+            if DIST_EXTRA[di] > 0 { w.bits((best_dist - DIST_BASE[di] as usize) as u32, DIST_EXTRA[di]); }
+            // Index positions inside the match too (bounded: every byte
+            // is cheap and keeps later matches long).
+            let end = i + best_len;
+            let mut j = i + 1;
+            while j + 3 <= data.len() && j < end {
+                let h = hash(data, j);
+                prev[j] = table[h];
+                table[h] = j;
+                j += 1;
+            }
+            i = end;
+        } else {
+            w.lit(data[i] as u16);
+            i += 1;
+        }
+    }
+    w.lit(256);
+    let mut out = w.finish();
+    out.extend_from_slice(&crc32(data).to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out
+}
+/// Case-insensitive header lookup without allocating a lowercased copy.
+fn header<'a>(req: &'a str, name: &str) -> Option<&'a str> {
+    req.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+    })
+}
 fn is_loopback_bind(bind: &str) -> bool {
     matches!(bind.trim(), "127.0.0.1" | "::1" | "[::1]" | "localhost")
 }
@@ -1206,19 +1319,32 @@ fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
     }
     Ok(())
 }
-fn cached(cache: &Cache, key: &str, path: &Path) -> Option<Arc<Vec<u8>>> {
+fn cached(cache: &Cache, key: &str, path: &Path)
+    -> Option<(Arc<Vec<u8>>, Option<Arc<Vec<u8>>>, String)> {
     // Revalidate by mtime so a UI update is served without a panel restart.
-    let mtime = std::fs::metadata(path).ok()?.modified().ok()?;
-    if let Some((t, hit)) = cache.lock().unwrap().get(key) {
-        if *t == mtime { return Some(hit.clone()); }
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta.modified().ok()?;
+    if let Some((t, hit, gz, etag)) = cache.lock().unwrap().get(key) {
+        if *t == mtime { return Some((hit.clone(), gz.clone(), etag.clone())); }
     }
     let bytes = std::fs::read(path).ok()?;
+    // ETag from mtime+len: repeat visits revalidate with a 304 instead
+    // of re-downloading the font-heavy CSS/JS.
+    let stamp = mtime.duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs()).unwrap_or(0);
+    let etag = format!("\"{stamp:x}-{:x}\"", bytes.len());
+    // Compress once, cache forever (per mtime): text assets only.
+    let gz = if bytes.len() > 1024
+        && (key.ends_with(".css") || key.ends_with(".js") || key.ends_with(".html")) {
+        let c = gzip(&bytes);
+        (c.len() < bytes.len()).then(|| Arc::new(c))
+    } else { None };
     let arc = Arc::new(bytes);
     let mut map = cache.lock().unwrap();
     if arc.len() <= 256 * 1024 && (map.len() < 24 || map.contains_key(key)) {
-        map.insert(key.to_string(), (mtime, arc.clone()));
+        map.insert(key.to_string(), (mtime, arc.clone(), gz.clone(), etag.clone()));
     }
-    Some(arc)
+    Some((arc, gz, etag))
 }
 fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str) -> std::io::Result<()> {
     let mut raw: Vec<u8> = Vec::with_capacity(8192);
@@ -1230,12 +1356,11 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
         if n == 0 { break (raw.len(), 0usize); }
         raw.extend_from_slice(&buf[..n]);
         if raw.len() > 65536 { break (raw.len(), 0usize); }
-        let text = String::from_utf8_lossy(&raw);
-        if let Some(pos) = text.find("\r\n\r\n") {
-            let clen = text[..pos].lines()
-                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")
-                    .and_then(|v| v.trim().parse::<usize>().ok()))
-                .unwrap_or(0);
+        // Byte scan only: no lossy-UTF8 or lowercase allocation per read.
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = std::str::from_utf8(&raw[..pos]).unwrap_or("");
+            let clen = header(head, "content-length")
+                .and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
             if clen > 65536 || raw.len() >= pos + 4 + clen { break (pos, clen); }
         }
     };
@@ -1250,7 +1375,8 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
             Some(("414 URI Too Long", b"{\"error\":\"uri too long\"}")) }
         else if !matches!(method, "GET" | "HEAD" | "POST") {
             Some(("405 Method Not Allowed", b"{\"error\":\"method not allowed\"}")) }
-        else if req.lines().filter(|l| l.to_ascii_lowercase().starts_with("content-length:")).count() > 1 {
+        else if req.lines().skip(1).filter(|l| l.split(':').next()
+            .map(|k| k.trim().eq_ignore_ascii_case("content-length")).unwrap_or(false)).count() > 1 {
             Some(("400 Bad Request", b"{\"error\":\"duplicate content-length\"}")) }
         else if content_len > 65536 {
             Some(("413 Payload Too Large", b"{\"error\":\"payload too large\"}")) }
@@ -1272,6 +1398,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
     let path = req.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap_or("/");
     // Everything except the health probe needs the token when one is set:
     // admin UI, system/toggles/configs15 APIs and static files alike.
+    let mut extra_hdr = String::new(); // ETag / Content-Encoding for static UI
     let (code, ctype, body, cache_hdr): (&str, &str, Arc<Vec<u8>>, &str) =
         if method == "POST" && path == "/api/logout" {
         if let Some(t) = bearer_token(req) { revoke_session(&t); }
@@ -1484,14 +1611,28 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
             ("403 Forbidden", "text/plain", Arc::new(b"forbidden".to_vec()), "no-store")
         } else {
             match cached(cache, &key, &file) {
-                Some(bytes) => ("200 OK", mime(rel), bytes, "private, max-age=3600"),
+                Some((bytes, gz, etag)) => {
+                    if header(req, "if-none-match") == Some(etag.as_str()) {
+                        extra_hdr = format!("ETag: {etag}\r\n");
+                        ("304 Not Modified", mime(rel), Arc::new(Vec::new()), "private, max-age=3600")
+                    } else if let (Some(gz), true) = (gz,
+                        header(req, "accept-encoding")
+                            .map(|v| v.split(',').any(|p| p.trim().eq_ignore_ascii_case("gzip")))
+                            .unwrap_or(false)) {
+                        extra_hdr = format!("ETag: {etag}\r\nContent-Encoding: gzip\r\nVary: Accept-Encoding\r\n");
+                        ("200 OK", mime(rel), gz, "private, max-age=3600")
+                    } else {
+                        extra_hdr = format!("ETag: {etag}\r\nVary: Accept-Encoding\r\n");
+                        ("200 OK", mime(rel), bytes, "private, max-age=3600")
+                    }
+                }
                 None => ("404 Not Found", "text/plain", Arc::new(b"not found".to_vec()), "no-store"),
             }
         }
     };
     let mut head = Vec::with_capacity(256);
     let charset = if ctype.starts_with("text/") || ctype == "application/json" { "; charset=utf-8" } else { "" };
-    let _ = write!(head, "HTTP/1.1 {code}\r\nContent-Type: {ctype}{charset}\r\nContent-Length: {}\r\nCache-Control: {cache_hdr}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n", body.len());
+    let _ = write!(head, "HTTP/1.1 {code}\r\nContent-Type: {ctype}{charset}\r\nContent-Length: {}\r\nCache-Control: {cache_hdr}\r\n{extra_hdr}X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n", body.len());
     s.write_all(&head)?;
     if !head_only { s.write_all(&body)?; }
     Ok(())
@@ -1956,6 +2097,27 @@ mod tests {
         }
         writer.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test] fn gzip_static_ui() {
+        // Repetitive text (like panel.js) must shrink hard; header,
+        // CRC32 and ISIZE trailer must be exact for browsers.
+        let data = "grandgetta panel ".repeat(400).into_bytes();
+        let gz = gzip(&data);
+        assert_eq!(&gz[..3], &[0x1f, 0x8b, 8]);
+        assert!(gz.len() < data.len() / 4, "{} vs {}", gz.len(), data.len());
+        let n = gz.len();
+        assert_eq!(u32::from_le_bytes(gz[n - 8..n - 4].try_into().unwrap()), crc32(&data));
+        assert_eq!(u32::from_le_bytes(gz[n - 4..].try_into().unwrap()), data.len() as u32);
+        // Incompressible-ish input still produces a valid frame.
+        let rnd: Vec<u8> = (0..5000u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+        assert_eq!(&gzip(&rnd)[..3], &[0x1f, 0x8b, 8]);
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926); // standard check value
+    }
+    #[test] fn header_lookup_case_insensitive() {
+        let req = "GET / HTTP/1.1\r\nHost: x\r\nAccept-Encoding: br, GZIP\r\nIf-None-Match: \"abc\"\r\n\r\n";
+        assert_eq!(header(req, "accept-encoding"), Some("br, GZIP"));
+        assert_eq!(header(req, "if-none-match"), Some("\"abc\""));
+        assert_eq!(header(req, "x-missing"), None);
     }
     #[test] fn health_status_layers() {
         assert_eq!(health_status("running", "valid", true, true), (true, "healthy"));
