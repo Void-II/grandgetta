@@ -284,9 +284,9 @@ try:
             "settings did not load in DOM within 30s: dom=%r "
             "dialogs=%d api-settings-with-browser-session=%s"
             % (dom, dialogs[0], api_status))
-    if dialogs[0] < 1:
-        raise AssertionError("token prompt never appeared; login flow "
-                             "was not exercised")
+    if dialogs[0] != 1:
+        raise AssertionError("token prompt must appear exactly once "
+                             "(single-flight login); dialogs=%d" % dialogs[0])
     time.sleep(0.5)
     shot = send("Page.captureScreenshot", {"format": "png"}, session=sid)
     data = base64.b64decode(shot["data"])

@@ -13,6 +13,33 @@ fn chmod_path(path: &Path, mode: u32) -> Result<(), String> {
     #[cfg(not(unix))] { let _ = (path, mode); Ok(()) }
 }
 
+/// Atomic per-file replace: stage beside dest, fsync, rename.
+/// A failure (disk full, kill mid-copy) leaves dest untouched —
+/// never a torn file. Used by restore apply AND rollback.
+fn atomic_replace(src: &Path, dest: &Path) -> Result<(), String> {
+    let parent = dest.parent().map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let tmp_dest = parent.join(format!(".restore-{}-{}",
+        std::process::id(), token_urlsafe(9)));
+    let staged = (|| -> Result<(), String> {
+        std::fs::copy(src, &tmp_dest).map_err(|e| e.to_string())?;
+        let f = std::fs::File::open(&tmp_dest).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        drop(f);
+        std::fs::rename(&tmp_dest, dest).map_err(|e| e.to_string())
+    })();
+    if staged.is_err() { let _ = std::fs::remove_file(&tmp_dest); }
+    staged
+}
+
+/// Roll one file back atomically and restore its original mode;
+/// permission failure is reported, never swallowed.
+fn rollback_file(src: &Path, dest: &Path, orig_mode: Option<u32>) -> Result<(), String> {
+    atomic_replace(src, dest)?;
+    if let Some(mode) = orig_mode { chmod_path(dest, mode)?; }
+    Ok(())
+}
+
 // ---------- gak_backup (tar.gz via system tar; sha256 native) ----------
 /// GG-13: enumeration errors are fatal, never silently skipped — a
 /// backup that quietly omitted an unreadable users.json or key file
@@ -602,8 +629,8 @@ pub fn backup_run(args: &[String]) -> i32 {
                 // restored from the safety snapshot and newly created
                 // files are removed, so a failed restore never leaves
                 // a mixed old/new state.
-                let mut touched: Vec<(PathBuf, bool)> = Vec::new();
-                let apply = |touched: &mut Vec<(PathBuf, bool)>| -> Result<(), String> {
+                let mut touched: Vec<(PathBuf, bool, Option<u32>)> = Vec::new();
+                let apply = |touched: &mut Vec<(PathBuf, bool, Option<u32>)>| -> Result<(), String> {
                     for (arc, dest, existed, mode) in &plan {
                         if let Some(parent) = dest.parent() {
                             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -620,30 +647,20 @@ pub fn backup_run(args: &[String]) -> i32 {
                         if dest.is_symlink() { std::fs::remove_file(dest).map_err(|e| e.to_string())?; }
                         #[cfg(not(unix))]
                         let _ = mode;
-                        touched.push((dest.clone(), *existed));
+                        #[cfg(unix)]
+                        let orig_mode = if *existed {
+                            use std::os::unix::fs::PermissionsExt;
+                            std::fs::metadata(dest).ok()
+                                .map(|m| m.permissions().mode() & 0o7777)
+                        } else { None };
+                        #[cfg(not(unix))]
+                        let orig_mode: Option<u32> = None;
+                        touched.push((dest.clone(), *existed, orig_mode));
                         // Atomic per-file replace: copying in place
                         // truncates the live file first, so a kill
                         // mid-copy leaves a torn DB/config. Stage in
                         // the same directory, fsync, rename.
-                        {
-                            let parent = dest.parent().map(|p| p.to_path_buf())
-                                .unwrap_or_else(|| PathBuf::from("."));
-                            let tmp_dest = parent.join(format!(".restore-{}-{}",
-                                std::process::id(), token_urlsafe(9)));
-                            let staged = (|| -> Result<(), String> {
-                                std::fs::copy(tmp.join(arc), &tmp_dest)
-                                    .map_err(|e| e.to_string())?;
-                                let f = std::fs::File::open(&tmp_dest)
-                                    .map_err(|e| e.to_string())?;
-                                f.sync_all().map_err(|e| e.to_string())?;
-                                drop(f);
-                                std::fs::rename(&tmp_dest, dest).map_err(|e| e.to_string())
-                            })();
-                            if let Err(e) = staged {
-                                let _ = std::fs::remove_file(&tmp_dest);
-                                return Err(e);
-                            }
-                        }
+                        atomic_replace(&tmp.join(arc), dest)?;
                         #[cfg(unix)]
                         {
                             use std::os::unix::fs::PermissionsExt;
@@ -673,11 +690,11 @@ pub fn backup_run(args: &[String]) -> i32 {
                                 .args(["--no-same-owner", "--no-same-permissions"])
                                 .status().map(|st| st.success()).unwrap_or(false);
                             if extracted {
-                                for (dest, existed) in touched.iter().rev() {
+                                for (dest, existed, orig_mode) in touched.iter().rev() {
                                     if *existed {
                                         let src = rb.join(dest.to_string_lossy().trim_start_matches('/'));
-                                        if std::fs::copy(&src, dest).is_err() {
-                                            rollback_note.push_str(&format!(" rollback FAILED for {};", dest.display()));
+                                        if let Err(e) = rollback_file(&src, dest, *orig_mode) {
+                                            rollback_note.push_str(&format!(" rollback FAILED for {}: {e};", dest.display()));
                                         }
                                     } else {
                                         let _ = std::fs::remove_file(dest);
@@ -689,7 +706,7 @@ pub fn backup_run(args: &[String]) -> i32 {
                             let _ = std::fs::remove_dir_all(&rb);
                         }
                     } else {
-                        for (dest, existed) in touched.iter().rev() {
+                        for (dest, existed, _) in touched.iter().rev() {
                             if !existed { let _ = std::fs::remove_file(dest); }
                         }
                     }
@@ -737,6 +754,35 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test] fn atomic_replace_fault_injection_keeps_dest_intact() {
+        // Mid-restore failure / disk-full simulation: staging fails
+        // (source is a directory / missing), dest must be untouched.
+        let dir = std::env::temp_dir().join(format!("gg-atomic-{}-{}",
+            std::process::id(), token_urlsafe(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("users.json");
+        std::fs::write(&dest, b"original").unwrap();
+        assert!(atomic_replace(&dir, &dest).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"original");
+        assert!(atomic_replace(&dir.join("missing"), &dest).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"original");
+        // Success path replaces content.
+        let src = dir.join("new.json");
+        std::fs::write(&src, b"restored").unwrap();
+        atomic_replace(&src, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"restored");
+        // Rollback restores content AND original mode.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            rollback_file(&src, &dest, Some(0o600)).unwrap();
+            assert_eq!(std::fs::metadata(&dest).unwrap()
+                .permissions().mode() & 0o777, 0o600);
+            // Permission failure surfaces as Err, not silence.
+            assert!(rollback_file(&src, &dir.join("no/such/dest"), Some(0o600)).is_err());
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
