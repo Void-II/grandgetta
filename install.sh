@@ -100,6 +100,79 @@ warn() { printf '\033[1;33m[Grandgetta] WARN:\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m[Grandgetta] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 run()  { if [ "$DRY_RUN" = 1 ]; then printf '  [dry-run] %s\n' "$*"; else "$@"; fi; }
 
+# >>> ufw-rollback-functions (extracted by tests/ufw-rollback.sh)
+# UFW setup with honest rollback: a rule is deleted on rollback
+# ONLY if this install actually added it. Every rule is checked
+# against `ufw show added` BEFORE `ufw allow` runs; a pre-existing
+# rule (e.g. an admin's 443/tcp from before Grandgetta) is never
+# tracked and therefore never deleted, even though `ufw allow` on
+# it succeeds as a no-op. If pre-existence cannot be determined,
+# the rule is also not tracked (fail-safe: leaving a rule we added
+# is recoverable, deleting someone else's is not).
+UFW_ADDED_BY_INSTALL=""
+ufw_rule_present() { # rule (e.g. 443/tcp) -> 0 present, 1 absent, 2 unknown
+  _urp_rule="$1"; _urp_port="${_urp_rule%/*}"
+  _urp_added="$(ufw show added 2>/dev/null)" && _urp_rc=0 || _urp_rc=$?
+  if [ "$_urp_rc" = 0 ]; then
+    # Exact rule, or a bare-port rule (443 covers 443/tcp).
+    if printf '%s\n' "$_urp_added" | grep -Eq "^ufw allow (${_urp_rule}|${_urp_port})([[:space:]]|$)"; then
+      return 0
+    fi
+    return 1
+  fi
+  # `ufw show added` unavailable: `ufw status` can prove presence
+  # but never absence (an inactive ufw lists no rules even when
+  # added rules exist), so absence here is "unknown", not "absent".
+  if ufw status 2>/dev/null | grep -Eq "^(${_urp_rule}|${_urp_port})([[:space:]]| \(v6\))[[:space:]]+ALLOW"; then
+    return 0
+  fi
+  return 2
+}
+ufw_allow_tracked() { # rule -> exit status of `ufw allow`
+  _uat_rule="$1"; _uat_present=0
+  ufw_rule_present "$_uat_rule" || _uat_present=$?
+  ufw allow "$_uat_rule" >/dev/null 2>&1 || return 1
+  case "$_uat_present" in
+    0) ;; # pre-existing: never rolled back
+    1) case " $UFW_ADDED_BY_INSTALL " in
+         *" $_uat_rule "*) ;; # already tracked (duplicate port)
+         *) UFW_ADDED_BY_INSTALL="$UFW_ADDED_BY_INSTALL $_uat_rule" ;;
+       esac ;;
+    *) warn "could not determine whether ufw rule $_uat_rule pre-existed — rollback will NOT delete it" ;;
+  esac
+  return 0
+}
+ufw_rollback_added() { # delete only rules this install added
+  for _ura_rule in $UFW_ADDED_BY_INSTALL; do
+    ufw delete allow "$_ura_rule" >/dev/null 2>&1 || true
+  done
+  UFW_ADDED_BY_INSTALL=""
+}
+ufw_configure() { # ssh_ports ports_tcp ports_udp panel_port
+  UFW_ADDED_BY_INSTALL=""
+  # SSH rules first and mandatory: if any SSH allow fails, abort
+  # BEFORE enabling the firewall (never lock the admin out),
+  # rolling back only the rules this install added.
+  for _uc_p in $1; do
+    if ! ufw_allow_tracked "${_uc_p}/tcp"; then
+      warn "ufw allow SSH ${_uc_p}/tcp failed — NOT enabling firewall, rolling back rules added by this install"
+      ufw_rollback_added
+      die "ufw allow SSH ${_uc_p}/tcp failed — NOT enabling firewall"
+    fi
+  done
+  for _uc_p in $2; do ufw_allow_tracked "${_uc_p}/tcp" || warn "ufw allow ${_uc_p}/tcp failed"; done
+  for _uc_p in $3; do ufw_allow_tracked "${_uc_p}/udp" || warn "ufw allow ${_uc_p}/udp failed"; done
+  if [ -n "$4" ]; then ufw_allow_tracked "$4/tcp" || warn "ufw allow panel $4/tcp failed"; fi
+  if ufw --force enable >/dev/null 2>&1; then
+    log "ufw on. SSH ports $1 kept open — test a SECOND SSH session before closing this one."
+    return 0
+  fi
+  warn "ufw enable FAILED — rolling back only rules added by this install (pre-existing rules kept)"
+  ufw_rollback_added
+  return 1
+}
+# <<< ufw-rollback-functions
+
 # Download integrity: a pinned sha256 (env) is enforced hard; without one
 # we warn loudly instead of silently trusting the network. Release
 # assets additionally check upstream checksums.txt when it exists.
@@ -598,23 +671,11 @@ fi
 [ "${GAK_WG:-0}" = 1 ] && PORTS_UDP="$PORTS_UDP ${GAK_WG_PORT:-51820}"
 if [ "$DNS_PUBLIC" = 1 ]; then PORTS_TCP="$PORTS_TCP 53"; PORTS_UDP="$PORTS_UDP 53"; fi
 if command -v ufw >/dev/null 2>&1; then
-  # SSH rules first and mandatory: if any SSH allow fails, abort
-  # BEFORE enabling the firewall (never lock the admin out). Rules
-  # we added are rolled back if enabling fails.
-  _ufw_added=""
-  for p in $SSH_PORTS; do
-    ufw allow "${p}/tcp" >/dev/null 2>&1 || die "ufw allow SSH ${p}/tcp failed — NOT enabling firewall"
-    _ufw_added="$_ufw_added ${p}/tcp"
-  done
-  for p in $PORTS_TCP; do ufw allow "${p}/tcp" >/dev/null 2>&1 && _ufw_added="$_ufw_added ${p}/tcp" || warn "ufw allow ${p}/tcp failed"; done
-  for p in $PORTS_UDP; do ufw allow "${p}/udp" >/dev/null 2>&1 && _ufw_added="$_ufw_added ${p}/udp" || warn "ufw allow ${p}/udp failed"; done
-  if [ -n "$PANEL_PORT" ]; then ufw allow "${PANEL_PORT}/tcp" >/dev/null 2>&1 && _ufw_added="$_ufw_added ${PANEL_PORT}/tcp" || warn "ufw allow panel ${PANEL_PORT}/tcp failed"; fi
-  if ufw --force enable >/dev/null 2>&1; then
-    log "ufw on. SSH ports ${SSH_PORTS} kept open — test a SECOND SSH session before closing this one."
-  else
-    warn "ufw enable FAILED — rolling back rules added by this install"
-    for r in $_ufw_added; do ufw delete allow "$r" >/dev/null 2>&1 || true; done
-  fi
+  # SSH-first, mandatory-SSH, and rollback of only the rules this
+  # install added (pre-existing rules survive) live in
+  # ufw_configure above. Enable failure stays non-fatal, as before:
+  # our rules are rolled back and the install continues.
+  ufw_configure "$SSH_PORTS" "$PORTS_TCP" "$PORTS_UDP" "$PANEL_PORT" || true
 elif command -v firewall-cmd >/dev/null 2>&1; then
   for p in $SSH_PORTS; do firewall-cmd --permanent --add-port="${p}/tcp" >/dev/null 2>&1 || die "firewalld add SSH ${p}/tcp failed — aborting firewall step"; done
   for p in $PORTS_TCP; do firewall-cmd --permanent --add-port="${p}/tcp" >/dev/null 2>&1 || warn "firewalld add ${p}/tcp failed"; done
