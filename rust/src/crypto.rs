@@ -1,27 +1,27 @@
 //! Crypto + small utilities, split out of helpers.rs (zero deps, std only).
-//! SHA-256/HMAC are native; randomness is /dev/urandom, fail-closed.
+//! SHA-256/HMAC are native (streaming); randomness is the OS CSPRNG
+//! (/dev/urandom on Unix, BCryptGenRandom on Windows), fail-closed.
 use std::io::Read;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-// ---------- SHA-256 (native, for fingerprints/manifests) ----------
-pub fn sha256_hex(data: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
-        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
-        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
-        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
-        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
-        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
-        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
-        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
-    let mut h: [u32; 8] = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
-    let mut msg = data.to_vec();
-    let bitlen = (data.len() as u64) * 8;
-    msg.push(0x80);
-    while msg.len() % 64 != 56 { msg.push(0); }
-    msg.extend_from_slice(&bitlen.to_be_bytes());
-    for chunk in msg.as_chunks::<64>().0 {
+// ---------- SHA-256 (native, streaming; GG-11 bounded memory) ----------
+// Incremental hasher: backup create/verify/authenticate stream files in
+// 64 KiB chunks instead of reading whole archives/DBs into RAM, so a
+// 512 MB backup works under a 128 MB cgroup limit.
+pub struct Sha256 { h: [u32; 8], buf: [u8; 64], buf_len: usize, total: u64 }
+const SHA_K: [u32; 64] = [
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+impl Sha256 {
+    pub fn new() -> Self { Sha256 { h: [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19], buf: [0; 64], buf_len: 0, total: 0 } }
+    fn compress(&mut self, chunk: &[u8]) {
         let mut w = [0u32; 64];
         for i in 0..16 { w[i] = u32::from_be_bytes([chunk[4*i], chunk[4*i+1], chunk[4*i+2], chunk[4*i+3]]); }
         for i in 16..64 {
@@ -30,32 +30,158 @@ pub fn sha256_hex(data: &[u8]) -> String {
             w[i] = w[i-16].wrapping_add(s0).wrapping_add(w[i-7]).wrapping_add(s1);
         }
         let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
-            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+            (self.h[0], self.h[1], self.h[2], self.h[3], self.h[4], self.h[5], self.h[6], self.h[7]);
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ (!e & g);
-            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(SHA_K[i]).wrapping_add(w[i]);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let t2 = s0.wrapping_add(maj);
             hh = g; g = f; f = e; e = d.wrapping_add(t1);
             d = c; c = b; b = a; a = t1.wrapping_add(t2);
         }
-        for (i, v) in [a, b, c, d, e, f, g, hh].iter().enumerate() { h[i] = h[i].wrapping_add(*v); }
+        for (i, v) in [a, b, c, d, e, f, g, hh].iter().enumerate() { self.h[i] = self.h[i].wrapping_add(*v); }
     }
-    h.iter().map(|x| format!("{x:08x}")).collect()
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total = self.total.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take; data = &data[take..];
+            if self.buf_len == 64 { let b = self.buf; self.compress(&b); self.buf_len = 0; }
+        }
+        while data.len() >= 64 { self.compress(&data[..64]); data = &data[64..]; }
+        if !data.is_empty() { self.buf[..data.len()].copy_from_slice(data); self.buf_len = data.len(); }
+    }
+    pub fn finalize_bytes(mut self) -> [u8; 32] {
+        let bitlen = self.total.wrapping_mul(8);
+        self.update(&[0x80]);
+        while self.buf_len != 56 { self.update(&[0]); }
+        // Append length without counting it in `total` again: feed the
+        // 8 length bytes through the block machinery manually.
+        let len_bytes = bitlen.to_be_bytes();
+        self.buf[56..64].copy_from_slice(&len_bytes);
+        let b = self.buf; self.compress(&b);
+        let mut out = [0u8; 32];
+        for (i, x) in self.h.iter().enumerate() {
+            out[4*i..4*i+4].copy_from_slice(&x.to_be_bytes());
+        }
+        out
+    }
+    pub fn finalize_hex(self) -> String {
+        self.finalize_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+/// Streaming HMAC-SHA256 (RFC 2104) over the native Sha256 above, so
+/// backup authentication never loads a whole archive into RAM (GG-11).
+pub struct HmacSha256 { inner: Sha256, opad: [u8; 64] }
+impl HmacSha256 {
+    pub fn new(key: &[u8]) -> Self {
+        let mut k = [0u8; 64];
+        if key.len() > 64 {
+            let mut h = Sha256::new(); h.update(key);
+            k[..32].copy_from_slice(&h.finalize_bytes());
+        } else {
+            k[..key.len()].copy_from_slice(key);
+        }
+        let mut ipad = [0u8; 64]; let mut opad = [0u8; 64];
+        for i in 0..64 { ipad[i] = k[i] ^ 0x36; opad[i] = k[i] ^ 0x5c; }
+        let mut inner = Sha256::new(); inner.update(&ipad);
+        HmacSha256 { inner, opad }
+    }
+    pub fn update(&mut self, data: &[u8]) { self.inner.update(data); }
+    pub fn finalize_hex(self) -> String {
+        let inner = self.inner.finalize_bytes();
+        let mut outer = Sha256::new();
+        outer.update(&self.opad); outer.update(&inner);
+        outer.finalize_hex()
+    }
+}
+/// HMAC-SHA256 hex of the first `limit` bytes of a file (or all of
+/// it), streamed in 64 KiB chunks. Errors if the file is shorter
+/// than `limit` — a truncated archive must never authenticate.
+pub fn hmac_sha256_file_hex(key: &[u8], path: &std::path::Path, limit: Option<u64>)
+    -> Result<String, String> {
+    let mut f = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut h = HmacSha256::new(key);
+    let mut left = limit.unwrap_or(u64::MAX); let mut done = 0u64;
+    let mut buf = [0u8; 65536];
+    while left > 0 {
+        let want = (buf.len() as u64).min(left) as usize;
+        let n = f.read(&mut buf[..want]).map_err(|e| format!("read {}: {e}", path.display()))?;
+        if n == 0 { break; }
+        h.update(&buf[..n]); done += n as u64; left -= n as u64;
+    }
+    if let Some(want) = limit {
+        if done != want {
+            return Err(format!("{} truncated: wanted {want} bytes, got {done}", path.display()));
+        }
+    }
+    Ok(h.finalize_hex())
+}
+/// Constant-time equality for MAC tags / tokens of equal length.
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut diff = 0u8;
+    for i in 0..a.len() { diff |= a[i] ^ b[i]; }
+    diff == 0
+}
+pub fn sha256_hex(data: &[u8]) -> String { let mut h = Sha256::new(); h.update(data); h.finalize_hex() }
+/// Stream-hash a file (first `limit` bytes, or all) in bounded memory.
+/// Returns (hex, bytes_hashed).
+pub fn sha256_file_hex(path: &std::path::Path, limit: Option<u64>) -> Result<(String, u64), String> {
+    let mut f = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut h = Sha256::new(); let mut left = limit.unwrap_or(u64::MAX); let mut done = 0u64;
+    let mut buf = [0u8; 65536];
+    while left > 0 {
+        let want = (buf.len() as u64).min(left) as usize;
+        let n = f.read(&mut buf[..want]).map_err(|e| format!("read {}: {e}", path.display()))?;
+        if n == 0 { break; }
+        h.update(&buf[..n]); done += n as u64; left -= n as u64;
+    }
+    if let Some(want) = limit {
+        if done != want {
+            return Err(format!("{} truncated: wanted {want} bytes, got {done}", path.display()));
+        }
+    }
+    Ok((h.finalize_hex(), done))
 }
 
 // ---------- misc ----------
 pub fn rand_bytes(n: usize) -> Vec<u8> {
     // Fail closed: UUIDs/tokens/keys must never come from a predictable
     // time-based fallback. No CSPRNG = abort, not weak randomness.
+    // GG-26: Unix /dev/urandom; Windows BCryptGenRandom (system CSPRNG,
+    // bcrypt.dll ships with Windows — no extra dependency). The old
+    // Unix-only path panicked on Windows, breaking token/UUID issuance.
     let mut buf = vec![0u8; n];
-    let mut f = std::fs::File::open("/dev/urandom")
-        .unwrap_or_else(|e| panic!("grandgetta: /dev/urandom unavailable ({e}) — refusing to generate weak randomness"));
-    f.read_exact(&mut buf)
-        .unwrap_or_else(|e| panic!("grandgetta: /dev/urandom read failed ({e}) — refusing to generate weak randomness"));
-    buf
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(alg: *mut core::ffi::c_void, buf: *mut u8, len: u32, flags: u32) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x00000002;
+        // SAFETY: buf is a valid writable slice of n bytes; null alg +
+        // SYSTEM_PREFERRED_RNG is the documented CSPRNG entry point.
+        let status = unsafe { BCryptGenRandom(core::ptr::null_mut(), buf.as_mut_ptr(), n as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        if status != 0 {
+            panic!("grandgetta: BCryptGenRandom failed (status {status:#x}) — refusing to generate weak randomness");
+        }
+        return buf;
+    }
+    #[cfg(unix)]
+    {
+        let mut f = std::fs::File::open("/dev/urandom")
+            .unwrap_or_else(|e| panic!("grandgetta: /dev/urandom unavailable ({e}) — refusing to generate weak randomness"));
+        f.read_exact(&mut buf)
+            .unwrap_or_else(|e| panic!("grandgetta: /dev/urandom read failed ({e}) — refusing to generate weak randomness"));
+        buf
+    }
+    #[cfg(not(any(unix, windows)))]
+    panic!("grandgetta: no CSPRNG on this platform — refusing to generate weak randomness");
 }
 pub fn uuid4() -> String {
     let mut b = rand_bytes(16); b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
@@ -152,12 +278,21 @@ pub fn xml_escape(s: &str) -> String {
 pub fn private_temp_dir(prefix: &str) -> Result<PathBuf, String> {
     for _ in 0..64 {
         let dir = std::env::temp_dir().join(format!("{prefix}-{}", token_urlsafe(12)));
-        match std::fs::create_dir(&dir) {
+        // GG-09(additional): private from creation (mode in the mkdir
+        // itself), never world-readable-then-chmod. A chmod failure is
+        // fatal, not ignored: a non-private staging dir leaks secrets.
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        { use std::os::unix::fs::DirBuilderExt; builder.mode(0o700); }
+        match builder.create(&dir) {
             Ok(()) => {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+                    if let Err(e) = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)) {
+                        let _ = std::fs::remove_dir(&dir);
+                        return Err(format!("chmod private temp dir {}: {e}", dir.display()));
+                    }
                 }
                 return Ok(dir);
             }
@@ -167,9 +302,13 @@ pub fn private_temp_dir(prefix: &str) -> Result<PathBuf, String> {
     }
     Err("could not create a private temp dir".into())
 }
-pub fn private_temp_file(prefix: &str, suffix: &str) -> PathBuf {
+pub fn private_temp_file(prefix: &str, suffix: &str) -> Result<PathBuf, String> {
     // Create the file owner-only up front: decrypted backups must
     // never sit world-readable in shared /tmp, even briefly.
+    // GG-09(additional): on failure return Err — the old fallback
+    // returned a path that was never created, so callers wrote
+    // decrypted secrets to a predictable non-private location.
+    let mut last_err = String::new();
     for _ in 0..64 {
         let path = std::env::temp_dir()
             .join(format!("{prefix}-{}{suffix}", token_urlsafe(12)));
@@ -180,9 +319,13 @@ pub fn private_temp_file(prefix: &str, suffix: &str) -> PathBuf {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        if opts.open(&path).is_ok() { return path; }
+        match opts.open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => { last_err = e.to_string(); break; }
+        }
     }
-    std::env::temp_dir().join(format!("{prefix}-{}{suffix}", token_urlsafe(16)))
+    Err(format!("could not create private temp file: {last_err}"))
 }
 /// Validated checker timeout: negative/zero/NaN/inf used to panic in
 /// Duration::from_secs_f64; absurd values hang the checker for hours.
@@ -343,4 +486,45 @@ mod x25519_tests{
   assert_eq!(b64_decode(&b).unwrap().len(),32);
   assert!(!a.contains('<') && !b.contains('<'));
  }
+}
+#[cfg(test)]
+mod sha256_hmac_tests {
+    use super::*;
+    #[test] fn sha256_known_vectors_and_padding_boundaries() {
+        // FIPS 180-4 examples.
+        assert_eq!(sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+        // Padding boundaries (55/56/63/64/65/119/120 bytes): streaming
+        // in odd-sized chunks must equal one-shot.
+        for n in [55usize, 56, 57, 63, 64, 65, 119, 120, 127, 128, 1000] {
+            let data: Vec<u8> = (0..n).map(|i| (i * 31 + 7) as u8).collect();
+            let mut h = Sha256::new();
+            for chunk in data.chunks(7) { h.update(chunk); }
+            assert_eq!(h.finalize_hex(), sha256_hex(&data), "len {n}");
+        }
+        // One million 'a' (FIPS long-message vector), streamed.
+        let mut h = Sha256::new();
+        for _ in 0..1000 { h.update(&[b'a'; 1000]); }
+        assert_eq!(h.finalize_hex(),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    }
+    #[test] fn hmac_rfc4231_vectors() {
+        // RFC 4231 test case 1.
+        let mut h = HmacSha256::new(&[0x0b; 20]);
+        h.update(b"Hi There");
+        assert_eq!(h.finalize_hex(),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+        // RFC 4231 test case 6: key longer than block size (131 bytes).
+        let mut h = HmacSha256::new(&[0xaa; 131]);
+        h.update(b"Test Using Larger Than Block-Size Key - Hash Key First");
+        assert_eq!(h.finalize_hex(),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+        assert!(ct_eq(b"abc", b"abc"));
+        assert!(!ct_eq(b"abc", b"abd"));
+        assert!(!ct_eq(b"abc", b"abcd"));
+    }
 }

@@ -281,7 +281,12 @@ pub fn check_link(link: &str, timeout: Duration) -> J {
         let (ok2, detail2, ms2) = tls_probe(&info.host, info.port, &sni, timeout);
         return result(&info.name, ok2, &format!("{detail}; {detail2}"), Some(ms2));
     }
-    result(&info.name, true, &detail, Some(ms))
+    // GG-50: a direct TCP connect proves only that the port accepts
+    // TCP — not that credentials authenticate or tunnel traffic
+    // flows. Report unverified, never ok.
+    result_status(&info.name, "unverified",
+        &format!("{detail} (TCP only; auth/traffic NOT verified — test in the client)"),
+        Some(ms))
 }
 pub(crate) fn connect(host: &str, port: u16, timeout: Duration) -> std::io::Result<TcpStream> {
     let addr = host_port(host, port).to_socket_addrs()
@@ -385,17 +390,24 @@ pub fn dns_udp_check(server: &str, port: u16, timeout: Duration) -> J {
     }
 }
 const HTTP_GET_MAX: usize = 8 * 1024 * 1024;
-fn decode_chunked(body: &str) -> Option<String> {
-    let mut out = String::new();
+/// GG-56: chunk sizes are BYTE counts. Decoding on &str and slicing
+/// by byte size panics when a chunk boundary splits a multibyte
+/// UTF-8 character (and from_utf8_lossy first corrupts the bytes).
+/// Decode bytes, convert to text only after reassembly.
+pub(crate) fn decode_chunked_bytes(body: &[u8]) -> Option<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::new();
     let mut rest = body;
     loop {
-        let (size_line, tail) = rest.split_once("\r\n")?;
+        let pos = rest.windows(2).position(|w| w == b"\r\n")?;
+        let size_line = std::str::from_utf8(&rest[..pos]).ok()?;
         let size = usize::from_str_radix(size_line.split(';').next()?.trim(), 16).ok()?;
+        let tail = &rest[pos + 2..];
         if size == 0 { return Some(out); }
-        if tail.len() < size { return None; }
-        out.push_str(&tail[..size]);
+        if tail.len() < size + 2 { return None; }
+        out.extend_from_slice(&tail[..size]);
         if out.len() > HTTP_GET_MAX { return None; }
-        rest = tail[size..].strip_prefix("\r\n")?;
+        if &tail[size..size + 2] != b"\r\n" { return None; }
+        rest = &tail[size + 2..];
     }
 }
 /// Plain-HTTP GET (https via curl if present). Returns body text.
@@ -428,15 +440,18 @@ pub fn http_get(url: &str, timeout: Duration) -> Result<String, String> {
         raw.extend_from_slice(&buf[..n]);
         if raw.len() > HTTP_GET_MAX + 65536 { return Err("response too large".into()); }
     }
-    let text = String::from_utf8_lossy(&raw).into_owned();
-    let (head, body) = text.split_once("\r\n\r\n").ok_or("bad HTTP response")?;
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")
+        .ok_or("bad HTTP response")?;
+    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let body = &raw[split + 4..];
     let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
     if !(200..300).contains(&status) { return Err(format!("HTTP {status} for {}", redact_url(url))); }
     if head.to_lowercase().contains("transfer-encoding: chunked") {
-        return decode_chunked(body).ok_or_else(|| "bad chunked body".to_string());
+        let decoded = decode_chunked_bytes(body).ok_or_else(|| "bad chunked body".to_string())?;
+        return Ok(String::from_utf8_lossy(&decoded).into_owned());
     }
     if body.len() > HTTP_GET_MAX { return Err("response too large".into()); }
-    Ok(body.to_string())
+    Ok(String::from_utf8_lossy(body).into_owned())
 }
 /// Collect config links from every input style, unlimited:
 /// repeated --link, repeated --sub-file, repeated --sub URL, --stdin.
@@ -476,11 +491,22 @@ pub fn checker_run(args: &[String]) -> i32 {
                 (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2*i..2*i+2], 16).ok())
                     .collect::<Option<Vec<_>>>().and_then(|b| String::from_utf8(b).ok())
             });
-            let (ok, detail, ms) = match &sni {
-                Some(s) => tls_probe(&host, port, s, timeout),
-                None => tcp_probe(&host, port, timeout),
-            };
-            results.push(result(&format!("mtproto {}", host_port(&host, port)), ok, &detail, Some(ms)));
+            match &sni {
+                Some(s) => {
+                    let (ok, detail, ms) = tls_probe(&host, port, s, timeout);
+                    results.push(result(&format!("mtproto {}", host_port(&host, port)), ok, &detail, Some(ms)));
+                }
+                None => {
+                    // GG-50: TCP open alone does not prove MTProto works.
+                    let (ok, detail, ms) = tcp_probe(&host, port, timeout);
+                    if ok {
+                        results.push(result_status(&format!("mtproto {}", host_port(&host, port)),
+                            "unverified", &format!("{detail} (TCP only; MTProto NOT verified)"), Some(ms)));
+                    } else {
+                        results.push(result(&format!("mtproto {}", host_port(&host, port)), false, &detail, Some(ms)));
+                    }
+                }
+            }
         } else {
             results.push(result("mtproto", false, "bad spec host:port[:secret]", None));
         }
@@ -554,3 +580,23 @@ pub fn checker_run(args: &[String]) -> i32 {
     if failed > 0 { failed.min(125) as i32 } else if unverified > 0 { 3 } else { 0 }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn chunked_multibyte_split_across_chunks_no_panic() {
+        // GG-56: chunk sizes are byte counts; a 2-byte char split
+        // across chunks must reassemble, not panic on slicing.
+        let ch = "\u{06cc}"; // 2 bytes in UTF-8
+        let bytes = ch.as_bytes();
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"1\r\n"); raw.push(bytes[0]);
+        raw.extend_from_slice(b"\r\n1\r\n"); raw.push(bytes[1]);
+        raw.extend_from_slice(b"\r\n0\r\n\r\n");
+        let decoded = decode_chunked_bytes(&raw).unwrap();
+        assert_eq!(String::from_utf8(decoded).unwrap(), ch);
+        // Malformed chunking is an error, never a panic.
+        assert!(decode_chunked_bytes(b"zz\r\nx\r\n0\r\n\r\n").is_none());
+        assert!(decode_chunked_bytes(b"5\r\nab").is_none());
+    }
+}

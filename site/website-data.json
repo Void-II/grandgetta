@@ -1,0 +1,214 @@
+{
+  "experimental_branch": {
+    "base_commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
+    "branch": "fix/v1.0.8-final-audit",
+    "branch_head_at_last_audit": "6fd36ebb5cceeda5a959061d8c8c1986afda87fb",
+    "channel": "release-candidate",
+    "experimental": true,
+    "github_branch_commit_at_measurement": "c6ab72909756ae53f6dbb38f0fcf0e6595891a82",
+    "note": "Measurements were taken locally on this branch before the stabilization commit; the exact commit containing these results is the commit that introduces this file. No tag and no GitHub Release exist for 1.0.8. Disclosure (audit 2026-12-16): base_commit 8752f5f305a8557d5febc51d832aeb2233c35c7b is not present in the GitHub repository (local-only commit), and the raw evidence files named in results (grandgetta-v1.0.8-*.txt) are not in the repository either; those local results are therefore not independently verifiable from GitHub. Results below predate the merge of main into this branch (head a722afd); CI results on a722afd are recorded separately.",
+    "version": "1.0.8"
+  },
+  "generated_at": "2026-12-16T12:29:10+00:00",
+  "policy": "Every result carries test time, commit, environment, status and evidence. Experimental/RC results are labelled experimental and are never attributed to the public release. This file lives on the experimental branch only until reviewed merge; it is not published to the public site from this branch. As of the 2026-12-16 audit the public site is hand-written HTML and does not yet render from this file; until that wiring exists, site claims must be checked against this file and its evidence before publishing.",
+  "public_release": {
+    "channel": "public",
+    "evidence": "https://github.com/tastk90/grandgetta/releases/tag/v1.0.7",
+    "experimental": false,
+    "version": "1.0.7"
+  },
+  "results": [
+    {
+      "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
+      "detail": "Root cause of the CI hang was the panel token prompt() modal blocking headless screenshot mode with no wall-clock timeout. Fixed with a CDP driver that answers the prompt, a real timeout, and FAIL (never SKIP) when Chrome exists but fails. CI rerun on a722afd (after main merge): acceptance job success, https://github.com/tastk90/grandgetta/actions/runs/49820743517 .",
+      "environment": "local Linux, chrome-headless-shell 159.0.8154.107 (Chrome for Testing)",
+      "evidence": "tests/browser-auth.sh via tests/acceptance.sh; raw output in grandgetta-v1.0.8-final-test-output.txt (acceptance section)",
+      "experimental": true,
+      "id": "browser-acceptance-mobile-login",
+      "status": "PASS",
+      "tested_at": "2026-12-16T12:29:02+00:00",
+      "title": "Real browser login, session and mobile viewport (390x844)"
+    },
+    {
+      "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
+      "detail": "Proves the browser-test fix does not hide errors.",
+      "environment": "local Linux, fake/broken/hanging Chrome substitutes",
+      "evidence": "CHROME=/bin/false, fake exit-0 Chrome and hanging Chrome all produced FAIL exit=1; explicit GG_BIN missing now FAILs (final test output line 125)",
+      "experimental": true,
+      "id": "browser-acceptance-negative-tests",
+      "status": "PASS",
+      "tested_at": "2026-12-16T12:28:28+00:00",
+      "title": "Negative browser tests must FAIL, not PASS/SKIP"
+    },
+    {
+      "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
+      "detail": "200000 bytes through VLESS tunnel, counter used=204567, expired user excluded, after cap revoked and 0 bytes even after engine restart.",
+      "environment": "local Linux, official Xray 26.11.9",
+      "evidence": "grandgetta-v1.0.8-operational-output.txt section T1/S5",
+      "experimental": true,
+      "id": "xray-real-traffic",
+      "status": "PASS",
+      "tested_at": "2026-12-16T12:16:37+00:00",
+      "title": "Real Xray traffic, counters, cap revocation, expiry exclusion"
+    },
+    {
+      "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
+      "detail": "Unmodified generated config fails: FATAL v2ray api is not included in this build. Traffic passes only with v2ray_api removed from a labelled test copy; sing-box traffic counting is therefore broken on the official build.",
+      "environment": "local Linux, official sing-box 1.14.9",
+      "evidence": "grandgetta-v1.0.8-operational-output.txt section T1b",
+      "experimental": true,
+      "id": "singbox-generated-server-config",
+      "status": "FAIL",
+      "tested_at": "2026-12-16T12:16:41+00:00",
+      "title": "Generated sing-box server config on official sing-box 1.14.9",
+      "superseded_by": "singbox-1149-compat"
+    },
+    {
+      "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
+      "detail": "Unmodified config fails: legacy DNS format removed in 1.14 and unknown field _grandgetta. Resolver observation passed only on a patched test copy.",
+      "environment": "local Linux, official sing-box 1.14.9",
+      "evidence": "grandgetta-v1.0.8-operational-output.txt section T2b",
+      "experimental": true,
+      "id": "singbox-privacy-client-config",
+      "status": "FAIL",
+      "tested_at": "2026-12-16T12:16:49+00:00",
+      "title": "Generated privacy client config on official sing-box 1.14.9",
+      "superseded_by": "singbox-1149-compat"
+    },
+    {
+      "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
+      "detail": "AF_PACKET PermissionError. Resolver observation through the proxy is a separate labelled test, not a substitute; no no-leak claim is made.",
+      "environment": "local Linux without CAP_NET_RAW, no tcpdump",
+      "evidence": "grandgetta-v1.0.8-operational-output.txt section T2",
+      "experimental": true,
+      "id": "dns-packet-capture",
+      "status": "BLOCKED",
+      "tested_at": "2026-12-16T12:16:46+00:00",
+      "title": "DNS leak check with packet capture"
+    },
+    {
+      "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
+      "detail": "cap_reached disables user and /api/me returns 401; expired user returns 401.",
+      "environment": "local Linux panel",
+      "evidence": "grandgetta-v1.0.8-operational-output.txt section T3",
+      "experimental": true,
+      "id": "user-cap-expiry-panel-api",
+      "status": "PASS",
+      "tested_at": "2026-12-16T12:17:05+00:00",
+      "title": "User volume cap and expiry via panel API"
+    },
+    {
+      "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
+      "detail": "Dry-run, prefix install, health, binary rollback and prefix removal passed. Real host install/VM test blocked: needs root/systemd/apt/firewall changes on the main system. No official uninstall in scripts.",
+      "environment": "local Linux namespace + clean prefix; no qemu/docker/podman",
+      "evidence": "grandgetta-v1.0.8-operational-output.txt section T4",
+      "experimental": true,
+      "id": "install-upgrade-rollback-clean-prefix",
+      "status": "BLOCKED",
+      "tested_at": "2026-12-16T12:17:08+00:00",
+      "title": "Install/upgrade/rollback/uninstall in clean prefix (not a VM)"
+    },
+    {
+      "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
+      "detail": "Restore failed mid-way (exit 1) but rollback preserved prior state; corrupt archive and wrong passphrase rejected. A 'rollback FAILED for b.conf' message was also printed for the directory target.",
+      "environment": "local Linux",
+      "evidence": "grandgetta-v1.0.8-operational-output.txt backup section",
+      "experimental": true,
+      "id": "backup-restore-fault-injection",
+      "status": "PASS",
+      "tested_at": "2026-12-16T12:17:09+00:00",
+      "title": "Fault injection during backup restore"
+    },
+    {
+      "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
+      "detail": "Real RSS cgroup cap could not be applied or proven here. Under labelled ulimit -v virtual-memory caps the panel stayed healthy at all three caps (RSS ~3.1 MB, 20/20 requests 200).",
+      "environment": "local Linux, no systemd user bus, cgroup controllers not delegated",
+      "evidence": "grandgetta-v1.0.8-operational-output.txt memory-cap section; acceptance memory-cap-* PASS lines are ulimit -v only",
+      "experimental": true,
+      "id": "memory-caps-128-256-512",
+      "status": "BLOCKED",
+      "tested_at": "2026-12-16T12:17:28+00:00",
+      "title": "Memory caps 128/256/512 MB"
+    },
+    {
+      "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
+      "detail": "1.0.8 panel peak RSS KB: 3840 (1 user), 3916 (10), 4728 (50); idle 3076/3116/3188. Public 1.0.7 peak: 3652/3792/4376; idle 2972/3036/3024. 1.0.8 uses ~100-350 KB more RSS; CPU roughly equal. Claim limited to this measurement.",
+      "environment": "local Linux, 240 requests / 24 threads, RSS sampled every 10 ms, idle window 2 s; 1.0.7 binary from public release, sha256 verified",
+      "evidence": "grandgetta-v1.0.8-operational-output.txt benchmark sections",
+      "experimental": true,
+      "id": "panel-ram-cpu-1-10-50-users",
+      "status": "PASS",
+      "tested_at": "2026-12-16T12:26:55+00:00",
+      "title": "Panel RAM/CPU at 1/10/50 users, 1.0.8 vs public 1.0.7"
+    },
+    {
+      "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
+      "detail": "Xray peak RSS KB 31764/33384/38572, success 4/4, 40/40, 200/200. sing-box (v2ray_api removed from test copy) peak 55816/56624/58944, success 4/4, 40/40, 200/200. See raw output for latency/throughput per level.",
+      "environment": "local Linux loopback, each user 4 concurrent 200 KB downloads via own SOCKS; latency is curl time_total including curl overhead",
+      "evidence": "grandgetta-v1.0.8-operational-output.txt benchmark sections",
+      "experimental": true,
+      "id": "engine-ram-cpu-traffic-1-10-50-users",
+      "status": "PASS",
+      "tested_at": "2026-12-16T12:26:55+00:00",
+      "title": "Engine RAM/CPU, connection success, latency, throughput at 1/10/50 users"
+    },
+    {
+      "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
+      "detail": "INTERRUPTED, not PASS: three runs (starts 2026-12-16T12:27:01Z, 12:53:15Z, 15:05:32Z) all died with environment reboots; run 3 last log 2026-12-16T17:00:37Z ok_count=116 fail_count=0, no panel failure. A reboot invalidates an uninterrupted soak; interrupted runs are never combined. A fresh 24h run of the final candidate on stable infrastructure is still required.",
+      "environment": "local Linux, detached panel health loop every 60 s",
+      "evidence": "local soak log (not in repository): run 1 started 2026-12-16T12:27:01Z, died ~12:47Z, restarted ~12:53Z, expected end ~2026-12-17T12:53Z",
+      "experimental": true,
+      "id": "soak-24h",
+      "status": "BLOCKED",
+      "tested_at": "2026-12-16T12:53:00+00:00",
+      "title": "24-hour stability soak"
+    },
+    {
+      "commit": "a722afd21b6f8dba26ee28e7ae23f5d6857d23d1",
+      "detail": "Pull-request run on a722afd: build-rc success, attest-rc skipped as designed on pull_request. Attestation on workflow_dispatch is still unproven; on pull_request the honest output is checksum+manifest without attestation.",
+      "environment": "GitHub Actions, pull request #21, commit a722afd",
+      "evidence": "https://github.com/tastk90/grandgetta/actions/runs/49820743631 ; no tag, no GitHub Release",
+      "experimental": true,
+      "id": "rc-artifacts-workflow",
+      "status": "PASS",
+      "tested_at": "2026-12-16T14:32:00+00:00",
+      "title": "RC artifacts workflow (binaries, source, manifest, checksums; attestation on dispatch unproven)"
+    },
+    {
+      "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
+      "detail": "GG-02/04/05 definitions were recovered from the recorded 2026-12-15 scope/critique and are OPEN (code present, regression evidence incomplete). GG-48..71 (24 findings) remain UNDEFINED: no original definition exists in the workspace or memory; none was invented.",
+      "environment": "AUDIT-v1.0.8.md",
+      "evidence": "AUDIT-v1.0.8.md undefined-findings sections",
+      "experimental": true,
+      "id": "audit-undefined-findings",
+      "status": "BLOCKED",
+      "tested_at": "2026-12-16T12:29:10+00:00",
+      "title": "24 audit findings without definitions (GG-48..71); GG-02/04/05 recovered 2026-12-16"
+    },
+    {
+      "commit": "a722afd21b6f8dba26ee28e7ae23f5d6857d23d1",
+      "detail": "Jobs observed success on this commit: acceptance, build-rc, test, go, clippy, shellcheck, gitleaks, codeql-js; attest-rc skipped (by design on pull_request). codeql-rust was still running at the 2026-12-16T14:35Z check; its final result is not recorded here and must not be claimed from this entry.",
+      "environment": "GitHub Actions, pull request #21 (fix/v1.0.8-hardening, main merged in)",
+      "evidence": "https://github.com/tastk90/grandgetta/actions/runs/49820743518 (CI, success), https://github.com/tastk90/grandgetta/actions/runs/49820743517 (tests), https://github.com/tastk90/grandgetta/actions/runs/49820743631 (rc-artifacts), https://github.com/tastk90/grandgetta/actions/runs/49820743786 (security)",
+      "experimental": true,
+      "id": "ci-a722afd",
+      "status": "PASS",
+      "tested_at": "2026-12-16T14:32:00+00:00",
+      "title": "CI on a722afd after main merge (codeql-rust final result not recorded)"
+    },
+    {
+      "commit": "a722afd21b6f8dba26ee28e7ae23f5d6857d23d1 + uncommitted singbox-compat fix at measurement time",
+      "detail": "Official sing-box 1.14.9 (no with_v2ray_api): generated server config now capability-detected (no v2ray_api block; accounting request fail-safes explicitly), client configs use typed DNS servers + route.default_domain_resolver, Grandgetta metadata moved out of engine JSON (sidecar/--meta-out). sing-box check PASS for server, privacy client and plain client; real traffic through unmodified generated server+privacy-client configs to example.com PASS; dead-proxy negative control FAILs as required (no bypass). Per-user sing-box counters on official build: NOT RUN (capability absent, reported, not faked).",
+      "environment": "local Linux, official sing-box 1.14.9 linux-amd64, grandgetta built from branch + fix",
+      "evidence": "tests/singbox-compat.sh (PASS locally with SINGBOX_BIN set); cargo test 92/92",
+      "experimental": true,
+      "id": "singbox-1149-compat",
+      "status": "PASS",
+      "tested_at": "2026-12-16T14:45:00+00:00",
+      "title": "sing-box 1.14.9 official-build compatibility (v2ray_api gate, DNS format, metadata separation)"
+    }
+  ],
+  "schema": 1,
+  "source_of_truth": "https://github.com/tastk90/grandgetta",
+  "updated_at": "2026-12-16T20:41:27Z"
+}

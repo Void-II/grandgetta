@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # Grandgetta — offline test suite. No server, no network, no root.
 #   bash tests/run-tests.sh    (exit 0 = all pass)
+# GG_STRICT=1 (CI): mandatory checks that cannot run (cargo, node)
+# FAIL instead of skipping; the run ends DEGRADED, never "ALL TESTS
+# PASSED", when mandatory coverage was skipped locally. Panel API
+# checks are panel-http (loopback only, not tunnel-traffic, GG-50).
 set -uo pipefail
+# shellcheck disable=SC1091
+. "$(dirname "$0")/strict-lib.sh"
+DEGRADED=0
 cd "$(dirname "$0")/.." || exit 1
 FAIL=0
 pass() { printf 'PASS  %s\n' "$*"; }
@@ -14,7 +21,8 @@ done
 if command -v shellcheck >/dev/null 2>&1; then
   shellcheck -S error install.sh scripts/*.sh && pass "shellcheck (error level)" || fail "shellcheck (error level)"
 else
-  echo "SKIP  shellcheck not installed"
+  # Optional here: security.yml runs a dedicated ShellCheck job.
+  gg_optional_skip "shellcheck" "shellcheck not installed (dedicated ShellCheck job in security.yml covers it)"
 fi
 
 # 2. Rust unit tests + CLI smoke tests (no Python in this repo)
@@ -27,7 +35,9 @@ if command -v cargo >/dev/null 2>&1; then
     && BIN="rust/target/release/grandgetta" && pass "cargo build --release" \
     || { fail "cargo build --release"; cat /tmp/gak-cargo-build.log; }
 elif [ -x rust/target/release/grandgetta ]; then
-  BIN="rust/target/release/grandgetta"; echo "SKIP  cargo not installed (using prebuilt Rust binary)"
+  BIN="rust/target/release/grandgetta"
+  gg_mandatory_skip "cargo test/build" "cargo not installed, using prebuilt Rust binary; Rust tests NOT run" || FAIL=$((FAIL + 1))
+  DEGRADED=1
 else
   fail "cargo/prebuilt Rust binary missing"
 fi
@@ -184,50 +194,52 @@ if [ -n "$BIN" ]; then
   # Panel API smoke: health/system/toggles/configs15 + HEAD/POST semantics
   if command -v curl >/dev/null 2>&1; then
     rm -f /tmp/gak-settings-test.env
-    GAK_SETTINGS_FILE=/tmp/gak-settings-test.env "$BIN" serve --bind 127.0.0.1 --port 18790 --root ui >/tmp/gak-panel.log 2>&1 &
+    PPORT=$((20000 + $$ % 20000))  # PID-derived: fixed ports collide with parallel runs
+    GAK_SETTINGS_FILE=/tmp/gak-settings-test.env "$BIN" serve --bind 127.0.0.1 --port "$PPORT" --root ui >/tmp/gak-panel.log 2>&1 &
     PANEL_PID=$!
     sleep 1
     API_OK=1
     for route in /api/health /api/system /api/toggles /api/configs15 /api/configs; do
-      curl -sf "http://127.0.0.1:18790$route" >/dev/null || API_OK=0
+      curl -sf "http://127.0.0.1:$PPORT$route" >/dev/null || API_OK=0
     done
-    curl -sf http://127.0.0.1:18790/api/configs15 | grep -q '"count":15' || API_OK=0
-    curl -sf http://127.0.0.1:18790/api/configs | grep -q 'configs-unlimited' || API_OK=0
-    [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18790/)" = "405" ] || API_OK=0
+    curl -sf http://127.0.0.1:$PPORT/api/configs15 | grep -q '"count":15' || API_OK=0
+    curl -sf http://127.0.0.1:$PPORT/api/configs | grep -q 'configs-unlimited' || API_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:$PPORT/)" = "405" ] || API_OK=0
     # Complete settings: GET = 41 toggles + 31 fields; POST saves+merges to
     # settings.env (600); secrets/bad values rejected; reset clears.
-    curl -sf http://127.0.0.1:18790/api/settings | grep -q '"tor_country"' || API_OK=0
-    curl -sf -X POST -H 'Content-Type: application/json' -d '{"privacy":true,"user_gb":10,"tor_country":"tr","ipv4_tunnel":true,"ipv4_tunnel_engine":"tayga","nat64_prefix":"64:ff9b::/96","ipv6_tunnel":true,"ipv6_tunnel_engine":"broker","ipv6_broker_server":"216.66.80.26","ipv6_broker_prefix":"2001:470:1f07:123::/64"}' http://127.0.0.1:18790/api/settings >/dev/null || API_OK=0
-    curl -sf -X POST -H 'Content-Type: application/json' -d '{"brand":"Gak"}' http://127.0.0.1:18790/api/settings >/dev/null || API_OK=0
+    curl -sf http://127.0.0.1:$PPORT/api/settings | grep -q '"tor_country"' || API_OK=0
+    curl -sf -X POST -H 'Content-Type: application/json' -d '{"privacy":true,"user_gb":10,"tor_country":"tr","ipv4_tunnel":true,"ipv4_tunnel_engine":"tayga","nat64_prefix":"64:ff9b::/96","ipv6_tunnel":true,"ipv6_tunnel_engine":"broker","ipv6_broker_server":"216.66.80.26","ipv6_broker_prefix":"2001:470:1f07:123::/64"}' http://127.0.0.1:$PPORT/api/settings >/dev/null || API_OK=0
+    curl -sf -X POST -H 'Content-Type: application/json' -d '{"brand":"Gak"}' http://127.0.0.1:$PPORT/api/settings >/dev/null || API_OK=0
     grep -q "GAK_PRIVACY='1'" /tmp/gak-settings-test.env && grep -q "GAK_BRAND='Gak'" /tmp/gak-settings-test.env && grep -q "GAK_IPV4_TUNNEL='1'" /tmp/gak-settings-test.env && grep -q "GAK_IPV4_TUNNEL_ENGINE='tayga'" /tmp/gak-settings-test.env && grep -q "GAK_IPV6_TUNNEL='1'" /tmp/gak-settings-test.env && grep -q "GAK_IPV6_TUNNEL_ENGINE='broker'" /tmp/gak-settings-test.env && grep -q "GAK_IPV6_BROKER_PREFIX='2001:470:1f07:123::/64'" /tmp/gak-settings-test.env || API_OK=0
     [ "$(stat -c %a /tmp/gak-settings-test.env 2>/dev/null || stat -f %Lp /tmp/gak-settings-test.env)" = "600" ] || API_OK=0
-    [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"panel_token":"x"}' http://127.0.0.1:18790/api/settings)" = "400" ] || API_OK=0
-    [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"socks_port":70000}' http://127.0.0.1:18790/api/settings)" = "400" ] || API_OK=0
-    [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: text/plain' -d '{"privacy":true}' http://127.0.0.1:18790/api/settings)" = "415" ] || API_OK=0
-    [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18790/api/settings/reset)" = "415" ] || API_OK=0
-    curl -sf -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:18790/api/settings/reset >/dev/null && [ ! -e /tmp/gak-settings-test.env ] || API_OK=0
-    curl -s http://127.0.0.1:18790/api/health | grep -q '"panel":"running"' || API_OK=0
-    curl -s http://127.0.0.1:18790/api/health | grep -q '"core":' || API_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"panel_token":"x"}' http://127.0.0.1:$PPORT/api/settings)" = "400" ] || API_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"socks_port":70000}' http://127.0.0.1:$PPORT/api/settings)" = "400" ] || API_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: text/plain' -d '{"privacy":true}' http://127.0.0.1:$PPORT/api/settings)" = "415" ] || API_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:$PPORT/api/settings/reset)" = "415" ] || API_OK=0
+    curl -sf -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:$PPORT/api/settings/reset >/dev/null && [ ! -e /tmp/gak-settings-test.env ] || API_OK=0
+    curl -s http://127.0.0.1:$PPORT/api/health | grep -q '"panel":"running"' || API_OK=0
+    curl -s http://127.0.0.1:$PPORT/api/health | grep -q '"core":' || API_OK=0
     kill "$PANEL_PID" 2>/dev/null || true
-    [ "$API_OK" = "1" ] && pass "panel API + method semantics" || fail "panel API smoke"
+    [ "$API_OK" = "1" ] && pass "panel-http panel API + method semantics (loopback only, not tunnel-traffic)" || fail "panel-http panel API smoke"
     # Panel login: non-loopback without token must refuse to start;
     # with GAK_PANEL_TOKEN, APIs need the bearer token (health stays open)
-    if GAK_PANEL_TOKEN= "$BIN" serve --bind 0.0.0.0 --port 18791 --root ui >/tmp/gak-panel-public.log 2>&1; then
+    if GAK_PANEL_TOKEN= "$BIN" serve --bind 0.0.0.0 --port $((PPORT + 1)) --root ui >/tmp/gak-panel-public.log 2>&1; then
       fail "panel public bind without token must refuse"
     else
       grep -q 'GAK_PANEL_TOKEN' /tmp/gak-panel-public.log \
         && pass "panel refuses public bind without login" || fail "panel public bind refusal message"
     fi
-    GAK_PANEL_TOKEN=test-token-123 "$BIN" serve --bind 127.0.0.1 --port 18792 --root ui >/tmp/gak-panel-auth.log 2>&1 &
+    GG_TEST_PANEL_TOKEN=$(printf "t%.0s" $(seq 1 32))
+    GAK_PANEL_TOKEN=$GG_TEST_PANEL_TOKEN "$BIN" serve --bind 127.0.0.1 --port $((PPORT + 2)) --root ui >/tmp/gak-panel-auth.log 2>&1 &
     PANEL_PID=$!
     sleep 1
     AUTH_OK=1
-    [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18792/api/system)" = "401" ] || AUTH_OK=0
-    [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer wrong' http://127.0.0.1:18792/api/system)" = "401" ] || AUTH_OK=0
-    curl -sf -H 'Authorization: Bearer test-token-123' http://127.0.0.1:18792/api/system >/dev/null || AUTH_OK=0
-    curl -sf http://127.0.0.1:18792/api/health >/dev/null || AUTH_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$((PPORT + 2))/api/system)" = "401" ] || AUTH_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer wrong-$GG_TEST_PANEL_TOKEN" http://127.0.0.1:$((PPORT + 2))/api/system)" = "401" ] || AUTH_OK=0
+    curl -sf -H "Authorization: Bearer $GG_TEST_PANEL_TOKEN" http://127.0.0.1:$((PPORT + 2))/api/system >/dev/null || AUTH_OK=0
+    curl -sf http://127.0.0.1:$((PPORT + 2))/api/health >/dev/null || AUTH_OK=0
     kill "$PANEL_PID" 2>/dev/null || true
-    [ "$AUTH_OK" = "1" ] && pass "panel token login (401 without, 200 with)" || fail "panel token login"
+    [ "$AUTH_OK" = "1" ] && pass "panel-http panel token login (401 without, 200 with)" || fail "panel-http panel token login"
   fi
   # No-root layout: keepalive must point at the real script, torrc at real paths
   rm -rf /tmp/gak-noroot && GAK_HOME=/tmp/gak-noroot bash scripts/gak_user_mode.sh init >/dev/null 2>&1 \
@@ -273,7 +285,8 @@ GAK_DRY_RUN=1 bash install.sh >/tmp/gak-dryrun.log 2>&1 \
 if command -v node >/dev/null 2>&1; then
   node --check ui/gak-i18n.js && pass "node --check gak-i18n.js (no-op stub)" || fail "node --check"
 else
-  echo "SKIP  node not installed (gak-i18n.js syntax untested)"
+  gg_mandatory_skip "node --check gak-i18n.js" "node not installed; JS syntax NOT verified" || FAIL=$((FAIL + 1))
+  DEGRADED=1
 fi
 ! grep -qE '^\s*\.|^\s*#|\{' ui/gak-theme.css \
   && grep -q 'intentionally empty' ui/gak-theme.css \
@@ -291,6 +304,9 @@ grep -qi 'original Sanaei 3x-ui' README.md && grep -q 'رابط اصلی ثنا�
 # 5. Standalone Rust panel pages and their shared live-data assets.
 if command -v node >/dev/null 2>&1; then
   node --check ui/panel.js && pass "node --check panel.js" || fail "panel JavaScript syntax"
+else
+  gg_mandatory_skip "node --check panel.js" "node not installed; JS syntax NOT verified" || FAIL=$((FAIL + 1))
+  DEGRADED=1
 fi
 grep -q 'lang="fa" dir="rtl"' ui/preview.html \
   && grep -q 'href="/panel.css"' ui/preview.html && grep -q 'src="/panel.js"' ui/preview.html \
@@ -329,6 +345,64 @@ done
 grep -q "bootstrap_run" rust/src/helpers.rs && grep -q "checker_run" rust/src/helpers.rs \
   && grep -q "backup_run" rust/src/helpers.rs && grep -q "agent_run" rust/src/helpers.rs \
   && pass "rust helpers present" || fail "rust helpers"
+# Version consistency regression (PR #22 CI: VERSION=1.0.8 while
+# rust/Cargo.toml said 1.0.7 after the stable-pin change, and the
+# ci.yml "Check version consistency" step failed before building).
+# Candidate version must agree across VERSION, Cargo and the binary;
+# STABLE_VERSION is the separate latest-stable pin and must merely
+# be a well-formed version (it is NOT required to equal VERSION).
+V_FILE="$(tr -d ' \t\r\n' < VERSION)"
+V_CARGO="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' rust/Cargo.toml | head -n 1)"
+V_STABLE="$(tr -d ' \t\r\n' < STABLE_VERSION 2>/dev/null)"
+if [ -n "$V_FILE" ] && [ "$V_FILE" = "$V_CARGO" ]; then
+  pass "version consistency VERSION == Cargo ($V_FILE)"
+else
+  fail "version consistency: VERSION=$V_FILE != rust/Cargo.toml version=$V_CARGO"
+fi
+case "$V_STABLE" in
+  [0-9]*.[0-9]*.[0-9]*) pass "STABLE_VERSION well-formed separate pin ($V_STABLE)" ;;
+  *) fail "STABLE_VERSION missing/malformed: '$V_STABLE'" ;;
+esac
+if [ -n "$BIN" ]; then
+  "$BIN" version 2>/dev/null | grep -q "grandgetta $V_FILE " \
+    && pass "binary version matches VERSION ($V_FILE)" \
+    || fail "binary version != VERSION ($V_FILE): $("$BIN" version 2>/dev/null | head -n 1)"
+fi
+grep -q "v$V_FILE" CHANGELOG.md \
+  && pass "CHANGELOG mentions v$V_FILE" || fail "CHANGELOG has no v$V_FILE entry"
+
+# Browser-driver regression guard (PR #22 CI): the CDP wait loop must
+# wait for settings to load, not break on session+health alone and
+# assert settings while three concurrent prompt/login flows race.
+grep -q 'and settings_loaded(dom)' tests/browser-auth.sh \
+  && grep -q 'def settings_loaded' tests/browser-auth.sh \
+  && pass "browser-auth waits for settings-loaded condition" \
+  || fail "browser-auth wait loop does not include settings-loaded condition"
+
+# Strict-mode negative test: a mandatory operational group that
+# cannot run must FAIL under GG_STRICT=1 and report DEGRADED (not
+# PASS) without it. Fast: the group scripts check their engine
+# binary before building anything.
+if bash tests/strict-skip-negative.sh >/tmp/gak-strict-negative.log 2>&1; then
+  pass "strict-skip negative test (mandatory skip fails under GG_STRICT=1)"
+  cat /tmp/gak-strict-negative.log
+else
+  fail "strict-skip negative test"; cat /tmp/gak-strict-negative.log
+fi
+# GG-02/GG-05 regression: no plaintext backup without passphrase;
+# invalid sing-box config quarantined and regenerated on reinstall.
+if bash tests/backup-quarantine-regression.sh >/tmp/gak-backup-quarantine.log 2>&1; then
+  pass "backup/quarantine regression (GG-02/GG-05)"
+  cat /tmp/gak-backup-quarantine.log
+else
+  fail "backup/quarantine regression (GG-02/GG-05)"; cat /tmp/gak-backup-quarantine.log
+fi
 echo "----"
-[ "$FAIL" -eq 0 ] && echo "ALL TESTS PASSED" || echo "$FAIL TEST GROUP(S) FAILED"
+if [ "$FAIL" -ne 0 ]; then
+  echo "$FAIL TEST GROUP(S) FAILED"
+elif [ "$DEGRADED" = 1 ]; then
+  echo "DEGRADED -- mandatory coverage skipped (see SKIP-MANDATORY above); NOT all tests passed"
+else
+  echo "ALL TESTS PASSED"
+fi
 exit "$FAIL"

@@ -3,17 +3,27 @@
 # through Xray -> statsquery counters folded into users.json ->
 # cap/expiry revocation denies new connections, survives restart.
 # Requires: xray binary ($XRAY_BIN or xray in PATH), curl, python3.
-# Without xray it prints SKIP and exits 0 (never fakes a pass).
+# MANDATORY operational group: without xray it is SKIP-MANDATORY /
+# DEGRADED locally and a FAIL under GG_STRICT=1 (never a fake pass,
+# never silent green). Traffic here is tunnel-traffic (real bytes
+# through a VLESS inbound/outbound to a loopback target), not
+# panel-http.
 set -u
+# shellcheck disable=SC1091
+. "$(dirname "$0")/strict-lib.sh"
 export no_proxy= NO_PROXY= http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= all_proxy= ALL_PROXY=
 cd "$(dirname "$0")/.."
 XRAY_BIN="${XRAY_BIN:-$(command -v xray || true)}"
-if [ -z "$XRAY_BIN" ]; then echo "SKIP engine-traffic: no xray binary"; exit 0; fi
+if [ -z "$XRAY_BIN" ] || [ ! -x "$XRAY_BIN" ]; then
+  gg_mandatory_skip "engine-traffic" "no executable xray binary (XRAY_BIN=${XRAY_BIN:-unset}, xray not on PATH); tunnel-traffic/counters/revocation NOT verified" || exit 1
+  exit 0
+fi
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo build --release --manifest-path rust/Cargo.toml >/dev/null 2>&1 || { echo "FAIL build"; exit 1; }
 BIN=rust/target/release/grandgetta
 TMP="$(mktemp -d)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$TMP"' EXIT
-API=18085; VLESS=10444; TARGET=18081; SOCKS=11080
+# PID-derived ports: fixed ports collide with parallel local runs.
+P0=$((20000 + $$ % 20000)); API=$P0; VLESS=$((P0+1)); TARGET=$((P0+2)); SOCKS=$((P0+3))
 UUID=11111111-2222-4333-8444-555555555555
 cat > "$TMP/users.json" <<EOF
 {"users":[
@@ -73,7 +83,7 @@ if [ "${BYTES:-0}" -lt 100000 ]; then
   echo "FAIL engine-traffic: traffic through tunnel bytes=$BYTES"
   tail -n 5 "$TMP/xray.log" "$TMP/client.log"; exit 1
 fi
-echo "PASS real traffic through VLESS ($BYTES bytes downloaded)"
+echo "PASS tunnel-traffic -- real traffic through VLESS/Xray to loopback target ($BYTES bytes downloaded; not panel-http)"
 sync > "$TMP/sync1.json" || { echo "FAIL sync after traffic"; cat "$TMP/sync1.json"; exit 1; }
 python3 - "$TMP" <<'PY' || { echo "FAIL counter assertion"; exit 1; }
 import json,sys
@@ -98,7 +108,7 @@ sleep 1
 BYTES2="$(curl -s --max-time 10 --socks5 127.0.0.1:$SOCKS \
   -o /dev/null -w '%{size_download}' http://127.0.0.1:$TARGET/ || true)"
 [ "${BYTES2:-0}" -lt 100 ] || { echo "FAIL capped user still transfers ($BYTES2)"; exit 1; }
-echo "PASS cap revocation denies new traffic (live rmu + config)"
+echo "PASS tunnel-traffic -- cap revocation denies new tunnel traffic (live rmu + config)"
 # Restart engine from regenerated config: still denied (persistence).
 kill %2 2>/dev/null; sleep 1; patch_test_config
 "$XRAY_BIN" run -c "$TMP/xray.json" >"$TMP/xray2.log" 2>&1 &
@@ -106,5 +116,5 @@ sleep 2
 BYTES3="$(curl -s --max-time 10 --socks5 127.0.0.1:$SOCKS \
   -o /dev/null -w '%{size_download}' http://127.0.0.1:$TARGET/ || true)"
 [ "${BYTES3:-0}" -lt 100 ] || { echo "FAIL capped user back after restart"; exit 1; }
-echo "PASS revocation persists across engine restart"
+echo "PASS tunnel-traffic -- revocation persists across engine restart"
 echo "ALL ENGINE-TRAFFIC TESTS PASSED"

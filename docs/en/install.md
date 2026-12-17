@@ -28,7 +28,7 @@ bash scripts/gak_user_mode.sh stop
 ```
 One-liner works too (the repo files are fetched under your home):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tastk90/grandgetta/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tastk90/grandgetta/v1.0.8/install.sh | bash
 ```
 Everything lives in `~/.gak-panel` and the panel listens on
 `http://127.0.0.1:12053` (change with `GAK_PANEL_PORT`; for an external

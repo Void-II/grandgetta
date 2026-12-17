@@ -299,15 +299,9 @@ pub fn canonical(j: &J) -> String {
     }
 }
 pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
-    let mut k = if key.len() > 64 { let h = sha256_hex(key);
-        (0..32).map(|i| u8::from_str_radix(&h[2*i..2*i+2], 16).unwrap()).collect::<Vec<_>>() }
-        else { key.to_vec() };
-    k.resize(64, 0);
-    let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
-    let opad: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
-    let inner_hex = sha256_hex(&[ipad, msg.to_vec()].concat());
-    let inner: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&inner_hex[2*i..2*i+2], 16).unwrap()).collect();
-    sha256_hex(&[opad, inner].concat())
+    let mut h = HmacSha256::new(key);
+    h.update(msg);
+    h.finalize_hex()
 }
 fn hex_bytes(h: &str) -> Vec<u8> {
     (0..h.len()/2).filter_map(|i| u8::from_str_radix(&h[2*i..2*i+2], 16).ok()).collect()
@@ -798,6 +792,15 @@ pub fn to_singbox(links: &[String], privacy: bool, ultra: Option<&str>) -> J {
 /// JSON) merged in, all of them in the auto urltest group.
 pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
                        extra_outbounds: &[J], auto_interval_secs: u64) -> J {
+    to_singbox_opts_meta(links, privacy, ultra, extra_outbounds, auto_interval_secs).0
+}
+/// Engine config + Grandgetta metadata as SEPARATE documents. sing-box
+/// 1.14 rejects unknown top-level fields, so `_grandgetta`,
+/// `_unsupported` and `_ultra_option` must never ride inside the
+/// engine JSON; callers surface the metadata separately (stderr /
+/// --meta-out / sidecar file).
+pub fn to_singbox_opts_meta(links: &[String], privacy: bool, ultra: Option<&str>,
+                       extra_outbounds: &[J], auto_interval_secs: u64) -> (J, J) {
     let ultra_on = ultra.map(|m| m != "off").unwrap_or(false);
     // Unique tags are mandatory: duplicate/empty names would make the
     // selector/urltest groups point at the wrong (or a missing) outbound.
@@ -814,6 +817,17 @@ pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
         if privacy && matches!(info.kind.as_str(), "socks" | "socks5" | "http") {
             unsupported.push(obj(vec![("name", J::s(&info.name)), ("kind", J::s(&info.kind)),
                 ("why", J::s("plain proxy excluded by privacy mode"))]));
+            continue;
+        }
+        // Privacy means encrypted to the server with certificate
+        // verification: VLESS/VMess without TLS/Reality and any
+        // insecure=1 link are excluded, never silently downgraded.
+        if privacy && ((matches!(info.kind.as_str(), "vless" | "vmess")
+                && !matches!(info.query.get("security").map(|v| v.as_str()),
+                             Some("tls") | Some("reality")))
+            || info.query.get("insecure").map(|v| v.as_str()) == Some("1")) {
+            unsupported.push(obj(vec![("name", J::s(&info.name)), ("kind", J::s(&info.kind)),
+                ("why", J::s("unencrypted or insecure-TLS link excluded by privacy mode"))]));
             continue;
         }
         let base_name = if info.name.trim().is_empty() { format!("{}-{}:{}", info.kind, info.host, info.port) }
@@ -835,7 +849,12 @@ pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
             let ty = raw.get("type").map(|t| t.as_str().to_string()).unwrap_or_default();
             let tls_ok = raw.get("tls").and_then(|t| t.get("enabled"))
                 .map(|v| v.as_bool()).unwrap_or(false);
-            let plain = matches!(ty.as_str(), "direct" | "socks" | "http" | "block")
+            let detour_direct = raw.get("detour").map(|d| d.as_str()) == Some("direct");
+            let tls_insecure = raw.get("tls").and_then(|t| t.get("insecure"))
+                .map(|v| v.as_bool()).unwrap_or(false);
+            let plain = matches!(ty.as_str(),
+                    "direct" | "socks" | "http" | "block" | "selector" | "urltest" | "dns")
+                || detour_direct || tls_insecure
                 || (matches!(ty.as_str(), "vless" | "vmess" | "trojan") && !tls_ok);
             if plain {
                 unsupported.push(obj(vec![
@@ -880,14 +899,19 @@ pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
     // DNS via "proxy" (layer 1 only) would leak every destination domain
     // to the first server owner — exactly what ultra exists to prevent.
     let dns_detour = if (privacy || ultra_on) && tags.is_empty() { "block" } else if ultra_on { "ultra" } else { "proxy" };
+    // sing-box >= 1.12 DNS server format (legacy `address` form was
+    // removed in 1.14): typed servers with server/path fields.
+    let doh = |detour: &str| obj(vec![("type", J::s("https")), ("tag", J::s("remote")),
+        ("server", J::s("1.1.1.1")), ("path", J::s("/dns-query")),
+        ("detour", J::s(detour))]);
     let dns = if privacy || ultra_on {
-        obj(vec![("servers", J::Arr(vec![obj(vec![("tag", J::s("remote")),
-            ("address", J::s("https://1.1.1.1/dns-query")), ("detour", J::s(dns_detour))])])),
+        obj(vec![("servers", J::Arr(vec![doh(dns_detour)])),
             ("final", J::s("remote")), ("strategy", J::s("prefer_ipv4"))])
     } else {
         obj(vec![("servers", J::Arr(vec![
-            obj(vec![("tag", J::s("remote")), ("address", J::s("https://1.1.1.1/dns-query")), ("detour", J::s("proxy"))]),
-            obj(vec![("tag", J::s("local")), ("address", J::s("local")), ("detour", J::s("direct"))])])),
+            doh("proxy"),
+            obj(vec![("type", J::s("local")), ("tag", J::s("local")),
+                ("detour", J::s("direct"))])])),
             ("final", J::s("remote")), ("strategy", J::s("prefer_ipv4"))])
     };
     let mut rules = Vec::new();
@@ -905,10 +929,12 @@ pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
             ("listen", J::s("127.0.0.1")), ("listen_port", J::Num(2080.0))])])),
         ("outbounds".into(), J::Arr(all)),
         ("route".into(), obj(vec![("final", J::s("proxy")),
+            ("default_domain_resolver", J::s("remote")),
             ("auto_detect_interface", J::Bool(true)), ("rules", J::Arr(rules))])),
     ];
+    let mut meta: Vec<(String, J)> = Vec::new();
     if !unsupported.is_empty() {
-        cfg.push(("_unsupported".into(), J::Arr(unsupported)));
+        meta.push(("_unsupported".into(), J::Arr(unsupported)));
     }
     if let Some(mode) = ultra.filter(|m| *m != "off") {
         if let Ok(u) = singbox_ultra(mode, true, true) {
@@ -921,7 +947,7 @@ pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
             if let Some(J::Obj(route)) = cfg.iter_mut().find(|(k, _)| k == "route").map(|(_, v)| v) {
                 for (k, v) in route.iter_mut() { if k == "final" { *v = J::s("ultra"); } }
             }
-            cfg.push(("_ultra_option".into(), obj(vec![("option", J::s("ultra")),
+            meta.push(("_ultra_option".into(), obj(vec![("option", J::s("ultra")),
                 ("default", J::Bool(false)), ("mode", J::s(mode)),
                 ("fail_closed", J::Bool(true)), ("blocked", J::Bool(false))])));
         }
@@ -931,9 +957,9 @@ pub fn to_singbox_opts(links: &[String], privacy: bool, ultra: Option<&str>,
         // DNS, routing) — hashing only outbound names would let a server
         // owner swap destinations/keys without changing the fingerprint.
         let signed = signed_version(&J::Obj(cfg.clone()));
-        cfg.push(("_grandgetta".into(), signed));
+        meta.push(("_grandgetta".into(), signed));
     }
-    J::Obj(cfg)
+    (J::Obj(cfg), J::Obj(meta))
 }
 pub fn to_clash(links: &[String], privacy: bool) -> String {
     to_clash_opts(links, privacy, "", &[], 60)
@@ -1159,24 +1185,193 @@ fn raw_extras(args: &[String]) -> Result<(Vec<J>, String, Vec<String>), String> 
     Ok((singbox_extra, clash_yaml, clash_names))
 }
 /// GG-03: generated configs carry keys/UUIDs — always 0600 regardless
-/// of umask (create with mode, then chmod to cover pre-existing files).
+/// of umask. Written ATOMICALLY: unpredictable O_EXCL temp file in the
+/// same directory, fsync, rename over the target, fsync the directory.
+/// Truncating the live config in place meant a kill/power loss (or an
+/// engine restart racing the write) left a torn JSON the engine then
+/// refused to load; rename also replaces a planted symlink instead of
+/// following it to its target.
 pub fn write_secret_file(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let mut last_err = String::new();
+    for _ in 0..16 {
+        let tmp = dir.join(format!(".{name}.tmp-{}-{}", std::process::id(), token_urlsafe(9)));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
+        let mut f = match opts.open(&tmp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("write {}: {e}", path.display())),
+        };
+        let staged = (|| -> Result<(), String> {
+            f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+            f.sync_all().map_err(|e| e.to_string())?;
+            drop(f);
+            #[cfg(unix)]
+            { use std::os::unix::fs::PermissionsExt;
+              std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+                  .map_err(|e| e.to_string())?; }
+            std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+            // Durability of the rename itself (power loss): best-effort
+            // directory fsync; some filesystems refuse it.
+            #[cfg(unix)]
+            { if let Ok(d) = std::fs::File::open(&dir) { let _ = d.sync_all(); } }
+            Ok(())
+        })();
+        match staged {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                last_err = e;
+                break;
+            }
+        }
+    }
+    Err(format!("write {}: {last_err}", path.display()))
+}
+
+/// Inter-process advisory lock for read-modify-write files shared by
+/// the panel process and the engine-sync process (users.json). Without
+/// it, a panel edit and a traffic sync can interleave and silently
+/// drop each other's changes.
+///
+/// Unix: flock(2) on `<file>.lock`. The kernel releases the lock when
+/// the holder's fd closes for ANY reason — normal exit, panic, crash
+/// or SIGKILL — so a dead holder can never wedge the panel (the old
+/// O_EXCL lock file survived SIGKILL and blocked everyone until a
+/// 60s stale timeout). The lock file itself is never unlinked:
+/// unlinking while another process waits would let two processes
+/// lock two different inodes. Waiters spin up to ~10s, then error.
+/// Non-Unix fallback keeps the O_EXCL scheme.
+pub struct FileLock {
+    #[cfg(unix)] _file: std::fs::File,
+    #[cfg(not(unix))] path: PathBuf,
+}
+#[cfg(not(unix))]
+impl Drop for FileLock {
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.path); }
+}
+pub fn lock_file_for(file: &Path) -> Result<FileLock, String> {
+    let mut lock_os = file.as_os_str().to_os_string();
+    lock_os.push(".lock");
+    let lock_path = PathBuf::from(lock_os);
+    if let Some(dir) = lock_path.parent() {
+        if !dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true)
-            .mode(0o600).open(path)
-            .map_err(|e| format!("write {}: {e}", path.display()))?;
-        f.write_all(text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("chmod {}: {e}", path.display()))?;
-        Ok(())
+        use std::os::unix::io::AsRawFd;
+        extern "C" { fn flock(fd: i32, operation: i32) -> i32; }
+        const LOCK_EX: i32 = 2;
+        const LOCK_NB: i32 = 4;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true);
+        #[cfg(unix)]
+        { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
+        let f = opts.open(&lock_path)
+            .map_err(|e| format!("lock {}: {e}", lock_path.display()))?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            // SAFETY: f is a valid open fd for the whole call.
+            if unsafe { flock(f.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
+                return Ok(FileLock { _file: f });
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted { continue; }
+            if err.kind() != std::io::ErrorKind::WouldBlock {
+                return Err(format!("lock {}: {err}", lock_path.display()));
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(format!("{} is locked by another process; retry shortly",
+                    file.display()));
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
     #[cfg(not(unix))]
-    { std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display())) }
+    {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+                Ok(mut f) => {
+                    use std::io::Write as _;
+                    let _ = writeln!(f, "{}", std::process::id());
+                    return Ok(FileLock { path: lock_path });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = std::fs::metadata(&lock_path)
+                        .and_then(|m| m.modified()).ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .map(|d| d > Duration::from_secs(60)).unwrap_or(false);
+                    if stale { let _ = std::fs::remove_file(&lock_path); continue; }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(format!("{} is locked by another process; retry shortly",
+                            file.display()));
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => return Err(format!("lock {}: {e}", lock_path.display())),
+            }
+        }
+    }
 }
+
+/// Parse + validate a users.json body. Schema violations (missing or
+/// non-array `users`, non-object entries, empty/duplicate names,
+/// duplicate UUIDs) are ERRORS, never an empty user list: treating a
+/// corrupt database as "no users" lets the next store erase everyone.
+pub fn parse_users_json(text: &str) -> Result<Vec<J>, String> {
+    let j = parse_json(text)?;
+    let arr = match j.get("users") {
+        Some(J::Arr(a)) => a.clone(),
+        _ => return Err("users file: missing users[] array".into()),
+    };
+    let mut names = std::collections::BTreeSet::new();
+    let mut uuids = std::collections::BTreeSet::new();
+    for u in &arr {
+        if !matches!(u, J::Obj(_)) {
+            return Err("users file: entry is not an object".into());
+        }
+        let name = u.get("name").map(|v| v.as_str()).unwrap_or("");
+        if name.is_empty() {
+            return Err("users file: entry with empty name".into());
+        }
+        if !names.insert(name.to_string()) {
+            return Err(format!("users file: duplicate user name {name}"));
+        }
+        if let Some(uuid) = u.get("uuid").map(|v| v.as_str()).filter(|v| !v.is_empty()) {
+            if !uuids.insert(uuid.to_string()) {
+                return Err("users file: duplicate uuid".into());
+            }
+        }
+    }
+    Ok(arr)
+}
+/// A quarantined corrupt users file (`users.json.corrupt.*`) next to a
+/// MISSING users.json means recovery is required: the database existed
+/// and was damaged, so "file not found" must not become a fresh empty
+/// installation that overwrites the evidence (and every account).
+pub fn users_recovery_required(path: &Path) -> Option<PathBuf> {
+    if path.exists() { return None; }
+    let dir = path.parent()?;
+    let prefix = format!("{}.corrupt.",
+        path.file_name()?.to_string_lossy());
+    std::fs::read_dir(dir).ok()?.flatten()
+        .map(|e| e.path())
+        .find(|p| p.file_name().map(|n| n.to_string_lossy().starts_with(&prefix))
+            .unwrap_or(false))
+}
+
 pub fn gen_run(args: &[String]) -> i32 {
     // Unlimited inputs, any style: repeated --link/--sub-file/--sub,
     // --stdin, plus raw sing-box JSON / Clash YAML extras. Nothing is
@@ -1199,20 +1394,28 @@ pub fn gen_run(args: &[String]) -> i32 {
     let mut written = Vec::new();
     #[cfg(unix)]
     { use std::os::unix::fs::PermissionsExt;
-      let _ = std::fs::set_permissions(&out_dir, std::fs::Permissions::from_mode(0o700)); }
+      // GG-58: generated configs carry keys; if the output dir
+      // cannot be made private, say so instead of writing anyway.
+      if let Err(e) = std::fs::set_permissions(&out_dir, std::fs::Permissions::from_mode(0o700)) {
+          eprintln!("gen: cannot chmod 700 {}: {e}", out_dir.display()); return 1;
+      } }
     let mut write_out = |path: PathBuf, text: &str| -> Result<(), String> {
         write_secret_file(&path, text)?;
         written.push(path);
         Ok(())
     };
     if !links.is_empty() || !singbox_extra.is_empty() || !clash_names.is_empty() {
-        let sb = to_singbox_opts(&links, privacy, arg(args, "--ultra"), &singbox_extra, interval);
-        let unsupported = sb.get("_unsupported").map(|u| u.as_arr().len()).unwrap_or(0);
+        let (sb, sb_meta) = to_singbox_opts_meta(&links, privacy, arg(args, "--ultra"), &singbox_extra, interval);
+        let unsupported = sb_meta.get("_unsupported").map(|u| u.as_arr().len()).unwrap_or(0);
         if unsupported > 0 {
-            eprintln!("gen: {unsupported} config(s) not usable in sing-box (listed in _unsupported); Clash output keeps what it can");
+            eprintln!("gen: {unsupported} config(s) not usable in sing-box (listed in sing-box.meta.json _unsupported); Clash output keeps what it can");
             if has(args, "--strict") { eprintln!("gen: --strict: refusing partial output"); return 2; }
         }
         if let Err(e) = write_out(out_dir.join("sing-box.json"), &sb.render()) {
+            eprintln!("gen: {e}"); return 1;
+        }
+        // Grandgetta metadata lives in a sidecar, never in engine JSON.
+        if let Err(e) = write_out(out_dir.join("sing-box.meta.json"), &sb_meta.render()) {
             eprintln!("gen: {e}"); return 1;
         }
         let clash = to_clash_opts(&links, privacy, &clash_yaml, &clash_names, interval);
@@ -1314,8 +1517,13 @@ pub fn configs_run(args: &[String]) -> i32 {
     let rendered: Result<String, String> = match format {
         "clash" | "mihomo" => Ok(to_clash_opts(&links, privacy, &clash_yaml, &clash_names, interval)),
         "singbox" | "sing-box" => {
-            let sb = to_singbox_opts(&links, privacy, arg(args, "--ultra"), &singbox_extra, interval);
-            let unsupported = sb.get("_unsupported").map(|u| u.as_arr().len()).unwrap_or(0);
+            let (sb, sb_meta) = to_singbox_opts_meta(&links, privacy, arg(args, "--ultra"), &singbox_extra, interval);
+            if let Some(meta_out) = arg(args, "--meta-out") {
+                if let Err(e) = std::fs::write(meta_out, sb_meta.render()) {
+                    eprintln!("configs: write {meta_out}: {e}");
+                }
+            }
+            let unsupported = sb_meta.get("_unsupported").map(|u| u.as_arr().len()).unwrap_or(0);
             if unsupported > 0 && has(args, "--strict") {
                 Err(format!("{unsupported} config(s) cannot run in sing-box (e.g. XHTTP); --strict refuses partial output — use --format clash for the full set"))
             } else { Ok(sb.render()) }
@@ -1348,7 +1556,7 @@ pub fn configs_run(args: &[String]) -> i32 {
     match rendered {
         Ok(text) => {
             if let Some(out) = arg(args, "--out") {
-                match std::fs::write(out, &text) {
+                match write_secret_file(Path::new(out), &text) {
                     Ok(()) => { println!("wrote {out} ({} configs, AUTO {}s)",
                         links.len() + singbox_extra.len() + clash_names.len(), interval); 0 }
                     Err(e) => { eprintln!("configs: write {out}: {e}"); 1 }
@@ -1510,7 +1718,10 @@ pub fn apply_run(args: &[String]) -> i32 {
                 }
                 #[cfg(unix)]
                 if let Ok(meta) = std::fs::metadata(&p) {
-                    let _ = std::fs::set_permissions(&tmp, meta.permissions());
+                    // GG-58: silently dropping the original mode can
+                    // widen a 0600 secret file to the tmp default.
+                    std::fs::set_permissions(&tmp, meta.permissions())
+                        .map_err(|e| format!("chmod {}: {e}", tmp.display()))?;
                 }
                 std::fs::rename(&tmp, &p).map_err(|e| {
                     let _ = std::fs::remove_file(&tmp);
@@ -1617,9 +1828,22 @@ pub fn boot_cfg(args: &[String]) -> BootCfg {
 /// totalGB is a per-inbound backstop in 3x-ui (each inbound counts
 /// separately); the aggregate cap is enforced by `engine-sync`
 /// folding trusted engine counters across inbounds/users.
+/// GG-57: a malformed numeric setting must never silently become
+/// 0 (= "no cap" / "no expiry"). Warn loudly; the safe fallback for
+/// a volume cap is the caller's explicit default, named in the log.
+pub fn env_num_warn(name: &str, raw: &str) -> Option<f64> {
+    match raw.trim().parse::<f64>() {
+        Ok(n) if n.is_finite() && n >= 0.0 => Some(n),
+        _ => {
+            eprintln!("WARNING: {name}={raw:?} is not a valid non-negative number — ignoring it; fix the setting, caps/expiry from it are NOT in effect");
+            None
+        }
+    }
+}
 fn make_client(sub_id: &str, email: &str) -> J {
-    let gb: f64 = env_or("GAK_USER_GB", "0").parse().unwrap_or(0.0);
-    let days: i64 = env_or("GAK_USER_DAYS", "0").parse().unwrap_or(0);
+    let gb: f64 = env_num_warn("GAK_USER_GB", &env_or("GAK_USER_GB", "0")).unwrap_or(0.0);
+    let days: i64 = env_num_warn("GAK_USER_DAYS", &env_or("GAK_USER_DAYS", "0"))
+        .map(|n| n as i64).unwrap_or(0);
     let expiry = if days > 0 { (now_s() as i64 + days * 86400) * 1000 } else { 0 };
     obj(vec![("id", J::s(&uuid4())), ("email", J::s(email)), ("limitIp", J::Num(0.0)),
         ("totalGB", J::Num(if gb > 0.0 { gb * 1073741824.0 } else { 0.0 })),
@@ -1705,7 +1929,8 @@ pub fn build_inbounds(cfg: &BootCfg, privk: &str, pubk: &str, sub_id: &str, tor_
     // SOCKS/HTTP accounts have no per-user cap in 3x-ui: when a volume
     // cap is configured they would bypass it, so they are omitted
     // unless the operator explicitly accepts uncapped inbounds.
-    let cap_set = env_or("GAK_USER_GB", "0").parse::<f64>().unwrap_or(0.0) > 0.0;
+    let cap_set = env_num_warn("GAK_USER_GB", &env_or("GAK_USER_GB", "0"))
+        .map(|n| n > 0.0).unwrap_or(false);
     let uncapped_ok = env_or("GAK_ALLOW_UNCAPPED", "") == "1";
     if proto_on("socks") && proto_on("http_proxy") && env_or("GAK_PROXY", "1") != "0" && !cfg.privacy
         && (!cap_set || uncapped_ok) {
@@ -1825,27 +2050,22 @@ fn panel_call(base: &str, token: &str, method: &str, path: &str, payload: Option
         raw.extend_from_slice(&buf[..n]);
         if raw.len() > 8 * 1024 * 1024 { return Err("panel response too large".into()); }
     }
-    let text = String::from_utf8_lossy(&raw).into_owned();
-    let (head, body) = text.split_once("\r\n\r\n").ok_or("bad panel HTTP response")?;
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")
+        .ok_or("bad panel HTTP response")?;
+    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let body = &raw[split + 4..];
     let status: u16 = head.split_whitespace().nth(1)
         .and_then(|c| c.parse().ok()).unwrap_or(0);
     if !(200..300).contains(&status) {
         return Err(format!("panel HTTP {status} for {path}"));
     }
     let json_part = if head.to_lowercase().contains("transfer-encoding: chunked") {
-        // Proper de-chunking (hex size lines), not line-skipping.
-        let mut out = String::new(); let mut rest = body;
-        loop {
-            let (size_line, tail) = rest.split_once("\r\n").ok_or("bad chunked panel body")?;
-            let size = usize::from_str_radix(size_line.split(';').next().unwrap_or("").trim(), 16)
-                .map_err(|_| "bad chunk size")?;
-            if size == 0 { break; }
-            if tail.len() < size { return Err("truncated chunked panel body".into()); }
-            out.push_str(&tail[..size]);
-            rest = tail[size..].strip_prefix("\r\n").ok_or("bad chunk terminator")?;
-        }
-        out
-    } else { body.to_string() };
+        // GG-56: de-chunk on bytes (chunk sizes are byte counts;
+        // slicing text panics on a split multibyte character).
+        let decoded = checker::decode_chunked_bytes(body)
+            .ok_or("bad chunked panel body")?;
+        String::from_utf8_lossy(&decoded).into_owned()
+    } else { String::from_utf8_lossy(body).into_owned() };
     parse_json(json_part.trim()).map_err(|e| format!("panel response parse: {e}"))
 }
 /// Reuse the subscription id already on the panel so re-running bootstrap
@@ -1923,6 +2143,12 @@ pub fn managed_plain_inbounds(existing: &[J], brand: &str) -> Vec<(i64, String)>
         } else { None }
     }).collect()
 }
+/// GG-52/53: destructive/dependent follow-up steps (deleting the
+/// old plain inbounds for privacy, merging routing) may run ONLY
+/// after every planned inbound was created successfully. Running
+/// them after a failure deletes the working old setup or rewrites
+/// routing for inbounds that do not exist.
+pub fn bootstrap_followups_allowed(failed: &[String]) -> bool { failed.is_empty() }
 pub fn bootstrap_run(args: &[String]) -> i32 {
     let cfg = boot_cfg(args);
     let tor_on = cfg.tor_cc != "OFF" && (has(args, "--plan") || service_active("tor"));
@@ -2033,24 +2259,9 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
     }
     let (mut created, mut skipped, mut failed) = (Vec::new(), Vec::new(), Vec::new());
     let mut created_ids: Vec<i64> = Vec::new();
-    // Privacy turned on after a plain install: the old SOCKS/HTTP
-    // inbounds are still live on the panel. Remove them; omitting them
-    // from the new plan does not close them.
-    if cfg.privacy {
-        for (id, remark) in managed_plain_inbounds(&existing, &cfg.brand) {
-            if id <= 0 {
-                failed.push(format!("{remark}: plain inbound has no panel id — delete it manually (privacy)"));
-                continue;
-            }
-            match panel_call(&base, &token, "POST", &format!("inbounds/del/{id}"), None) {
-                Ok(res) if res.get("success").map(|v| v.as_bool()).unwrap_or(false) =>
-                    println!("Removed plain inbound (privacy): {remark}"),
-                Ok(res) => failed.push(format!("{remark}: could not delete plain inbound: {}",
-                    res.get("msg").map(|v| v.as_str()).unwrap_or("unknown"))),
-                Err(e) => failed.push(format!("{remark}: could not delete plain inbound: {e}")),
-            }
-        }
-    }
+    // GG-52: plain-inbound removal for privacy is DEFERRED until
+    // every replacement inbound exists (see below). Deleting first
+    // left the user with nothing when creation then failed.
     for payload in &plan {
         let remark = payload.get("remark").unwrap().as_str().to_string();
         match classify_inbound(payload, &existing) {
@@ -2058,28 +2269,20 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
             InboundMatch::Conflict(why) => { failed.push(why); continue; }
             InboundMatch::New => {}
         }
-        // Strip Grandgetta side fields (WG client key) before POST;
-        // persist the client key to a 0600 file for the operator.
+        // Strip Grandgetta side fields (WG client key) before POST.
+        // GG-55: the client private key is persisted ONLY after the
+        // inbound was actually created — writing it first left a
+        // live-looking key file for an inbound that may not exist,
+        // and a write failure still created the inbound without
+        // the operator ever seeing the key.
         let mut payload = payload.clone();
+        let mut wg_client_key: Option<(String, String)> = None;
         if let J::Obj(m) = &mut payload {
             let client_key = m.iter().find(|(k, _)| k == "grandgettaClientPrivateKey")
                 .map(|(_, v)| v.as_str().to_string());
             let server_pub = m.iter().find(|(k, _)| k == "grandgettaServerPublicKey")
-                .map(|(_, v)| v.as_str().to_string());
-            if let Some(ck) = client_key {
-                let dir = expand_home("~/.gak-panel");
-                let _ = std::fs::create_dir_all(&dir);
-                #[cfg(unix)]
-                { use std::os::unix::fs::PermissionsExt;
-                  let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)); }
-                let f = dir.join("wireguard-client.txt");
-                let body = format!("client_private_key={ck}\nserver_public_key={}\nallowed_ips=10.66.66.2/32\n",
-                    server_pub.unwrap_or_default());
-                match write_secret_file(&f, &body) {
-                    Ok(()) => println!("WireGuard client key written to {} (0600)", f.display()),
-                    Err(e) => failed.push(format!("wireguard client key file: {e}")),
-                }
-            }
+                .map(|(_, v)| v.as_str().to_string()).unwrap_or_default();
+            if let Some(ck) = client_key { wg_client_key = Some((ck, server_pub)); }
             m.retain(|(k, _)| !k.starts_with("grandgetta"));
         }
         match panel_call(&base, &token, "POST", "inbounds/add", Some(&payload)) {
@@ -2089,6 +2292,26 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
                     created_ids.push(id);
                 }
                 created.push(remark);
+                if let Some((ck, server_pub)) = wg_client_key {
+                    let dir = expand_home("~/.gak-panel");
+                    let key_write = (|| -> Result<PathBuf, String> {
+                        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                        #[cfg(unix)]
+                        { use std::os::unix::fs::PermissionsExt;
+                          // GG-58: a key dir that cannot be made
+                          // private is a failure, not a shrug.
+                          std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                              .map_err(|e| format!("chmod 700 {}: {e}", dir.display()))?; }
+                        let f = dir.join("wireguard-client.txt");
+                        let body = format!("client_private_key={ck}\nserver_public_key={server_pub}\nallowed_ips=10.66.66.2/32\n");
+                        write_secret_file(&f, &body)?;
+                        Ok(f)
+                    })();
+                    match key_write {
+                        Ok(f) => println!("WireGuard client key written to {} (0600)", f.display()),
+                        Err(e) => failed.push(format!("wireguard client key file: {e}")),
+                    }
+                }
             }
             Ok(res) => failed.push(format!("{remark}: {}",
                 res.get("msg").map(|v| v.as_str()).unwrap_or("unknown"))),
@@ -2097,11 +2320,42 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
     }
     println!("Created: {}", if created.is_empty() { "none".into() } else { created.join(", ") });
     println!("Skipped (already existed): {}", if skipped.is_empty() { "none".into() } else { skipped.join(", ") });
+    // GG-52: only now — replacements proven created — may the old
+    // plain SOCKS/HTTP inbounds be removed for privacy. If creation
+    // failed, the old setup stays exactly as it was.
+    let mut plain_delete_failed = false;
+    if cfg.privacy && bootstrap_followups_allowed(&failed) {
+        for (id, remark) in managed_plain_inbounds(&existing, &cfg.brand) {
+            if id <= 0 {
+                plain_delete_failed = true;
+                failed.push(format!("{remark}: plain inbound has no panel id — delete it manually (privacy)"));
+                continue;
+            }
+            match panel_call(&base, &token, "POST", &format!("inbounds/del/{id}"), None) {
+                Ok(res) if res.get("success").map(|v| v.as_bool()).unwrap_or(false) =>
+                    println!("Removed plain inbound (privacy): {remark}"),
+                Ok(res) => { plain_delete_failed = true;
+                    failed.push(format!("{remark}: could not delete plain inbound: {}",
+                        res.get("msg").map(|v| v.as_str()).unwrap_or("unknown"))); }
+                Err(e) => { plain_delete_failed = true;
+                    failed.push(format!("{remark}: could not delete plain inbound: {e}")); }
+            }
+        }
+    } else if cfg.privacy && !managed_plain_inbounds(&existing, &cfg.brand).is_empty() {
+        eprintln!("privacy: plain inbounds NOT removed because inbound creation failed — old setup left untouched");
+    }
     for f in &failed { println!("FAILED {f} (adapt payload to this panel version, re-run — idempotent)"); }
     // Transactional: if any inbound failed after creating others,
     // roll back the ones this run created (unless operator keeps
     // partial state explicitly). Pre-existing inbounds are untouched.
-    if !failed.is_empty() && !created_ids.is_empty()
+    // Exception: when plain-inbound deletion partially failed, the
+    // new encrypted inbounds are the only working setup left —
+    // rolling them back would strand the user, so keep them and
+    // report INCOMPLETE instead.
+    if plain_delete_failed && !created_ids.is_empty() {
+        eprintln!("privacy cleanup incomplete: keeping the new encrypted inbounds (rolling them back would leave no working setup); delete the plain inbounds manually");
+    }
+    if !failed.is_empty() && !created_ids.is_empty() && !plain_delete_failed
         && env_or("GAK_BOOTSTRAP_KEEP_PARTIAL", "") != "1" {
         let mut rb_failed = Vec::new();
         for id in &created_ids {
@@ -2117,11 +2371,16 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
             eprintln!("ROLLBACK INCOMPLETE: could not delete created inbound id(s) {rb_failed:?} — delete manually on the panel");
         }
     }
-    // routing merge attempts
+    // GG-53: routing changes must not continue after a failed
+    // bootstrap — merging Tor/WARP/privacy rules for inbounds that
+    // failed to create rewrites a working panel config for nothing.
     let (outbounds, rules) = routing_additions(tor_on, cfg.warp, cfg.privacy, cfg.allow_http);
     let routing_required = !(outbounds.is_empty() && !cfg.privacy);
     let mut routing_applied = !routing_required;
-    if !routing_required {
+    if !bootstrap_followups_allowed(&failed) {
+        eprintln!("routing NOT touched: bootstrap had {} failed step(s)", failed.len());
+        routing_applied = false;
+    } else if !routing_required {
         println!("no exits enabled — routing untouched");
     } else {
         let mut applied = false;
@@ -2345,7 +2604,7 @@ fn agent_status(online: bool) -> J {
         .and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<f64>().ok()))
         .map(|v| J::Num(v / 1024.0)).unwrap_or(J::Null);
     let mut services = Vec::new();
-    for s in ["x-ui", "tor", "gak-mtproto", "gak-dns", "haproxy", "nginx"] {
+    for s in ["x-ui", "grandgetta", "sing-box", "xray", "tor", "gak-mtproto", "gak-dns", "haproxy", "nginx"] {
         let state = if !which("systemctl") { "unknown(no systemd)".to_string() }
             else { std::process::Command::new("systemctl").args(["is-active", s]).output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -2353,7 +2612,10 @@ fn agent_status(online: bool) -> J {
         services.push((s.to_string(), J::s(&state)));
     }
     let mut ports = Vec::new();
-    for p in [443u16, 1080, 2081, 5353, 8446, 9050] {
+    // Root ports AND no-root ports (panel 12053, Reality 18443,
+    // standalone panel 8787): a healthy no-root install must not
+    // report "no panel port answers".
+    for p in [443u16, 1080, 2081, 5353, 8446, 9050, 12053, 18443, 8787] {
         ports.push((p.to_string(), J::Bool(
             tcp_probe("127.0.0.1", p, Duration::from_millis(400)).0)));
     }
@@ -2369,6 +2631,11 @@ fn agent_status(online: bool) -> J {
         }));
     }
     J::Obj(m)
+}
+/// GG-48: overall health is true only with engine evidence AND no
+/// known problems. A live panel alone never reads healthy.
+pub fn agent_health_healthy(engine_up: bool, no_problems: bool) -> bool {
+    engine_up && no_problems
 }
 pub fn agent_run(args: &[String]) -> i32 {
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("");
@@ -2446,11 +2713,24 @@ pub fn agent_run(args: &[String]) -> i32 {
         "health" => {
             let st = agent_status(has(args, "--online"));
             let mut problems: Vec<J> = Vec::new(); let mut fixes: Vec<J> = Vec::new();
-            let xui = st.get("services").and_then(|s| s.get("x-ui"))
+            let svc = |name: &str| st.get("services").and_then(|s| s.get(name))
                 .map(|v| v.as_str().to_string()).unwrap_or_default();
-            if xui != "active" && xui != "unknown(no systemd)" {
-                problems.push(J::s("سرویس پنل (x-ui) فعال نیست"));
-                fixes.push(J::s("systemctl status x-ui ← لاگ را ببین؛ gakctl.sh restart"));
+            let port_up = |p: &str| st.get("ports_listening_local")
+                .and_then(|m| m.get(p)).map(|v| v.as_bool()).unwrap_or(false);
+            // GG-48: a listening PANEL port (8787/12053) is not a
+            // healthy VPN. Health requires engine evidence: an
+            // active engine service or a Reality/engine port.
+            // Tor alone listening is not health either.
+            let engine_up = svc("x-ui") == "active" || svc("grandgetta") == "active"
+                || svc("sing-box") == "active" || svc("xray") == "active"
+                || port_up("443") || port_up("18443");
+            let panel_up = engine_up || port_up("12053") || port_up("8787");
+            if !panel_up {
+                problems.push(J::s("پنل/موتور فعال نیست (نه x-ui روت، نه پورت‌های no-root)"));
+                fixes.push(J::s("systemctl status x-ui یا gak_user_mode.sh status ← لاگ را ببین"));
+            } else if !engine_up {
+                problems.push(J::s("فقط پنل بالاست؛ موتور VPN (x-ui/sing-box/xray یا پورت Reality) در دسترس نیست"));
+                fixes.push(J::s("موتور را روشن کن: systemctl status x-ui sing-box xray یا gak_user_mode.sh status"));
             }
             if let Some(J::Num(avail)) = st.get("ram_mb").and_then(|r| r.get("available")) {
                 if *avail < 150.0 {
@@ -2462,15 +2742,14 @@ pub fn agent_run(args: &[String]) -> i32 {
                 problems.push(J::s("دیسک تقریباً پر است (<1GB آزاد)"));
                 fixes.push(J::s("لاگ‌ها و بک‌آپ‌های قدیمی را پاک کن"));
             }
-            let any_port = st.get("ports_listening_local")
-                .map(|p| if let J::Obj(m) = p { m.iter().any(|(_, v)| v.as_bool()) } else { false })
-                .unwrap_or(false);
-            if !any_port {
-                problems.push(J::s("هیچ پورت پنلی روی localhost جواب نمی‌دهد (شاید هنوز نصب نشده)"));
-                fixes.push(J::s("اول plan install را ببین، بعد نصب کن"));
-            }
-            let healthy = problems.is_empty();
+            let healthy = agent_health_healthy(engine_up, problems.is_empty());
+            // Even with no known problem this probe proves only
+            // process/port liveness: accepting connections, real
+            // traffic, privacy and accounting stay unverified.
             println!("{}", obj(vec![("status", st), ("healthy", J::Bool(healthy)),
+                ("health_status", J::s(if healthy { "degraded" } else { "unavailable" })),
+                ("unverified", arr_str(&["accepting_connections", "real_traffic",
+                    "privacy_verified", "accounting_operational", "config_applied"])),
                 ("problems", J::Arr(problems)), ("fixes", J::Arr(fixes))]).render());
             if healthy { 0 } else { 2 }
         }
@@ -2698,7 +2977,13 @@ fn configs15_mismatches(assigned: &[(&'static Cfg15, String, LinkInfo)]) -> Vec<
 /// Real sing-box client: 15 outbounds tagged with the profile ids and an
 /// `auto` urltest group referencing exactly those tags (60s, tolerance
 /// 50ms), DNS detoured through auto, plain DNS blocked.
+#[allow(dead_code)] // engine-config-only view; CLI uses _meta variant
 pub fn configs15_singbox(links: &[String]) -> Result<J, String> {
+    configs15_singbox_meta(links).map(|(cfg, _)| cfg)
+}
+/// configs15 engine config + metadata separately (see
+/// to_singbox_opts_meta: sing-box rejects unknown top-level fields).
+pub fn configs15_singbox_meta(links: &[String]) -> Result<(J, J), String> {
     let assigned = assign_configs15(links)?;
     let mut outbounds: Vec<J> = Vec::new();
     let mut unsupported: Vec<String> = Vec::new();
@@ -2728,32 +3013,35 @@ pub fn configs15_singbox(links: &[String]) -> Result<J, String> {
     all.extend(outbounds);
     all.push(obj(vec![("type", J::s("direct")), ("tag", J::s("direct"))]));
     all.push(obj(vec![("type", J::s("block")), ("tag", J::s("block"))]));
-    let mut cfg = vec![
+    let cfg = vec![
         ("log".into(), obj(vec![("disabled", J::Bool(true))])),
         ("dns".into(), obj(vec![
-            ("servers", J::Arr(vec![obj(vec![("tag", J::s("remote")),
-                ("address", J::s("https://1.1.1.1/dns-query")), ("detour", J::s("auto"))])])),
+            ("servers", J::Arr(vec![obj(vec![("type", J::s("https")),
+                ("tag", J::s("remote")), ("server", J::s("1.1.1.1")),
+                ("path", J::s("/dns-query")), ("detour", J::s("auto"))])])),
             ("final", J::s("remote")), ("strategy", J::s("prefer_ipv4"))])),
         ("inbounds".into(), J::Arr(vec![obj(vec![("type", J::s("mixed")), ("tag", J::s("mixed-in")),
             ("listen", J::s("127.0.0.1")), ("listen_port", J::Num(2080.0))])])),
         ("outbounds".into(), J::Arr(all)),
         ("route".into(), obj(vec![("final", J::s("proxy")),
+            ("default_domain_resolver", J::s("remote")),
             ("auto_detect_interface", J::Bool(true)),
             ("rules", J::Arr(vec![
                 obj(vec![("ip_is_private", J::Bool(true)), ("outbound", J::s("direct"))]),
                 obj(vec![("port", J::Arr(vec![J::Num(53.0)])), ("outbound", J::s("block"))]),
             ]))])),
-        ("_grandgetta".into(), obj(vec![
+    ];
+    let meta = obj(vec![
+        ("_grandgetta", obj(vec![
             ("profile", J::s("configs15")), ("count", J::Num(15.0)),
             ("mapping", J::Arr(assigned.iter().map(|(c, _, i)| obj(vec![
                 ("id", J::s(c.id)), ("name_fa", J::s(c.name_fa)),
                 ("link_name", J::s(&i.name))])).collect())),
             ("mismatches", J::Arr(configs15_mismatches(&assigned))),
         ])),
-    ];
-    let signed = signed_version(&J::Obj(cfg.clone()));
-    cfg.push(("_signed".into(), signed));
-    Ok(J::Obj(cfg))
+        ("_signed", signed_version(&J::Obj(cfg.clone()))),
+    ]);
+    Ok((J::Obj(cfg), meta))
 }
 /// Real Clash/Mihomo client: proxies renamed to the exact Persian names,
 /// AUTO url-test group referencing exactly those names (60s).
@@ -2788,13 +3076,22 @@ pub fn configs15_run(args: &[String]) -> i32 {
     let format = arg(args, "--format").unwrap_or("clash");
     let rendered = match format {
         "clash" | "mihomo" => configs15_clash(&links),
-        "singbox" | "sing-box" => configs15_singbox(&links).map(|j| j.render()),
+        "singbox" | "sing-box" => configs15_singbox_meta(&links).and_then(|(j, meta)| {
+            // GG-57: a failed metadata write is an error, not a
+            // warning beside a success exit code.
+            if let Some(meta_out) = arg(args, "--meta-out") {
+                write_secret_file(Path::new(meta_out), &meta.render())
+                    .map_err(|e| format!("write {meta_out}: {e}"))?;
+            }
+            Ok(j.render())
+        }),
         other => Err(format!("unknown --format {other} (clash|singbox)")),
     };
     match rendered {
         Ok(text) => {
             if let Some(out) = arg(args, "--out") {
-                match std::fs::write(out, &text) {
+                // Configs carry UUIDs/keys: 0600 atomic, never umask.
+                match write_secret_file(Path::new(out), &text) {
                     Ok(()) => { println!("wrote {out}"); 0 }
                     Err(e) => { eprintln!("write {out}: {e}"); 1 }
                 }
@@ -2866,7 +3163,13 @@ def grandgetta_route(environ, start_response, path):
             out = json.dumps({"ok": False, "error": str(e)})
         _GG[cmd[0]] = (now, out)
     if cmd[0] == "version":
-        out = json.dumps({"ok": True, "service": "Grandgetta", "version": out,
+        # Binary answering != VPN healthy: shared hosting runs no
+        # proxy core at all, so health is explicitly degraded.
+        out = json.dumps({"ok": False, "status": "degraded",
+                          "panel": "running", "engine_running": False,
+                          "accepting_connections": "unknown",
+                          "real_traffic": "not_verified",
+                          "service": "Grandgetta", "version": out,
                           "host": "shared-hosting (no root)"})
     return send(out, "application/json; charset=utf-8")
 "#;
@@ -2974,6 +3277,112 @@ pub fn intake_args(args: &[String]) -> IntakeIn {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn write_secret_file_atomic_and_replaces_symlink() {
+        let dir = std::env::temp_dir().join(format!("gg-atomic-{}-{}", std::process::id(), token_urlsafe(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, "original").unwrap();
+        let path = dir.join("config.json");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        write_secret_file(&path, "{\"new\":true}").unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "original",
+            "symlink target must not be followed/overwritten");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"new\":true}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // No temp residue, and a second write replaces cleanly.
+        write_secret_file(&path, "{\"new\":2}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"new\":2}");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-")).collect();
+        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test] fn users_schema_violations_are_errors_not_empty() {
+        assert!(parse_users_json(r#"{"users":[]}"#).is_ok());
+        assert!(parse_users_json(r#"{}"#).is_err());
+        assert!(parse_users_json(r#"{"users":{}}"#).is_err());
+        assert!(parse_users_json(r#"{"users":[42]}"#).is_err());
+        assert!(parse_users_json(r#"{"users":[{"name":""}]}"#).is_err());
+        assert!(parse_users_json(
+            r#"{"users":[{"name":"ali"},{"name":"ali"}]}"#).is_err());
+        assert!(parse_users_json(
+            r#"{"users":[{"name":"a","uuid":"u1"},{"name":"b","uuid":"u1"}]}"#).is_err());
+        assert_eq!(parse_users_json(
+            r#"{"users":[{"name":"ali","uuid":"u1"}]}"#).unwrap().len(), 1);
+    }
+    #[test] fn quarantined_users_db_blocks_fresh_empty_start() {
+        let dir = std::env::temp_dir().join(format!("gg-recovery-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("users.json");
+        assert!(users_recovery_required(&path).is_none());
+        std::fs::write(dir.join("users.json.corrupt.123"), "broken").unwrap();
+        assert!(users_recovery_required(&path).is_some(),
+            "missing DB + quarantine = recovery required");
+        std::fs::write(&path, r#"{"users":[]}"#).unwrap();
+        assert!(users_recovery_required(&path).is_none(),
+            "restored DB clears the recovery state");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test] fn file_lock_released_after_holder_sigkill() {
+        // Child mode: hold the lock until killed (parent sends SIGKILL).
+        if let Ok(f) = std::env::var("GG_LOCK_HOLD_FILE") {
+            let _l = lock_file_for(Path::new(&f)).unwrap();
+            std::thread::sleep(Duration::from_secs(60));
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("gg-lock-kill-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("users.json");
+        let exe = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(exe)
+            .args(["helpers::tests::file_lock_released_after_holder_sigkill", "--exact", "--nocapture"])
+            .env("GG_LOCK_HOLD_FILE", &file)
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .spawn().unwrap();
+        // Wait until the child actually holds it: our own acquire must
+        // block, so probe in a thread and give it time to contend.
+        std::thread::sleep(Duration::from_millis(700));
+        let f2 = file.clone();
+        let th = std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            let _l = lock_file_for(&f2).unwrap();
+            t.elapsed()
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!th.is_finished(), "lock was not held by child");
+        child.kill().unwrap(); // SIGKILL on Unix: no Drop, no cleanup
+        let _ = child.wait();
+        let waited = th.join().unwrap();
+        assert!(waited < Duration::from_secs(5),
+            "lock not released promptly after SIGKILL: waited {waited:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test] fn file_lock_blocks_second_holder_until_released() {
+        let dir = std::env::temp_dir().join(format!("gg-lock-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("users.json");
+        let first = lock_file_for(&file).unwrap();
+        // Second acquisition in a thread must wait, then succeed
+        // after the first holder drops the lock.
+        let f2 = file.clone();
+        let th = std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            let _l = lock_file_for(&f2).unwrap();
+            t.elapsed()
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        drop(first);
+        let waited = th.join().unwrap();
+        assert!(waited >= Duration::from_millis(150), "waited {waited:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
     use checker::{check_link, decode_subscription};
     use backup::safe_arc_path;
@@ -3226,9 +3635,46 @@ mod tests {
         // Raw direct outbound also excluded in privacy (GG-11).
         let raw = vec![parse_json(r#"{"type":"direct","tag":"sneaky"}"#).unwrap(),
                        parse_json(r#"{"type":"vless","tag":"notls","server":"1.2.3.4","server_port":443,"uuid":"u"}"#).unwrap()];
-        let j2 = to_singbox_opts(&[], true, None, &raw, 60).render();
+        let (cfg2, meta2) = to_singbox_opts_meta(&[], true, None, &raw, 60);
+        let j2 = cfg2.render();
         assert!(j2.contains("\"default\":\"block\""), "{j2}");
-        assert!(j2.contains("raw outbound excluded by privacy"));
+        assert!(!j2.contains("_unsupported"), "metadata must not ride in engine JSON: {j2}");
+        assert!(meta2.render().contains("raw outbound excluded by privacy"));
+        // Unencrypted VLESS and insecure-TLS links are excluded too,
+        // and raw selector/detour-to-direct cannot smuggle egress.
+        let links = vec![
+            "vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?security=none#plain".to_string(),
+            "hysteria2://pw@1.2.3.4:443?sni=x.example&insecure=1#insecure".to_string()];
+        let raw2 = vec![parse_json(r#"{"type":"selector","tag":"grp","outbounds":["direct"]}"#).unwrap(),
+                        parse_json(r#"{"type":"trojan","tag":"det","server":"1.2.3.4","server_port":443,"password":"p","detour":"direct","tls":{"enabled":true}}"#).unwrap()];
+        let (cfg3, meta3) = to_singbox_opts_meta(&links, true, None, &raw2, 60);
+        assert!(cfg3.render().contains("\"default\":\"block\""), "{}", cfg3.render());
+        assert!(meta3.render().contains("unencrypted or insecure-TLS"));
+    }
+    #[test] fn singbox_114_engine_compatible_output() {
+        // sing-box 1.14 removed legacy DNS `address` servers and
+        // rejects unknown top-level fields. Generated client configs
+        // (privacy, plain, configs15) must contain neither.
+        let links = vec!["vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?security=reality&sni=www.microsoft.com&pbk=PK&sid=ab#Gak-Reality".to_string()];
+        for privacy in [true, false] {
+            let j = to_singbox(&links, privacy, None).render();
+            assert!(j.contains("\"type\":\"https\""), "{j}");
+            assert!(j.contains("\"server\":\"1.1.1.1\""), "{j}");
+            assert!(!j.contains("dns-query\"") || j.contains("\"path\":\"/dns-query\""), "{j}");
+            for bad in ["_grandgetta", "_unsupported", "_ultra_option", "_signed"] {
+                assert!(!j.contains(bad), "{bad} leaked into engine JSON: {j}");
+            }
+        }
+        let links15: Vec<String> = CONFIGS15.iter().enumerate().map(|(i, c)| format!(
+            "vless://11111111-2222-3333-4444-5555555555{:02}@10.0.0.{}:443?security=reality&sni=www.microsoft.com&pbk=PK&sid=ab#{}",
+            i, i + 1, c.id)).collect();
+        let (cfg15, meta15) = configs15_singbox_meta(&links15).unwrap();
+        let j15 = cfg15.render();
+        assert!(j15.contains("\"type\":\"https\""), "{j15}");
+        for bad in ["_grandgetta", "_signed"] {
+            assert!(!j15.contains(bad), "{bad} leaked into configs15 engine JSON");
+            assert!(meta15.render().contains(bad), "{bad} must live in metadata");
+        }
     }
     #[test] fn proto_toggles_remove_inbounds() {
         let cfg = BootCfg { brand: "Gak".into(), domain: String::new(),
@@ -3297,6 +3743,52 @@ mod tests {
         let tpl2 = merge_template(&tpl, &[], &[], false, false);
         let j = tpl2.render();
         assert!(!j.contains("inbound-tor"), "stale tor rule: {j}");
+    }
+    #[test] fn tcp_only_check_is_unverified_not_tunnel_ok() {
+        // GG-50: an open TCP port proves nothing about auth/traffic.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let link = format!("ss://{}@127.0.0.1:{port}#SS", b64(b"aes-256-gcm:pw"));
+        let r = check_link(&link, Duration::from_secs(2));
+        assert_eq!(r.get("status").unwrap().as_str(), "unverified", "{}", r.render());
+        assert!(!r.get("ok").unwrap().as_bool());
+    }
+    #[test] fn bootstrap_followups_gated_on_success() {
+        // GG-52/53: plain-inbound deletion + routing only after a
+        // fully successful inbound creation.
+        assert!(bootstrap_followups_allowed(&[]));
+        assert!(!bootstrap_followups_allowed(&["Gak-Reality: boom".to_string()]));
+    }
+    #[test] fn agent_health_needs_engine_not_just_panel() {
+        assert!(!agent_health_healthy(false, true), "panel-only must not be healthy");
+        assert!(!agent_health_healthy(true, false));
+        assert!(agent_health_healthy(true, true));
+    }
+    #[test] fn port_collision_classification_explicit() {
+        // GG-63: explicit port-collision regression cases.
+        let existing = vec![obj(vec![("id", J::Num(3.0)), ("remark", J::s("foreign")),
+            ("tag", J::s("inbound-foreign")), ("port", J::Num(443.0)),
+            ("protocol", J::s("vless")), ("settings", J::s("{}"))])];
+        // Same port+protocol under another name: treated as present
+        // (creating ours would clash on the port).
+        let same_port = obj(vec![("remark", J::s("Gak-Reality")), ("tag", J::s("inbound-reality")),
+            ("port", J::Num(443.0)), ("protocol", J::s("vless"))]);
+        assert_eq!(classify_inbound(&same_port, &existing), InboundMatch::Same);
+        // Same port, different protocol (UDP vs TCP can coexist in
+        // Xray): a new inbound, not a silent skip.
+        let udp_same_port = obj(vec![("remark", J::s("Gak-Hysteria2")), ("tag", J::s("inbound-hysteria2")),
+            ("port", J::Num(443.0)), ("protocol", J::s("hysteria"))]);
+        assert_eq!(classify_inbound(&udp_same_port, &existing), InboundMatch::New);
+        // Our identity on a different port: conflict, never skipped.
+        let moved = obj(vec![("remark", J::s("foreign")), ("tag", J::s("inbound-foreign")),
+            ("port", J::Num(8443.0)), ("protocol", J::s("vless"))]);
+        assert!(matches!(classify_inbound(&moved, &existing), InboundMatch::Conflict(_)));
+    }
+    #[test] fn env_num_warn_rejects_garbage() {
+        assert_eq!(env_num_warn("GAK_USER_GB", "10"), Some(10.0));
+        assert_eq!(env_num_warn("GAK_USER_GB", "abc"), None);
+        assert_eq!(env_num_warn("GAK_USER_GB", "-5"), None);
+        assert_eq!(env_num_warn("GAK_USER_GB", "NaN"), None);
     }
     #[test] fn json_fuzz_no_panic() {
         for bad in ["", "{", "[[[[", "{\"a\":}", "\"\\uZZZZ\"", "{\"a\":1,}",

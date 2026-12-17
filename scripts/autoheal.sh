@@ -16,6 +16,15 @@ umask 077
 STATE_DIR="${GAK_AUTOHEAL_STATE:-/var/lib/gak-panel/autoheal}"
 mkdir -p "$STATE_DIR" 2>/dev/null || STATE_DIR="/tmp/gak-autoheal"
 mkdir -p "$STATE_DIR"; chmod 700 "$STATE_DIR" 2>/dev/null || true
+# One autoheal at a time: cron + healthcheck --heal overlapping both
+# passed the cooldown check and restarted the same service twice.
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$STATE_DIR/.autoheal.lock"
+  if ! flock -n 9; then
+    echo "$(date -Is) another autoheal is running — skipping"
+    exit 0
+  fi
+fi
 COOLDOWN="${GAK_AUTOHEAL_COOLDOWN:-1800}"
 NOW="$(date +%s)"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -30,7 +39,8 @@ cooldown_ok() {
     echo "$(date -Is) $1 still down, restarted $(( (NOW - last) / 60 ))m ago — NOT restarting again; human/agent needed"
     return 1
   fi
-  echo "$NOW" > "$STATE_DIR/$1"; chmod 600 "$STATE_DIR/$1" 2>/dev/null || true
+  printf '%s\n' "$NOW" > "$STATE_DIR/.$1.tmp.$$" && mv "$STATE_DIR/.$1.tmp.$$" "$STATE_DIR/$1"
+  chmod 600 "$STATE_DIR/$1" 2>/dev/null || true
   return 0
 }
 

@@ -1,0 +1,124 @@
+name: rc-artifacts
+# Experimental Release Candidate artifacts ONLY.
+# This workflow never creates a tag and never creates a GitHub Release.
+# Output is published solely as short-lived Actions artifacts whose names
+# carry an explicit -rc. suffix, so they cannot be mistaken for a public
+# release. Attestation limitation: build-provenance attestation needs
+# id-token: write + attestations: write. On pull_request runs (especially
+# from forks) the token is read-only and attestation is impossible; giving
+# id-token: write to a job that executes PR code would also be an
+# unnecessary risk. Therefore attestation runs only in a separate job on
+# workflow_dispatch (trusted collaborators only), over the exact artifact
+# files downloaded from the build job of the same run. On pull_request the
+# honest output is binaries + source + MANIFEST.json + SHA256SUMS.txt
+# without attestation.
+on:
+  workflow_dispatch:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: rc-artifacts-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build-rc:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      artifact-name: ${{ steps.names.outputs.artifact-name }}
+      rc-version: ${{ steps.names.outputs.rc-version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-gnu,aarch64-unknown-linux-musl
+      - name: Install ARM64 cross linker
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+      - name: Names and version gate (VERSION must match Cargo)
+        id: names
+        run: |
+          ver="$(cat VERSION)"
+          grep -q "^version = \"$ver\"" rust/Cargo.toml || { echo "Cargo version != VERSION $ver"; exit 1; }
+          rc="${ver}-rc.${{ github.run_number }}-${GITHUB_SHA::7}"
+          echo "rc-version=$rc" >> "$GITHUB_OUTPUT"
+          echo "artifact-name=grandgetta-${rc}-artifacts" >> "$GITHUB_OUTPUT"
+          echo "RC version: $rc (experimental, not a public release)"
+      - name: Test
+        run: |
+          cargo test --manifest-path rust/Cargo.toml
+          bash -n install.sh
+          bash tests/release-assets.sh
+      - name: Build RC binaries, source, manifest, checksums
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          RC_VERSION: ${{ steps.names.outputs.rc-version }}
+        run: |
+          cargo build --release --manifest-path rust/Cargo.toml
+          cargo build --release --manifest-path rust/Cargo.toml --target x86_64-unknown-linux-musl
+          cargo build --release --manifest-path rust/Cargo.toml --target aarch64-unknown-linux-gnu
+          cargo build --release --manifest-path rust/Cargo.toml --target aarch64-unknown-linux-musl
+          mkdir -p dist
+          cp rust/target/release/grandgetta "dist/grandgetta-${RC_VERSION}-linux-x86_64"
+          cp rust/target/x86_64-unknown-linux-musl/release/grandgetta "dist/grandgetta-${RC_VERSION}-linux-x86_64-musl-static"
+          cp rust/target/aarch64-unknown-linux-gnu/release/grandgetta "dist/grandgetta-${RC_VERSION}-linux-arm64"
+          cp rust/target/aarch64-unknown-linux-musl/release/grandgetta "dist/grandgetta-${RC_VERSION}-linux-arm64-musl-static"
+          git archive --format=tar.gz --prefix="grandgetta-${RC_VERSION}/" -o "dist/grandgetta-${RC_VERSION}-source.tar.gz" HEAD
+          cd dist && sha256sum grandgetta-* > SHA256SUMS.txt
+          python3 - <<'PY'
+          import glob, hashlib, json, os
+          files = []
+          for name in sorted(glob.glob("grandgetta-*")):
+              with open(name, "rb") as fh:
+                  data = fh.read()
+              files.append({"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+          manifest = {"name": "grandgetta", "version": os.environ["RC_VERSION"],
+                      "channel": "release-candidate", "prerelease": True,
+                      "experimental": True,
+                      "license": "GPL-3.0-or-later",
+                      "repo": os.environ.get("GITHUB_REPOSITORY", ""),
+                      "ref": os.environ.get("GITHUB_REF_NAME", ""),
+                      "commit": os.environ.get("GITHUB_SHA", ""),
+                      "run_id": os.environ.get("GITHUB_RUN_ID", ""),
+                      "files": files}
+          with open("MANIFEST.json", "w", encoding="utf-8") as fh:
+              json.dump(manifest, fh, indent=2)
+              fh.write("\n")
+          PY
+          sha256sum MANIFEST.json >> SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat MANIFEST.json
+      - name: Upload RC artifacts (no tag, no Release)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.names.outputs.artifact-name }}
+          path: dist/*
+          retention-days: 14
+          if-no-files-found: error
+  attest-rc:
+    # Attestation only on manual dispatch by a trusted collaborator;
+    # impossible / not attempted on pull_request (see header comment).
+    if: github.event_name == 'workflow_dispatch'
+    needs: build-rc
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download exact RC artifact files from this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh run download "${{ github.run_id }}" \
+            --repo "${{ github.repository }}" \
+            --name "${{ needs.build-rc.outputs.artifact-name }}" \
+            --dir dist
+          cd dist && sha256sum -c SHA256SUMS.txt && ls -la
+      - name: Attest build provenance of RC artifacts
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: "dist/grandgetta-*,dist/MANIFEST.json,dist/SHA256SUMS.txt"

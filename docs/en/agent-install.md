@@ -107,14 +107,14 @@ Full method matrix incl. national-net reality: `docs/fa/fa/methods-matrix.md`.
 On the server, as root (Ubuntu/Debian):
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/<OWNER>/gak-panel/main/install.sh)
+bash <(curl -Ls https://raw.githubusercontent.com/tastk90/grandgetta/v1.0.7/install.sh)
 ```
 
 Non-interactive with options (all optional, defaults shown):
 
 ```bash
-GAK_BRAND=Gak GAK_TOR_COUNTRY=us GAK_WARP=1 GAK_MTPROTO=1 GAK_DOMAIN= GAK_REPO=<OWNER>/gak-panel \
-  bash <(curl -Ls https://raw.githubusercontent.com/<OWNER>/gak-panel/main/install.sh)
+GAK_BRAND=Gak GAK_TOR_COUNTRY=us GAK_WARP=1 GAK_MTPROTO=1 GAK_DOMAIN= GAK_REPO=tastk90/grandgetta \
+  bash <(curl -Ls https://raw.githubusercontent.com/tastk90/grandgetta/v1.0.7/install.sh)
 ```
 
 Preview first, change nothing: `GAK_DRY_RUN=1 bash install.sh` prints the

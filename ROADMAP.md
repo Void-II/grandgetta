@@ -61,6 +61,36 @@ growth.
 - [ ] EU free-server profile with measured low ping from Iran
 - [ ] Multi-server management, admin roles, history charts
 
+## Website synchronization policy (permanent)
+
+GitHub (tastk90/grandgetta) is the single source of truth. The public
+site (grandgetta.xmx.lat) must be updated automatically from GitHub
+evidence only: versions, documentation, changelog entries, test
+results, and feature status shown on the site must each link back to
+the commit, release, or CI run that proves them. The site must never
+claim more than the linked evidence shows.
+
+The structured data source for this synchronization is
+`site/website-data.json`. Every result recorded there carries its test
+time, commit hash, execution environment, status
+(PASS/FAIL/SKIP/BLOCKED), and a link or path to the raw evidence.
+The site is to render from that file instead of hand-written claims,
+so a number without evidence cannot reach the page. Until that wiring
+exists — as of 2026-12-16 the public site is hand-written HTML and does
+not read this file — every claim on the site must be checked against
+this file and its linked evidence before publishing.
+
+Release-candidate / experimental results (RC artifacts, PR builds,
+unreleased branches, soak tests still running) must never be presented
+as features of a public release; in `website-data.json` they carry an
+explicit `experimental: true` label and the exact commit/run they came
+from, and the current public release is recorded separately. A feature
+counts as shipped only when it is in a tagged public GitHub Release.
+Until then it is described as in-progress or experimental, however
+green its tests look. Experimental results are not published to the
+public site from an unmerged branch; they reach the site only through
+the normal reviewed merge of the data file.
+
 ## Never
 - Paid tier, per-server fee, user cap, fake configs, fake residential labels
 - Autonomous changes to sensitive settings without admin approval + rollback

@@ -27,25 +27,70 @@ fn arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 }
 fn has(args: &[String], name: &str) -> bool { args.iter().any(|a| a == name) }
 
-/// Parse "1.2.3" / "v1.2" into comparable parts. None = not a version.
-pub fn parse_version(s: &str) -> Option<Vec<u64>> {
+/// Parse SemVer "1.2.3" / "v1.2" / "1.0.8-rc.1" into
+/// (core parts, prerelease parts). None = not a version.
+pub fn parse_version(s: &str) -> Option<(Vec<u64>, Vec<String>)> {
     let s = s.trim().trim_start_matches('v');
-    if s.is_empty() || s.len() > 32 { return None; }
+    if s.is_empty() || s.len() > 48 { return None; }
+    let (core, pre) = match s.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (s, None),
+    };
     let mut out = Vec::new();
-    for p in s.split('.') {
+    for p in core.split('.') {
         if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) { return None; }
         out.push(p.parse::<u64>().ok()?);
     }
-    if out.is_empty() { None } else { Some(out) }
+    if out.is_empty() { return None; }
+    let mut pre_parts = Vec::new();
+    if let Some(pre) = pre {
+        if pre.is_empty() { return None; }
+        for p in pre.split('.') {
+            if p.is_empty() || !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return None;
+            }
+            pre_parts.push(p.to_string());
+        }
+    }
+    Some((out, pre_parts))
 }
 pub fn version_gt(a: &str, b: &str) -> bool {
+    // SemVer precedence: core first; a prerelease is LOWER than the
+    // release (1.0.8-rc.2 < 1.0.8); prerelease identifiers compare
+    // numerically when numeric, lexically otherwise, shorter first.
     match (parse_version(a), parse_version(b)) {
-        (Some(x), Some(y)) => {
+        (Some((x, xp)), Some((y, yp))) => {
             for i in 0..x.len().max(y.len()) {
                 let (xi, yi) = (x.get(i).copied().unwrap_or(0), y.get(i).copied().unwrap_or(0));
                 if xi != yi { return xi > yi; }
             }
-            false
+            match (xp.is_empty(), yp.is_empty()) {
+                (true, true) => false,
+                (true, false) => true,
+                (false, true) => false,
+                (false, false) => {
+                    for i in 0..xp.len().max(yp.len()) {
+                        let (xi, yi) = (xp.get(i), yp.get(i));
+                        match (xi, yi) {
+                            (None, Some(_)) => return false,
+                            (Some(_), None) => return true,
+                            (Some(u), Some(v)) => {
+                                let ord = match (u.parse::<u64>(), v.parse::<u64>()) {
+                                    (Ok(un), Ok(vn)) => un.cmp(&vn),
+                                    (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                                    (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                                    _ => u.cmp(v),
+                                };
+                                if ord != std::cmp::Ordering::Equal {
+                                    return ord == std::cmp::Ordering::Greater;
+                                }
+                            }
+                            (None, None) => return false,
+                        }
+                    }
+                    false
+                }
+            }
         }
         _ => false,
     }
@@ -209,13 +254,7 @@ fn download_release_binary(repo: &str, version: &str, tmp: &Path) -> Result<Path
     if std::env::var("GAK_PREFER_MUSL").ok().as_deref() == Some("1") { candidates.reverse(); }
     let mut last_err = String::new();
     for asset in candidates {
-        let want = sums.lines().find_map(|l| {
-            let mut it = l.split_whitespace();
-            match (it.next(), it.next()) {
-                (Some(h), Some(n)) if n.trim_start_matches('*') == asset => Some(h.to_lowercase()),
-                _ => None,
-            }
-        });
+        let want = sums_entry(&sums, &asset);
         let Some(want) = want else {
             last_err = format!("{asset} not listed in SHA256SUMS.txt");
             continue;
@@ -232,30 +271,183 @@ fn download_release_binary(repo: &str, version: &str, tmp: &Path) -> Result<Path
         if got != want {
             return Err(format!("release binary sha256 mismatch for {asset}: got {got}, want {want} — refusing"));
         }
-        // GG-08: build-provenance attestation where feasible. With the
-        // gh CLI present, verification is mandatory (fail = refuse);
-        // without gh, mandatory SHA256 above is the floor and we say so.
-        // GAK_REQUIRE_ATTESTATION=1 makes a missing gh a hard failure.
-        let gh_ok = Command::new("gh").arg("--version")
-            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-            .status().map(|st| st.success()).unwrap_or(false);
-        if gh_ok {
-            let ok = Command::new("gh").args(["attestation", "verify"])
-                .arg(&dest).args(["--repo", repo])
-                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-                .status().map(|st| st.success()).unwrap_or(false);
-            if !ok {
-                return Err(format!("attestation verification FAILED for {asset} — refusing update"));
-            }
-            eprintln!("update: attestation verified for {asset}");
-        } else if std::env::var("GAK_REQUIRE_ATTESTATION").ok().as_deref() == Some("1") {
-            return Err("GAK_REQUIRE_ATTESTATION=1 but gh CLI not found — refusing update".into());
-        } else {
-            eprintln!("update: gh CLI not found; SHA256 verified, attestation not checked (install gh or set GAK_REQUIRE_ATTESTATION=1)");
-        }
+        verify_attestation(&dest, repo, &asset)?;
         return Ok(dest);
     }
     Err(format!("could not download a verified release binary: {last_err}"))
+}
+
+
+/// Authenticity beyond SHA256: SHA256SUMS.txt ships in the same
+/// release as the assets, so matching it proves integrity, not
+/// origin. Origin is the GitHub build-provenance attestation
+/// (Sigstore) from the release workflow. With gh present,
+/// verification is mandatory (fail = refuse); without gh, mandatory
+/// SHA256 is the floor and we say so loudly. GAK_REQUIRE_ATTESTATION=1
+/// makes a missing gh a hard failure.
+fn verify_attestation(path: &Path, repo: &str, label: &str) -> Result<(), String> {
+    let gh_ok = Command::new("gh").arg("--version")
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .status().map(|st| st.success()).unwrap_or(false);
+    if gh_ok {
+        let out = Command::new("gh").args(["attestation", "verify"])
+            .arg(path).args(["--repo", repo])
+            .output();
+        match out {
+            Ok(o) if o.status.success() => {
+                eprintln!("update: attestation verified for {label}");
+                Ok(())
+            }
+            Ok(o) => {
+                let err = String::from_utf8_lossy(&o.stderr).to_string()
+                    + &String::from_utf8_lossy(&o.stdout);
+                // gh present but not logged in cannot verify at all;
+                // that is "unavailable", not a failed attestation.
+                // Refusing here would break every update on servers
+                // where gh exists without auth.
+                let unauth = err.contains("gh auth login")
+                    || err.contains("GH_TOKEN")
+                    || err.to_lowercase().contains("authentication");
+                if !unauth {
+                    return Err(format!(
+                        "attestation verification FAILED for {label} — refusing update"));
+                }
+                if std::env::var("GAK_REQUIRE_ATTESTATION").ok().as_deref() == Some("1") {
+                    return Err(format!(
+                        "GAK_REQUIRE_ATTESTATION=1 but gh is not authenticated — cannot verify {label}, refusing update"));
+                }
+                eprintln!("update: gh present but not authenticated; SHA256 verified, attestation not checked for {label} (gh auth login, or set GAK_REQUIRE_ATTESTATION=1 to enforce)");
+                Ok(())
+            }
+            Err(e) => Err(format!("gh attestation verify spawn: {e}")),
+        }
+    } else if std::env::var("GAK_REQUIRE_ATTESTATION").ok().as_deref() == Some("1") {
+        Err("GAK_REQUIRE_ATTESTATION=1 but gh CLI not found — refusing update".into())
+    } else {
+        eprintln!("update: gh CLI not found; SHA256 verified, attestation not checked for {label} (install gh or set GAK_REQUIRE_ATTESTATION=1)");
+        Ok(())
+    }
+}
+
+fn sums_entry(sums: &str, asset: &str) -> Option<String> {
+    // Duplicate entries with DIFFERENT hashes are ambiguous — refuse
+    // (None) instead of trusting whichever line comes first.
+    let mut found: Option<String> = None;
+    for l in sums.lines() {
+        let mut it = l.split_whitespace();
+        if let (Some(h), Some(n)) = (it.next(), it.next()) {
+            if n.trim_start_matches('*') == asset {
+                let h = h.to_lowercase();
+                match &found {
+                    None => found = Some(h),
+                    Some(prev) if *prev != h => return None,
+                    _ => {}
+                }
+            }
+        }
+    }
+    found
+}
+
+fn sha256_of(path: &Path) -> Result<String, String> {
+    let out = Command::new("sha256sum").arg(path).output()
+        .map_err(|e| format!("sha256sum: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("sha256sum failed for {}: {}",
+            path.display(), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let got = String::from_utf8_lossy(&out.stdout)
+        .split_whitespace().next().unwrap_or("").to_lowercase();
+    if got.len() != 64 || !got.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("sha256sum returned malformed output for {}", path.display()));
+    }
+    Ok(got)
+}
+
+/// Download the update source tree with MANDATORY integrity:
+/// - release tag (default path): the attested release asset
+///   grandgetta-<ver>-source.tar.gz, verified against the release
+///   SHA256SUMS.txt — no sums entry, no update;
+/// - explicit tarball URL / branch ref: a pinned GAK_UPDATE_SHA256 is
+///   required, unless the operator explicitly sets
+///   GAK_ALLOW_UNVERIFIED=1 (loud warning, their risk).
+///
+/// A GAK_UPDATE_SHA256 pin, when set, is always enforced on top.
+fn fetch_verified_source(repo: &str, refr: &str, latest: &str, tmp: &Path,
+    dest: &Path) -> Result<(), String> {
+    let pin = std::env::var("GAK_UPDATE_SHA256").ok().filter(|v| !v.is_empty());
+    let allow_unverified = std::env::var("GAK_ALLOW_UNVERIFIED").ok().as_deref() == Some("1");
+    let custom_url = std::env::var("GAK_UPDATE_TARBALL_URL").ok().filter(|u| !u.is_empty());
+    if custom_url.is_none() && parse_version(refr).is_some() && refr.starts_with('v') {
+        let asset = format!("grandgetta-{latest}-source.tar.gz");
+        let base = format!("https://github.com/{repo}/releases/download/{refr}");
+        let sums_url = std::env::var("GAK_UPDATE_SUMS_URL").ok().filter(|u| !u.is_empty())
+            .map(check_url).transpose()?
+            .unwrap_or_else(|| format!("{base}/SHA256SUMS.txt"));
+        let sums_path = tmp.join("SHA256SUMS.txt");
+        curl_file(&sums_url, &sums_path).map_err(|e| format!(
+            "release SHA256SUMS.txt unavailable ({e}) — refusing unverified update"))?;
+        let sums = std::fs::read_to_string(&sums_path).map_err(|e| e.to_string())?;
+        let want = sums_entry(&sums, &asset).ok_or_else(|| format!(
+            "{asset} not listed (or ambiguous) in SHA256SUMS.txt — refusing unverified update"))?;
+        curl_file(&format!("{base}/{asset}"), dest)?;
+        let got = sha256_of(dest)?;
+        if got != want {
+            return Err(format!(
+                "source tarball sha256 mismatch for {asset}: got {got}, want {want} — refusing"));
+        }
+        eprintln!("update: source tarball sha256 verified against release SHA256SUMS.txt");
+        // MANIFEST cross-check: manifest must be listed in the sums,
+        // name this exact version, and list the source asset with
+        // the same hash as the sums. Disagreement = tampered or
+        // mismatched release; refuse.
+        let manifest_path = tmp.join("MANIFEST.json");
+        curl_file(&format!("{base}/MANIFEST.json"), &manifest_path).map_err(|e| format!(
+            "release MANIFEST.json unavailable ({e}) — refusing unverified update"))?;
+        let manifest_want = sums_entry(&sums, "MANIFEST.json").ok_or_else(||
+            "MANIFEST.json not listed in SHA256SUMS.txt — refusing unverified update".to_string())?;
+        if sha256_of(&manifest_path)? != manifest_want {
+            return Err("MANIFEST.json sha256 mismatch — refusing update".into());
+        }
+        let manifest = std::fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?;
+        let mj = crate::helpers::parse_json(&manifest)
+            .map_err(|e| format!("MANIFEST.json parse: {e}"))?;
+        if mj.get("name").map(|v| v.as_str()) != Some("grandgetta")
+            || mj.get("version").map(|v| v.as_str()) != Some(latest) {
+            return Err(format!(
+                "MANIFEST.json name/version mismatch (want grandgetta {latest}) — refusing update"));
+        }
+        let listed = mj.get("files").map(|f| f.as_arr().iter().any(|e|
+            e.get("name").map(|v| v.as_str()) == Some(asset.as_str())
+            && e.get("sha256").map(|v| v.as_str().to_lowercase()) == Some(want.clone())))
+            .unwrap_or(false);
+        if !listed {
+            return Err(format!(
+                "MANIFEST.json does not list {asset} with the SHA256SUMS hash — refusing update"));
+        }
+        match mj.get("commit").map(|v| v.as_str().to_string()) {
+            Some(c) if c.len() == 40 && c.chars().all(|ch| ch.is_ascii_hexdigit()) =>
+                eprintln!("update: MANIFEST cross-checked (version {latest}, commit {c})"),
+            _ => eprintln!("update: MANIFEST cross-checked (version {latest}; no commit field — pre-1.0.8 manifest)"),
+        }
+        verify_attestation(&manifest_path, repo, "MANIFEST.json")?;
+        verify_attestation(dest, repo, &asset)?;
+    } else {
+        curl_file(&tarball_url(repo, refr)?, dest)?;
+        if pin.is_none() && !allow_unverified {
+            return Err("refusing unverified update source: pin GAK_UPDATE_SHA256, use a release tag, or set GAK_ALLOW_UNVERIFIED=1 at your own risk".into());
+        }
+        if pin.is_none() {
+            eprintln!("update: WARNING downloading source without checksum (GAK_ALLOW_UNVERIFIED=1)");
+        }
+    }
+    if let Some(want) = pin {
+        let got = sha256_of(dest)?;
+        if got != want.trim().to_lowercase() {
+            return Err(format!("sha256 mismatch: got {got}, want {}", want.trim()));
+        }
+    }
+    Ok(())
 }
 
 fn check(args: &[String]) -> i32 {
@@ -304,6 +496,23 @@ fn apply(args: &[String]) -> i32 {
         Err(e) => { println!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e)); 1 }
     }
 }
+/// Stale = owner process dead, or lock older than 2h, or an
+/// unparseable/empty lock (killed between create and owner-write)
+/// whose mtime is over 60s old. A FRESH unparseable lock is NOT
+/// stale: a concurrent updater may be mid-acquire.
+fn lock_is_stale(content: &str, now: u64, mtime_age_secs: Option<u64>,
+                 owner_alive: &dyn Fn(u32) -> bool) -> bool {
+    let mut it = content.split_whitespace();
+    let parsed = match (it.next().and_then(|v| v.parse::<u32>().ok()),
+                        it.next().and_then(|v| v.parse::<u64>().ok())) {
+        (Some(pid), Some(started)) => Some((pid, started)),
+        _ => None,
+    };
+    match parsed {
+        Some((pid, started)) => !owner_alive(pid) || now.saturating_sub(started) > 7200,
+        None => mtime_age_secs.map(|age| age > 60).unwrap_or(false),
+    }
+}
 fn apply_inner(args: &[String]) -> Result<String, String> {
     let dir = resolve_dir(args);
     let force = has(args, "--force");
@@ -325,10 +534,53 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
             esc(&current), env!("CARGO_PKG_VERSION"), esc(&latest)));
     }
     // Update lock: concurrent updates must not corrupt the install.
+    // The lock carries pid+start time; a lock whose owner process is
+    // dead (or older than 2h) is stale and reclaimed once, so a
+    // killed update never wedges all future updates forever.
     let lock_path = dir.join(".update.lock");
-    let _lock = std::fs::OpenOptions::new().write(true).create_new(true)
-        .open(&lock_path)
-        .map_err(|_| "another update is in progress (.update.lock exists);                        remove it only if no update is running".to_string())?;
+    let acquire = |path: &Path| -> Result<std::fs::File, String> {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true)
+            .open(path).map_err(|e| e.to_string())?;
+        // A lock whose owner record never landed (kill/disk-full
+        // between create and write) must not wedge updates forever:
+        // fail the acquire and remove the empty lock instead of
+        // leaving an unparseable one behind.
+        let rec = format!("{} {}
+", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)
+                .unwrap_or(Duration::ZERO).as_secs());
+        if f.write_all(rec.as_bytes()).and_then(|_| f.sync_all()).is_err() {
+            drop(f);
+            let _ = std::fs::remove_file(path);
+            return Err("could not write .update.lock owner record".into());
+        }
+        Ok(f)
+    };
+    let _lock = match acquire(&lock_path) {
+        Ok(f) => f,
+        Err(_) => {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)
+                .unwrap_or(Duration::ZERO).as_secs();
+            let mtime_age = std::fs::metadata(&lock_path)
+                .and_then(|m| m.modified()).ok()
+                .and_then(|t| t.elapsed().ok())
+                .map(|d| d.as_secs());
+            let stale = lock_is_stale(
+                &std::fs::read_to_string(&lock_path).unwrap_or_default(),
+                now, mtime_age,
+                &|pid| Path::new(&format!("/proc/{pid}")).exists());
+            if stale {
+                eprintln!("update: reclaiming stale .update.lock (owner dead or >2h old)");
+                let _ = std::fs::remove_file(&lock_path);
+                acquire(&lock_path).map_err(|_| {
+                    "another update is in progress (.update.lock exists)".to_string()
+                })?
+            } else {
+                return Err("another update is in progress (.update.lock exists);                             remove it only if no update is running".to_string());
+            }
+        }
+    };
     struct LockGuard(std::path::PathBuf);
     impl Drop for LockGuard {
         fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
@@ -341,18 +593,7 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
     std::fs::create_dir_all(&tmp).map_err(|e| format!("mkdir {}: {e}", tmp.display()))?;
     let result = (|| -> Result<String, String> {
         let tgz = tmp.join("repo.tgz");
-        curl_file(&tarball_url(&repo, &refr)?, &tgz)?;
-        if let Ok(want) = std::env::var("GAK_UPDATE_SHA256") {
-            if !want.is_empty() {
-                let out = Command::new("sha256sum").arg(&tgz).output()
-                    .map_err(|e| format!("sha256sum: {e}"))?;
-                let got = String::from_utf8_lossy(&out.stdout)
-                    .split_whitespace().next().unwrap_or("").to_string();
-                if got != want.trim().to_lowercase() {
-                    return Err(format!("sha256 mismatch: got {got}, want {}", want.trim()));
-                }
-            }
-        }
+        fetch_verified_source(&repo, &refr, &latest, &tmp, &tgz)?;
         let listing = Command::new("tar").args(["-tzf"]).arg(&tgz).output()
             .map_err(|e| format!("tar list: {e}"))?;
         if !listing.status.success() {
@@ -406,13 +647,55 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
         std::fs::rename(&backup_tmp, &backup)
             .map_err(|e| format!("store backup: {e}"))?;
         // Backup may contain settings/secrets: owner-only.
+        // GG-58: if it cannot be made private, abort the update
+        // rather than leave a world-readable secrets archive.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&backup,
-                std::fs::Permissions::from_mode(0o600));
+            std::fs::set_permissions(&backup,
+                std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("chmod 600 backup {}: {e} — update aborted", backup.display()))?;
         }
+        // Snapshot the pre-update file set so rollback can also
+        // remove files the failed update ADDED (tar extract alone
+        // only restores overwritten files, leaving a mixed tree).
+        fn snapshot_paths(dir: &Path) -> std::collections::BTreeSet<PathBuf> {
+            fn walk(base: &Path, cur: &Path, out: &mut std::collections::BTreeSet<PathBuf>) {
+                let Ok(rd) = std::fs::read_dir(cur) else { return };
+                for e in rd.flatten() {
+                    let p = e.path();
+                    let rel = p.strip_prefix(base).unwrap_or(&p).to_path_buf();
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with(".backup-") || name.starts_with(".update-tmp-")
+                        || name == ".update.lock" || rel == Path::new("rust/target") {
+                        continue;
+                    }
+                    if p.is_dir() && !p.is_symlink() { walk(base, &p, out); }
+                    else { out.insert(rel); }
+                }
+            }
+            let mut out = std::collections::BTreeSet::new();
+            walk(dir, dir, &mut out);
+            out
+        }
+        let pre_existing = snapshot_paths(&dir);
+        let rollback = |dir: &Path, backup: &Path,
+                        pre: &std::collections::BTreeSet<PathBuf>| -> bool {
+            let extracted = Command::new("tar").args(["-xzf"]).arg(backup)
+                .arg("-C").arg(dir).status()
+                .map(|st| st.success()).unwrap_or(false);
+            if !extracted { return false; }
+            for rel in snapshot_paths(dir).difference(pre) {
+                let _ = std::fs::remove_file(dir.join(rel));
+            }
+            let _ = std::fs::remove_file(dir.join("grandgetta.new"));
+            true
+        };
         // Copy-over only: local settings/data/extra files survive.
+        // ANY failure from here on rolls back: previously a copy
+        // error mid-tree left new files beside the old VERSION with
+        // no rollback at all.
+        let applied = (|| -> Result<(usize, bool, &'static str), String> {
         let mut files = 0usize;
         for d in ["ui", "scripts", "docs", "assets", "config"] {
             if root.join(d).is_dir() { files += copy_tree(&root.join(d), &dir.join(d))?; }
@@ -463,14 +746,7 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
                 Ok(()) => { binary_updated = true; }
                 Err(e) => {
                     let _ = std::fs::remove_file(dir.join("grandgetta.new"));
-                    let rb = Command::new("tar").args(["-xzf"]).arg(&backup)
-                        .arg("-C").arg(&dir).status()
-                        .map(|st| st.success()).unwrap_or(false);
-                    return Err(if rb {
-                        format!("{e} — rolled back from {}", backup.display())
-                    } else {
-                        format!("{e} — ROLLBACK ALSO FAILED; restore manually from {}", backup.display())
-                    });
+                    return Err(e);
                 }
             }
         } else if cargo_ok {
@@ -484,23 +760,44 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&staged,
-                        std::fs::Permissions::from_mode(0o755));
+                    std::fs::set_permissions(&staged,
+                        std::fs::Permissions::from_mode(0o755))
+                        .map_err(|e| format!("chmod 755 staged binary: {e}"))?;
                 }
                 std::fs::rename(&staged, dir.join("grandgetta"))
                     .map_err(|e| format!("install new binary: {e}"))?;
                 binary_updated = true;
                 note = "files + binary updated; running services keep the old binary until restarted (no disconnect forced)";
             } else {
-                let rb = Command::new("tar").args(["-xzf"]).arg(&backup)
-                    .arg("-C").arg(&dir).status()
-                    .map(|st| st.success()).unwrap_or(false);
-                return Err(if rb {
-                    format!("cargo build failed — rolled back from {}", backup.display())
+                return Err("cargo build failed".into());
+            }
+        }
+        Ok((files, binary_updated, note))
+        })();
+        let (files, binary_updated, note) = match applied {
+            Ok(v) => v,
+            Err(e) => {
+                return Err(if rollback(&dir, &backup, &pre_existing) {
+                    format!("{e} — rolled back from {}", backup.display())
                 } else {
-                    format!("cargo build failed — ROLLBACK ALSO FAILED; restore manually from {}",
-                        backup.display())
+                    format!("{e} — ROLLBACK ALSO FAILED; restore manually from {}", backup.display())
                 });
+            }
+        };
+        // Retention: keep the 3 newest update backups (tool-owned
+        // .backup-*.tar.gz only); unbounded growth fills weak disks.
+        {
+            let mut backs: Vec<PathBuf> = std::fs::read_dir(&dir).map(|rd| rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.file_name().map(|n| {
+                    let n = n.to_string_lossy();
+                    n.starts_with(".backup-") && n.ends_with(".tar.gz")
+                }).unwrap_or(false))
+                .collect()).unwrap_or_default();
+            backs.sort_by_key(|p| std::cmp::Reverse(
+                p.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH)));
+            for old in backs.iter().skip(3) {
+                if *old != backup { let _ = std::fs::remove_file(old); }
             }
         }
         let mut restarted = false;
@@ -525,10 +822,22 @@ pub fn strip_cron(existing: &str) -> String {
         .filter(|l| !l.contains(MARKER))
         .collect::<Vec<_>>().join("\n")
 }
-fn crontab_read() -> String {
-    Command::new("crontab").arg("-l").output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default()
+/// Err on any crontab read failure other than "no crontab yet":
+/// treating a permission/daemon error as an empty crontab and then
+/// writing back would silently DELETE every user cron entry.
+fn crontab_read() -> Result<String, String> {
+    let out = Command::new("crontab").arg("-l").output()
+        .map_err(|e| format!("crontab: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).to_string());
+    }
+    let err = String::from_utf8_lossy(&out.stderr).to_lowercase();
+    if err.contains("no crontab") {
+        Ok(String::new())
+    } else {
+        Err(format!("crontab -l failed ({}); refusing to overwrite the existing crontab",
+            err.trim()))
+    }
 }
 fn crontab_write(content: &str) -> Result<(), String> {
     use std::io::Write;
@@ -559,7 +868,8 @@ fn auto(args: &[String]) -> i32 {
     let hour: u32 = arg(args, "--hour").and_then(|v| v.parse().ok())
         .filter(|h| *h < 24).unwrap_or(4);
     let line = cron_line(&exe, &dir.display().to_string(), hour);
-    let cron_on = crontab_read().contains(MARKER);
+    let cron_existing = crontab_read();
+    let cron_on = cron_existing.as_ref().map(|c| c.contains(MARKER)).unwrap_or(false);
     match action {
         "status" => {
             let timer = Command::new("systemctl")
@@ -596,11 +906,24 @@ fn auto(args: &[String]) -> i32 {
                     run(&["daemon-reload"]) && run(&["enable", "--now", "grandgetta-update.timer"])
                 };
             if systemd_ok {
+                // One scheduler only: a leftover cron line plus the
+                // timer would run the update twice a day.
+                if let Ok(existing) = &cron_existing {
+                    if existing.contains(MARKER) {
+                        let mut content = strip_cron(existing);
+                        if !content.is_empty() { content.push('\n'); }
+                        let _ = crontab_write(&content);
+                    }
+                }
                 println!("{{\"ok\":true,\"auto_update\":true,\"via\":\"systemd-timer\",\"schedule\":\"daily {:02}:23\",\"dir\":\"{}\"}}",
                     hour, esc(&dir.display().to_string()));
                 return 0;
             }
-            let mut content = strip_cron(&crontab_read());
+            let existing = match &cron_existing {
+                Ok(c) => c.clone(),
+                Err(e) => { println!("{{\"ok\":false,\"error\":\"{}\"}}", esc(e)); return 1; }
+            };
+            let mut content = strip_cron(&existing);
             if !content.is_empty() && !content.ends_with('\n') { content.push('\n'); }
             content.push_str(&line);
             content.push('\n');
@@ -628,7 +951,11 @@ fn auto(args: &[String]) -> i32 {
             let _ = std::fs::remove_file(unit_dir.join("grandgetta-update.timer"));
             let _ = std::fs::remove_file(unit_dir.join("grandgetta-update.service"));
             let _ = Command::new("systemctl").args(&base).arg("daemon-reload").status();
-            let mut content = strip_cron(&crontab_read());
+            let existing = match &cron_existing {
+                Ok(c) => c.clone(),
+                Err(e) => { println!("{{\"ok\":false,\"error\":\"{}\"}}", esc(e)); return 1; }
+            };
+            let mut content = strip_cron(&existing);
             if !content.is_empty() { content.push('\n'); }
             match crontab_write(&content) {
                 Ok(()) => { println!("{{\"ok\":true,\"auto_update\":false}}"); 0 }
@@ -668,6 +995,12 @@ mod tests {
         assert!(!version_gt("1.0.1", "1.0.1"));
         assert!(!version_gt("1.0", "1.0.1"));
         assert!(!version_gt("junk", "1.0.0"));
+        // SemVer prerelease precedence for the internal RC sequence.
+        assert!(version_gt("1.0.8-rc.2", "1.0.8-rc.1"));
+        assert!(!version_gt("1.0.8-rc.1", "1.0.8-rc.2"));
+        assert!(version_gt("1.0.8", "1.0.8-rc.2"));
+        assert!(!version_gt("1.0.8-rc.2", "1.0.8"));
+        assert!(version_gt("1.0.8-rc.1", "1.0.7"));
         assert!(parse_version("1.2.3").is_some());
         assert!(parse_version("1.x").is_none());
         assert!(parse_version("").is_none());
@@ -688,6 +1021,22 @@ mod tests {
         assert!(line.contains("update apply"));
         let existing = format!("0 1 * * * other\n{line}\n");
         assert_eq!(strip_cron(&existing), "0 1 * * * other");
+    }
+    #[test] fn lock_stale_rules() {
+        let alive = |pid: u32| pid == 4242;
+        assert!(!lock_is_stale("4242 1000", 2000, Some(10), &alive), "live owner");
+        assert!(lock_is_stale("9999 1000", 2000, Some(10), &alive), "dead owner");
+        assert!(lock_is_stale("4242 1000", 1000 + 7201, Some(10), &alive), "older than 2h");
+        assert!(!lock_is_stale("", 2000, Some(5), &alive), "fresh empty lock may be mid-acquire");
+        assert!(lock_is_stale("", 2000, Some(3600), &alive), "old empty lock wedged updates forever");
+        assert!(lock_is_stale("garbage", 2000, Some(3600), &alive));
+        assert!(!lock_is_stale("garbage", 2000, None, &alive), "unknown mtime: do not steal");
+    }
+    #[test] fn sums_duplicate_ambiguous_refused() {
+        let h1 = "a".repeat(64); let h2 = "b".repeat(64);
+        assert_eq!(sums_entry(&format!("{h1}  asset\n{h1}  asset\n"), "asset"), Some(h1.clone()));
+        assert_eq!(sums_entry(&format!("{h1}  asset\n{h2}  asset\n"), "asset"), None);
+        assert_eq!(sums_entry(&format!("{h1}  other\n"), "asset"), None);
     }
     #[test] fn units_carry_command() {
         let (svc, tmr) = systemd_units("/bin/grandgetta", "/srv/gak", 4);

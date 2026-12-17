@@ -4,8 +4,23 @@
 #   bash tests/acceptance.sh
 #   GG_SOAK_SECS=10 bash tests/acceptance.sh
 #
-# Every check prints PASS, FAIL or SKIP plus evidence. The exit code is
-# nonzero only when at least one check FAILs; SKIP never fails the run.
+# Every check prints PASS, FAIL, SKIP-MANDATORY or SKIP-OPTIONAL plus
+# evidence (reason always printed). Mandatory operational checks/
+# groups (browser-auth, engine-traffic, singbox-compat, panel
+# crash/soak/load, sing-box crash-restart) that cannot run are
+# DEGRADED -- never reported as full success -- and FAIL the run
+# under GG_STRICT=1 (CI). Optional skips (no backup passphrase/file,
+# offline release check, no repair hook exists) never fail either
+# mode. Panel checks are labelled panel-http and prove only loopback
+# panel behaviour, never VPN tunnel-traffic (GG-50); only the
+# engine/singbox/traffic groups push real tunnel bytes.
+# This script is also the group orchestrator: after its own checks it
+# runs the browser-auth, traffic-dns, engine-traffic and
+# singbox-compat groups, each
+# under its own wall-clock timeout. A failing or hanging group never
+# prevents the other groups from running (no set -e, per-group exit
+# codes are collected); every group's result is printed separately and
+# the final exit code is nonzero if any check or group failed.
 # Safety: everything runs in a temp dir, the panel binds 127.0.0.1 on a
 # high ephemeral port only, and all child processes are killed on exit.
 # The only network use is the release-asset check (GitHub), which SKIPs
@@ -19,15 +34,35 @@
 #                       is given, used to create+verify a temp backup)
 #   GG_REPO             GitHub repo for the release check
 #                       (default tastk90/grandgetta)
-#   GG_OFFLINE=1        skip the release download check
+#   GG_OFFLINE=1        skip the release download check (and the
+#                       singbox tunnel-traffic leg: degraded, and a
+#                       FAIL under GG_STRICT=1)
+#   GG_STRICT=1         mandatory operational skip = FAIL (CI mode)
 set -uo pipefail
+# shellcheck disable=SC1091
+. "$(dirname "$0")/strict-lib.sh"
 cd "$(dirname "$0")/.." || exit 1
 ROOT="$PWD"
 
-PASS_N=0; FAIL_N=0; SKIP_N=0
+PASS_N=0; FAIL_N=0; SKIP_N=0; SKIP_MANDATORY_N=0; SKIP_OPTIONAL_N=0
 pass() { PASS_N=$((PASS_N + 1)); printf 'PASS %s -- %s\n' "$1" "$2"; }
 fail() { FAIL_N=$((FAIL_N + 1)); printf 'FAIL %s -- %s\n' "$1" "$2"; }
-skip() { SKIP_N=$((SKIP_N + 1)); printf 'SKIP %s -- %s\n' "$1" "$2"; }
+# Mandatory operational check that cannot run: degraded locally,
+# counted as FAIL under GG_STRICT=1. Reason is always printed.
+skip_mandatory() {
+  SKIP_N=$((SKIP_N + 1)); SKIP_MANDATORY_N=$((SKIP_MANDATORY_N + 1))
+  if gg_strict; then
+    FAIL_N=$((FAIL_N + 1))
+    printf 'FAIL %s -- GG_STRICT=1: mandatory operational check cannot run: %s\n' "$1" "$2"
+  else
+    printf 'SKIP-MANDATORY %s -- %s (DEGRADED: not operational success)\n' "$1" "$2"
+  fi
+}
+# Genuinely optional / not configured: never fails, reason printed.
+skip_optional() {
+  SKIP_N=$((SKIP_N + 1)); SKIP_OPTIONAL_N=$((SKIP_OPTIONAL_N + 1))
+  printf 'SKIP-OPTIONAL %s -- %s\n' "$1" "$2"
+}
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/grandgetta-acceptance.XXXXXX")" || exit 1
 CHILD_PIDS=""
@@ -87,15 +122,16 @@ free_port() {
   fi
 }
 
-health_ok() { # port
+health_ok() { # port — PANEL LIVENESS only (detail ok:false with no
+  # engine is the honest health verdict, not a dead panel)
   if [ "$have_curl" = 1 ]; then
-    curl -sf --max-time 3 "http://127.0.0.1:$1/api/health" 2>/dev/null | grep -q '"ok":true'
+    curl -sf --max-time 3 "http://127.0.0.1:$1/api/health" 2>/dev/null | grep -q '"panel":"running"'
   elif [ "$have_python3" = 1 ]; then
     python3 - "$1" <<'PYEOF'
 import sys, urllib.request
 try:
     with urllib.request.urlopen("http://127.0.0.1:%s/api/health" % sys.argv[1], timeout=3) as r:
-        sys.exit(0 if b'"ok":true' in r.read() else 1)
+        sys.exit(0 if b'"panel":"running"' in r.read() else 1)
 except Exception:
     sys.exit(1)
 PYEOF
@@ -195,7 +231,7 @@ check_dns_detour() {
     return
   fi
   if [ "$have_python3" != 1 ]; then
-    skip "dns-detour" "python3 not available for JSON detour assertions"
+    skip_mandatory "dns-detour" "python3 not available for JSON detour assertions"
     return
   fi
   local verdict
@@ -271,7 +307,7 @@ check_backup() {
       *) fail "encrypted-backup" "GG_BACKUP_FILE is not an encrypted (.enc) backup: $GG_BACKUP_FILE"; return ;;
     esac
     if [ -z "${GAK_BACKUP_PASSPHRASE:-}" ]; then
-      skip "encrypted-backup" "GG_BACKUP_FILE exists but GAK_BACKUP_PASSPHRASE not set; cannot verify"
+      skip_optional "encrypted-backup" "GG_BACKUP_FILE exists but GAK_BACKUP_PASSPHRASE not set; cannot verify"
       return
     fi
     if "$BIN" backup verify "$GG_BACKUP_FILE" >"$TMP/backup-verify.log" 2>&1; then
@@ -300,25 +336,25 @@ check_backup() {
     fi
     return
   fi
-  skip "encrypted-backup" "GG_BACKUP_FILE and GAK_BACKUP_PASSPHRASE not set; nothing to verify"
+  skip_optional "encrypted-backup" "GG_BACKUP_FILE and GAK_BACKUP_PASSPHRASE not set; nothing to verify"
 }
 check_backup
 
 # ---------- 5. release asset download + checksum (network) ----------
 check_release() {
   if [ "${GG_OFFLINE:-0}" = 1 ]; then
-    skip "release-checksum" "GG_OFFLINE=1"
+    skip_optional "release-checksum" "GG_OFFLINE=1"
     return
   fi
   if [ "$have_curl" != 1 ] || [ "$have_python3" != 1 ]; then
-    skip "release-checksum" "curl and python3 are required for the release check"
+    skip_optional "release-checksum" "curl and python3 are required for the release check"
     return
   fi
   local repo="${GG_REPO:-tastk90/grandgetta}"
   if ! curl -fsSL --max-time 20 -H 'Accept: application/vnd.github+json' \
         "https://api.github.com/repos/$repo/releases/latest" \
         -o "$TMP/release.json" 2>"$TMP/release-curl.log"; then
-    skip "release-checksum" "cannot reach GitHub releases for $repo (offline or no published release)"
+    skip_optional "release-checksum" "cannot reach GitHub releases for $repo (offline or no published release)"
     return
   fi
   local arch want
@@ -326,7 +362,7 @@ check_release() {
   case "$arch" in
     x86_64|amd64) want="linux-x86_64" ;;
     aarch64|arm64) want="linux-arm64" ;;
-    *) skip "release-checksum" "no release asset mapping for arch $arch"; return ;;
+    *) skip_optional "release-checksum" "no release asset mapping for arch $arch"; return ;;
   esac
   local meta tag sums_url asset_url asset_name
   meta="$(python3 - "$TMP/release.json" "$want" <<'PYEOF'
@@ -353,7 +389,7 @@ PYEOF
   mkdir -p "$TMP/release"
   if ! curl -fsSL --max-time 60 "$sums_url" -o "$TMP/release/SHA256SUMS.txt" 2>/dev/null \
      || ! curl -fsSL --max-time 120 "$asset_url" -o "$TMP/release/$asset_name" 2>/dev/null; then
-    skip "release-checksum" "download of $tag assets failed (network); checksum not verified"
+    skip_optional "release-checksum" "download of $tag assets failed (network); checksum not verified"
     return
   fi
   if (cd "$TMP/release" && grep " $asset_name\$" SHA256SUMS.txt | sha256sum -c - >/dev/null 2>&1); then
@@ -367,7 +403,7 @@ check_release
 # ---------- 6. crash / restart: panel, and sing-box when present ----------
 check_crash_restart() {
   if [ "$have_curl" != 1 ] && [ "$have_python3" != 1 ]; then
-    skip "panel-crash-restart" "neither curl nor python3 available for health checks"
+    skip_mandatory "panel-http panel-crash-restart" "neither curl nor python3 available for health checks"
   elif start_panel; then
     local port="$PANEL_PORT"
     stop_panel -9   # simulate a crash, not a clean shutdown
@@ -384,12 +420,12 @@ check_crash_restart() {
     done
     stop_panel
     if [ "$ok" = 1 ]; then
-      pass "panel-crash-restart" "panel killed with SIGKILL on 127.0.0.1:$port, restarted, /api/health answered"
+      pass "panel-http panel-crash-restart" "panel killed with SIGKILL on 127.0.0.1:$port, restarted, /api/health answered (panel-http only, not tunnel-traffic)"
     else
-      fail "panel-crash-restart" "panel did not answer /api/health after SIGKILL + restart on port $port"
+      fail "panel-http panel-crash-restart" "panel did not answer /api/health after SIGKILL + restart on port $port"
     fi
   else
-    fail "panel-crash-restart" "panel did not start: $(tail -n 2 "$TMP"/panel-*.log 2>/dev/null | tr '\n' ' ')"
+    fail "panel-http panel-crash-restart" "panel did not start: $(tail -n 2 "$TMP"/panel-*.log 2>/dev/null | tr '\n' ' ')"
     stop_panel
   fi
 
@@ -397,7 +433,7 @@ check_crash_restart() {
   if command -v sing-box >/dev/null 2>&1; then sb="$(command -v sing-box)";
   elif [ -x "$HOME/.gak-panel/bin/sing-box" ]; then sb="$HOME/.gak-panel/bin/sing-box"; fi
   if [ -z "$sb" ]; then
-    skip "singbox-crash-restart" "sing-box binary not on PATH or in ~/.gak-panel/bin"
+    skip_mandatory "singbox-crash-restart" "sing-box binary not on PATH or in ~/.gak-panel/bin; engine crash/restart NOT verified"
     return
   fi
   local sb_port; sb_port="$(free_port)"
@@ -438,12 +474,12 @@ check_repair_hook() {
   found="$(grep -RInE 'repair[_-]?sing|sing[_-]?box.*repair|repair.*config' \
             scripts rust/src 2>/dev/null | head -n 1)"
   if [ -z "$found" ]; then
-    skip "singbox-config-repair" "no sing-box config repair hook found in scripts/ or rust/src"
+    skip_optional "singbox-config-repair" "no sing-box config repair hook found in scripts/ or rust/src (feature absent, nothing to run)"
     return
   fi
   # A hook exists but has no documented, safe CLI contract this script
   # can invoke blindly (sourcing a script would run its top level).
-  skip "singbox-config-repair" "repair hook mentioned at ${found%%:*} but no documented CLI to invoke safely; not run"
+  skip_optional "singbox-config-repair" "repair hook mentioned at ${found%%:*} but no documented CLI to invoke safely; not run"
 }
 check_repair_hook
 
@@ -451,18 +487,18 @@ check_repair_hook
 check_soak() {
   local secs="${GG_SOAK_SECS:-60}"
   case "$secs" in
-    ''|*[!0-9]*) fail "soak" "GG_SOAK_SECS must be a positive integer, got: $secs"; return ;;
+    ''|*[!0-9]*) fail "panel-http soak" "GG_SOAK_SECS must be a positive integer, got: $secs"; return ;;
   esac
   if [ "$secs" -lt 1 ]; then
-    fail "soak" "GG_SOAK_SECS must be >= 1, got: $secs"
+    fail "panel-http soak" "GG_SOAK_SECS must be >= 1, got: $secs"
     return
   fi
   if [ "$have_curl" != 1 ] && [ "$have_python3" != 1 ]; then
-    skip "soak" "neither curl nor python3 available for health checks"
+    skip_mandatory "panel-http soak" "neither curl nor python3 available for health checks"
     return
   fi
   if ! start_panel; then
-    fail "soak" "panel did not start for soak"
+    fail "panel-http soak" "panel did not start for soak"
     stop_panel
     return
   fi
@@ -476,9 +512,9 @@ check_soak() {
   elapsed=$((end - start))
   stop_panel
   if [ "$bad" -eq 0 ] && [ "$ok" -gt 0 ]; then
-    pass "soak" "panel health loop ran ${elapsed}s (requested ${secs}s; this is not a 24h soak), $ok ok, $bad failed"
+    pass "panel-http soak" "panel health loop ran ${elapsed}s (requested ${secs}s; this is not a 24h soak, panel-http only, not tunnel-traffic), $ok ok, $bad failed"
   else
-    fail "soak" "panel health loop ran ${elapsed}s (requested ${secs}s), $ok ok, $bad failed"
+    fail "panel-http soak" "panel health loop ran ${elapsed}s (requested ${secs}s), $ok ok, $bad failed"
   fi
 }
 check_soak
@@ -515,11 +551,11 @@ check_memory_caps
 # ---------- 10. load: 100 concurrent health requests ----------
 check_load() {
   if [ "$have_python3" != 1 ]; then
-    skip "load-100-health" "python3 not available for concurrent requests"
+    skip_mandatory "panel-http load-100-health" "python3 not available for concurrent requests"
     return
   fi
   if ! start_panel; then
-    fail "load-100-health" "panel did not start for load test"
+    fail "panel-http load-100-health" "panel did not start for load test"
     stop_panel
     return
   fi
@@ -534,7 +570,7 @@ def hit():
     t0 = time.time()
     try:
         with urllib.request.urlopen(url, timeout=10) as r:
-            ok = r.status == 200 and b'"ok":true' in r.read()
+            ok = r.status == 200 and b'"panel":"running"' in r.read()
     except Exception:
         ok = False
     with lock:
@@ -558,13 +594,65 @@ PYEOF
   rc=$?
   stop_panel
   if [ "$rc" -eq 0 ]; then
-    pass "load-100-health" "$verdict"
+    pass "panel-http load-100-health" "$verdict (panel-http only, not tunnel-traffic)"
   else
-    fail "load-100-health" "$verdict"
+    fail "panel-http load-100-health" "$verdict"
   fi
 }
 check_load
 
+# ---------- 11. test groups: browser-auth / traffic-dns / engine-traffic / singbox-compat ----------
+# Each group runs to completion (or its wall-clock timeout) regardless
+# of the others' results; a hang in one group is killed by timeout and
+# reported as that group's FAIL, never as a silent whole-run abort.
+GROUP_FAIL_N=0; GROUP_DEGRADED_N=0; DEGRADED_GROUPS=""
+run_group() { # name timeout_secs script
+  local name="$1" limit="$2" script="$3" start rc dur log mandatory_skips
+  log="$TMP/group-$name.log"
+  echo "==== group $name (timeout ${limit}s): bash $script"
+  start="$(date +%s)"
+  if command -v timeout >/dev/null 2>&1; then
+    GG_BIN="$BIN" timeout --kill-after=10 "$limit" bash "$script" 2>&1 | tee "$log"
+    rc=${PIPESTATUS[0]}
+  else
+    echo "WARN group $name -- GNU timeout not available; running unbounded"
+    GG_BIN="$BIN" bash "$script" 2>&1 | tee "$log"
+    rc=${PIPESTATUS[0]}
+  fi
+  dur=$(( $(date +%s) - start ))
+  # Mandatory-skip detection from the group's own output, so a group
+  # script that exits 0 on a mandatory skip can never look like a
+  # full PASS here. traffic-dns live-traffic is the one optional leg
+  # (needs a server you own); it prints SKIP-OPTIONAL itself.
+  mandatory_skips="$(grep -c '^SKIP-MANDATORY' "$log" 2>/dev/null || true)"
+  case "$mandatory_skips" in ''|*[!0-9]*) mandatory_skips=0 ;; esac
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    echo "GROUP $name: FAIL (killed by ${limit}s wall timeout, exit $rc, ${dur}s)"
+    GROUP_FAIL_N=$((GROUP_FAIL_N + 1))
+  elif [ "$rc" -ne 0 ]; then
+    echo "GROUP $name: FAIL (exit $rc, ${dur}s)"
+    GROUP_FAIL_N=$((GROUP_FAIL_N + 1))
+  elif [ "$mandatory_skips" -gt 0 ]; then
+    if gg_strict; then
+      echo "GROUP $name: FAIL (GG_STRICT=1: $mandatory_skips mandatory operational skip(s), exit 0, ${dur}s)"
+      GROUP_FAIL_N=$((GROUP_FAIL_N + 1))
+    else
+      echo "GROUP $name: DEGRADED-SKIPPED ($mandatory_skips mandatory operational skip(s), exit 0, ${dur}s -- NOT full operational success)"
+      GROUP_DEGRADED_N=$((GROUP_DEGRADED_N + 1))
+      DEGRADED_GROUPS="$DEGRADED_GROUPS $name"
+    fi
+  else
+    echo "GROUP $name: PASS (exit 0, ${dur}s)"
+  fi
+}
+run_group "browser-auth" "${GG_BROWSER_GROUP_TIMEOUT:-180}" tests/browser-auth.sh
+run_group "traffic-dns" "${GG_TRAFFIC_GROUP_TIMEOUT:-180}" tests/traffic-dns.sh
+run_group "engine-traffic" "${GG_ENGINE_GROUP_TIMEOUT:-600}" tests/engine-traffic.sh
+run_group "singbox-compat" "${GG_SINGBOX_GROUP_TIMEOUT:-300}" tests/singbox-compat.sh
+
 echo "----"
-echo "acceptance: $PASS_N pass, $FAIL_N fail, $SKIP_N skip"
-[ "$FAIL_N" -eq 0 ]
+echo "acceptance: $PASS_N pass, $FAIL_N fail, $SKIP_N skip ($SKIP_MANDATORY_N mandatory, $SKIP_OPTIONAL_N optional); groups failed: $GROUP_FAIL_N, groups degraded-skipped: $GROUP_DEGRADED_N"
+if [ "$SKIP_MANDATORY_N" -gt 0 ] || [ "$GROUP_DEGRADED_N" -gt 0 ]; then
+  echo "acceptance: DEGRADED -- mandatory operational coverage missing (checks:$SKIP_MANDATORY_N groups:${DEGRADED_GROUPS:- none}); this is NOT full operational success (GG_STRICT=1 makes it FAIL)"
+fi
+[ "$FAIL_N" -eq 0 ] && [ "$GROUP_FAIL_N" -eq 0 ]
