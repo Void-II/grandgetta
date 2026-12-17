@@ -155,7 +155,7 @@ function updateProtocols() {
 
 async function loadRoutes() {
   const status = byId("route-status");
-  status.removeAttribute("data-error");
+  status?.removeAttribute("data-error");
   try {
     const profile = await request("/api/configs15");
     if (!Array.isArray(profile.configs)) throw new Error("unavailable");
@@ -176,14 +176,16 @@ async function loadRoutes() {
     setText("route-count", dash);
     setText("country-count", dash);
     setText("auto-tag", dash);
-    byId("route-list").hidden = true;
-    byId("rows").replaceChildren();
-    if (dashboard) byId("dashboard-meta").hidden = true;
-    if (search) byId("filters").hidden = true;
-    status.setAttribute("data-error", "");
-    status.textContent = error.message === "unauthorized"
-      ? "دسترسی به مسیرها نیاز به احراز هویت دارد."
-      : "بارگذاری مسیرها انجام نشد. دوباره تازه‌سازی کنید.";
+    const rl=byId("route-list"); if(rl) rl.hidden=true;
+    byId("rows")?.replaceChildren();
+    const dm=byId("dashboard-meta"); if(dm) dm.hidden=true;
+    const fl=byId("filters"); if(fl) fl.hidden=true;
+    if (status) {
+      status.setAttribute("data-error", "");
+      status.textContent = error.message === "unauthorized"
+        ? "دسترسی به مسیرها نیاز به احراز هویت دارد."
+        : "بارگذاری مسیرها انجام نشد. دوباره تازه‌سازی کنید.";
+    }
   }
 }
 
@@ -298,6 +300,125 @@ function vpngateSection() {
 }
 vpngateSection();
 
+// --- Owner ads (monetization): admin settings ---
+function adsSection() {
+  if (!dashboard || byId("ads-admin")) return;
+  const box = element("section", "", "card");
+  box.id = "ads-admin";
+  const title = element("h2", "تبلیغات و درآمدزایی");
+  const hint = element("p", "تبلیغ خودت را اینجا بگذار؛ پیش‌فرض خاموش است. هرجا روشنش کنی با برچسب «تبلیغ» یا «اسپانسر» نشان داده می‌شود و کاربر می‌تواند ببنددش. آمار فقط مجموع نمایش و کلیک است، بدون ردیابی کاربر.", "hint");
+  const field = (label, input, wide) => {
+    const wrap = element("label", "", "f" + (wide ? " full" : ""));
+    wrap.append(element("span", label), input);
+    return wrap;
+  };
+  const text = document.createElement("input"); text.id = "ad-text"; text.maxLength = 280;
+  text.placeholder = "مثلاً: خرید اشتراک پرسرعت — همین حالا";
+  const link = document.createElement("input"); link.id = "ad-link"; link.dir = "ltr";
+  link.placeholder = "https://example.com/buy";
+  const image = document.createElement("input"); image.id = "ad-image"; image.dir = "ltr";
+  image.placeholder = "https://…/banner.png (اختیاری)";
+  const template = document.createElement("input"); template.id = "ad-template"; template.dir = "ltr";
+  template.placeholder = "{name} | {text}";
+  const label = document.createElement("select"); label.id = "ad-label";
+  [["تبلیغ", "تبلیغ"], ["اسپانسر", "اسپانسر"]].forEach(([v, n]) => {
+    const o = element("option", n); o.value = v; label.append(o);
+  });
+  const starts = document.createElement("input"); starts.type = "datetime-local"; starts.id = "ad-starts";
+  const ends = document.createElement("input"); ends.type = "datetime-local"; ends.id = "ad-ends";
+  const enabled = document.createElement("input"); enabled.type = "checkbox"; enabled.id = "ad-enabled";
+  const switchRow = element("div", "", "set-row");
+  const switchTx = element("div", "", "tx");
+  switchTx.append(element("b", "تبلیغ روشن باشد"),
+    element("span", "خاموش یعنی هیچ تبلیغی هیچ‌جا نشان داده نمی‌شود."));
+  const switchLabel = element("label", "", "switch");
+  switchLabel.append(enabled, element("i", ""));
+  switchRow.append(switchTx, switchLabel);
+  const places = {};
+  const placeRow = element("div", "", "checks");
+  [["sub", "صفحهٔ اشتراک"], ["panel", "پنل"], ["login", "ورود"],
+   ["config_name", "نام کانفیگ‌ها"], ["sub_title", "عنوان اشتراک"]].forEach(([key, name]) => {
+    const c = document.createElement("input"); c.type = "checkbox"; c.id = "ad-place-" + key;
+    places[key] = c;
+    const l = element("label", "", "check-chip");
+    l.append(c, element("span", name));
+    placeRow.append(l);
+  });
+  const stats = element("div", "", "stats-row"); stats.id = "ad-stats";
+  const statCard = (value, name) => {
+    const d = element("div", "", "stat");
+    d.append(element("div", name, "lbl"), element("div", value, "val"));
+    return d;
+  };
+  const live = element("span", "—", "pill");
+  const save = element("button", "ذخیرهٔ تبلیغ", "btn"); save.type = "button";
+  const msg = element("span", "", "mut");
+  const actions = element("div", "", "row");
+  actions.append(save, live, msg);
+  // Live preview: exactly the banner users will see.
+  const preview = element("div", "", "ads-preview");
+  const previewBanner = element("aside", "", "gg-ad");
+  const previewLabel = element("span", "تبلیغ", "pill gg-ad-label");
+  const previewBody = element("div", "", "gg-ad-body");
+  const previewText = element("div", "متن تبلیغ تو اینجا دیده می‌شود", "gg-ad-text");
+  const previewCta = element("span", "مشاهده", "gg-ad-cta");
+  const previewCol = element("div", "", "gg-ad-col");
+  previewCol.append(previewLabel, previewText);
+  previewBody.append(previewCol, previewCta);
+  previewBanner.append(previewBody);
+  preview.append(element("span", "پیش‌نمایش زنده", "lbl"), previewBanner);
+  const paintPreview = () => {
+    previewLabel.textContent = label.value || "تبلیغ";
+    previewText.textContent = text.value || "متن تبلیغ تو اینجا دیده می‌شود";
+    previewBanner.style.opacity = enabled.checked ? "1" : ".45";
+  };
+  [text, label, enabled].forEach((n) => n.addEventListener("input", paintPreview));
+  const toLocal = (unix) => unix ? new Date(unix * 1000).toISOString().slice(0, 16) : "";
+  const show = (data) => {
+    const ad = data?.ad || {};
+    enabled.checked = !!ad.enabled;
+    text.value = ad.text || ""; link.value = ad.link || ""; image.value = ad.image || "";
+    template.value = ad.name_template || "{name} | {text}";
+    label.value = ad.label || "تبلیغ";
+    starts.value = toLocal(ad.starts_unix); ends.value = toLocal(ad.ends_unix);
+    Object.keys(places).forEach((k) => { places[k].checked = !!ad.places?.[k]; });
+    stats.replaceChildren(
+      statCard(number.format(ad.views || 0), "نمایش"),
+      statCard(number.format(ad.clicks || 0), "کلیک"));
+    live.className = "pill" + (data?.live_now ? " ok" : "");
+    live.textContent = data?.live_now ? "الان زنده است" : "الان نشان داده نمی‌شود";
+    paintPreview();
+  };
+  request("/api/ads/admin").then(show, () => paintPreview());
+  save.addEventListener("click", async () => {
+    const payload = {
+      enabled: enabled.checked, text: text.value, link: link.value, image: image.value,
+      name_template: template.value, label: label.value,
+      places: Object.fromEntries(Object.entries(places).map(([k, c]) => [k, c.checked])),
+      starts_unix: starts.value ? Math.floor(new Date(starts.value).getTime() / 1000) : 0,
+      ends_unix: ends.value ? Math.floor(new Date(ends.value).getTime() / 1000) : 0,
+    };
+    try {
+      const response = await GGSession.request("/api/ads/admin", {
+        method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }, "Panel token (GAK_PANEL_TOKEN):");
+      if (!response.ok) throw new Error("save failed");
+      msg.textContent = "ذخیره شد ✅";
+      request("/api/ads/admin").then(show, () => {});
+    } catch { msg.textContent = "خطا: متن و لینک https را بررسی کن"; }
+  });
+  const grid = element("div", "", "form-grid");
+  grid.append(field("متن تبلیغ", text, true), field("لینک", link), field("عکس (اختیاری)", image),
+    field("برچسب", label), field("قالب نام کانفیگ — {name} و {text}", template),
+    field("شروع (اختیاری)", starts), field("پایان (اختیاری)", ends));
+  box.append(title, hint, switchRow, grid,
+    element("p", "کجاها نشان داده شود؟", "lbl"), placeRow,
+    stats, actions, preview);
+  dashboard.append(box);
+}
+adsSection();
 // --- Proxy outbound (SOCKS5 / HTTP, automatic test) ---
 function proxySection() {
   if (!dashboard || byId("proxy")) return;
@@ -349,80 +470,58 @@ function proxySection() {
 }
 proxySection();
 
-// --- Owner ads (monetization): admin settings ---
-function adsSection() {
-  if (!dashboard || byId("ads-admin")) return;
+// --- Charts & stats (real API data only) ---
+function chartsSection() {
+  if (!dashboard || byId("charts")) return;
   const box = element("section", "", "card");
-  box.id = "ads-admin";
-  const title = element("h2", "تبلیغات (درآمدزایی)");
-  const hint = element("p", "تبلیغ خودت را اینجا بگذار؛ پیش‌فرض خاموش است. هرجا روشنش کنی با برچسب «تبلیغ» نشان داده می‌شود و کاربر می‌تواند ببنددش. کلیک‌ها فقط به‌صورت مجموع شمرده می‌شوند، بدون ردیابی کاربر.");
-  const field = (label, input) => {
-    const wrap = element("label", label + " ");
-    wrap.style.display = "block"; wrap.style.margin = "6px 0";
-    wrap.append(input); return wrap;
+  box.id = "charts";
+  box.append(element("h2", "نمودار و آمار"));
+  const stats = element("p", "آمار: —"); stats.id = "chart-stats";
+  const bars = element("div", ""); bars.id = "chart-bars";
+  const note = element("p", "نمودار از مصرف واقعی کاربران و کانفیگ‌های زنده کشیده می‌شود؛ دادهٔ ساختگی نیست. آی‌پی خانگی VPNGate و پروکسی خروجی در بخش‌های پایین همین پنل با یک کلیک فعال می‌شوند.");
+  box.append(stats, bars, note);
+  dashboard.prepend(box);
+  const bar = (label, value, max, suffix) => {
+    const row = element("div", "");
+    row.style.cssText = "display:grid;grid-template-columns:110px 1fr 90px;gap:10px;align-items:center;margin:6px 0;font-size:13px";
+    const track = element("div", "");
+    track.dir="ltr"; track.style.cssText = "background:var(--line,#dde5dc);border-radius:99px;height:12px;overflow:hidden";
+    const fill = element("div", "");
+    fill.style.cssText = "height:100%;border-radius:99px;background:#173F3B;width:" +
+      (max > 0 ? Math.max(2, Math.min(100, value / max * 100)) : 0) + "%";
+    track.append(fill);
+    row.append(element("span", label), track,
+      element("span", number.format(value) + suffix));
+    return row;
   };
-  const text = document.createElement("input"); text.id = "ad-text"; text.maxLength = 280;
-  text.placeholder = "متن تبلیغ";
-  const link = document.createElement("input"); link.id = "ad-link"; link.placeholder = "https://… لینک";
-  const image = document.createElement("input"); image.id = "ad-image"; image.placeholder = "https://… عکس (اختیاری)";
-  const template = document.createElement("input"); template.id = "ad-template";
-  template.placeholder = "{name} | {text}";
-  const label = document.createElement("select"); label.id = "ad-label";
-  [["تبلیغ", "تبلیغ"], ["اسپانسر", "اسپانسر"]].forEach(([v, n]) => {
-    const o = element("option", n); o.value = v; label.append(o);
-  });
-  const starts = document.createElement("input"); starts.type = "datetime-local"; starts.id = "ad-starts";
-  const ends = document.createElement("input"); ends.type = "datetime-local"; ends.id = "ad-ends";
-  const enabled = document.createElement("input"); enabled.type = "checkbox"; enabled.id = "ad-enabled";
-  const places = {};
-  const placeRow = element("div", "");
-  [["sub", "صفحهٔ اشتراک"], ["panel", "پنل"], ["login", "ورود"],
-   ["config_name", "نام کانفیگ‌ها"], ["sub_title", "عنوان اشتراک"]].forEach(([key, name]) => {
-    const c = document.createElement("input"); c.type = "checkbox"; c.id = "ad-place-" + key;
-    places[key] = c;
-    const l = element("label", " " + name + "  "); l.prepend(c); placeRow.append(l);
-  });
-  const stats = element("p", "آمار: —"); stats.id = "ad-stats";
-  const save = element("button", "ذخیرهٔ تبلیغ"); save.type = "button";
-  const msg = element("span", "");
-  const toLocal = (unix) => unix ? new Date(unix * 1000).toISOString().slice(0, 16) : "";
-  const show = (data) => {
-    const ad = data?.ad || {};
-    enabled.checked = !!ad.enabled;
-    text.value = ad.text || ""; link.value = ad.link || ""; image.value = ad.image || "";
-    template.value = ad.name_template || "{name} | {text}";
-    label.value = ad.label || "تبلیغ";
-    starts.value = toLocal(ad.starts_unix); ends.value = toLocal(ad.ends_unix);
-    Object.keys(places).forEach((k) => { places[k].checked = !!ad.places?.[k]; });
-    stats.textContent = `آمار: ${number.format(ad.views || 0)} نمایش، ${number.format(ad.clicks || 0)} کلیک` +
-      (data?.live_now ? " · الان زنده است" : " · الان نشان داده نمی‌شود");
-  };
-  request("/api/ads/admin").then(show, () => {});
-  save.addEventListener("click", async () => {
-    const payload = {
-      enabled: enabled.checked, text: text.value, link: link.value, image: image.value,
-      name_template: template.value, label: label.value,
-      places: Object.fromEntries(Object.entries(places).map(([k, c]) => [k, c.checked])),
-      starts_unix: starts.value ? Math.floor(new Date(starts.value).getTime() / 1000) : 0,
-      ends_unix: ends.value ? Math.floor(new Date(ends.value).getTime() / 1000) : 0,
-    };
+  const draw = async () => {
     try {
-      const response = await GGSession.request("/api/ads/admin", {
-        method: "POST", cache: "no-store",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      }, "Panel token (GAK_PANEL_TOKEN):");
-      if (!response.ok) throw new Error("save failed");
-      msg.textContent = "ذخیره شد ✅";
-      request("/api/ads/admin").then(show, () => {});
-    } catch { msg.textContent = "خطا: متن و لینک https را بررسی کن"; }
-  });
-  box.append(title, hint, field("روشن باشد", enabled), field("متن", text),
-    field("لینک", link), field("عکس", image),
-    field("برچسب", label), field("قالب نام کانفیگ ({name} و {text})", template),
-    element("p", "کجاها نشان داده شود:"), placeRow,
-    field("شروع (اختیاری)", starts), field("پایان (اختیاری)", ends),
-    stats, save, msg);
-  dashboard.append(box);
+      const [u, c] = await Promise.all([
+        request("/api/users").catch(() => ({ users: [] })),
+        request("/api/configs15").catch(() => ({ configs: [] })),
+      ]);
+      const users = u.users || [], configs = c.configs || [];
+      const usedGb = users.reduce((a, x) => a + (x.used_bytes || 0), 0) / 1073741824;
+      const countries = new Set(configs.map((x) => x.country)).size;
+      stats.textContent = `کاربران: ${number.format(users.length)} · مصرف کل: ${number.format(usedGb)} GB · کانفیگ: ${number.format(configs.length)} · کشور: ${number.format(countries)}`;
+      bars.replaceChildren();
+      const top = [...users].sort((a, b) => (b.used_bytes || 0) - (a.used_bytes || 0)).slice(0, 8);
+      const max = Math.max(0, ...top.map((x) => (x.used_bytes || 0) / 1073741824));
+      if (top.length) {
+        bars.append(element("h3", "مصرف کاربران (GB)"));
+        top.forEach((x) => bars.append(bar(x.name, (x.used_bytes || 0) / 1073741824, max, " GB")));
+      }
+      const byProto = {};
+      configs.forEach((x) => { const k = (x.protocol || "?").toUpperCase(); byProto[k] = (byProto[k] || 0) + 1; });
+      const pmax = Math.max(0, ...Object.values(byProto));
+      if (pmax) {
+        bars.append(element("h3", "کانفیگ‌ها بر اساس پروتکل"));
+        Object.entries(byProto).forEach(([k, v]) => bars.append(bar(k, v, pmax, "")));
+      }
+      if (!top.length && !pmax) bars.append(element("p", "هنوز داده‌ای برای نمودار نیست."));
+    } catch { stats.textContent = "آمار در دسترس نیست"; }
+  };
+  draw();
+  setInterval(() => { if (!document.hidden) draw(); }, 30000);
 }
-adsSection();
+chartsSection();
