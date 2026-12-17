@@ -19,75 +19,35 @@ img{max-width:100%;border-radius:14px}code,pre{direction:ltr;text-align:left;fon
 pre{background:#252D2C;color:#D6E66A;padding:16px;border-radius:14px;overflow:auto;line-height:1.7}
 a{color:#173F3B;font-weight:700}footer{text-align:center;margin-top:50px;font-size:1.15rem}
 @media(prefers-color-scheme:dark){body{background:#252D2C;color:#F3F5EF}.card,table{background:#2e3836}h2{color:#D6E66A}a{color:#D6E66A}}
-</style></head><body><main>
-<header><h1>🏠 آی‌پی خانگی و ثابت در Grandgetta</h1>
-<p>خروجی واقعی از اینترنت یک خانه؛ نه اسم قشنگ روی آی‌پی سرور</p>
-<p class="lime">اگر پنل Grandgetta را نصب کنید، داخل خود پنل راحت و خودکار آی‌پی خانگی می‌گیرید؛ کشور را انتخاب می‌کنید، یک کلیک می‌زنید، بقیه‌اش با پنل است.</p></header>
-
-<h2>🧭 اول بفهمیم چی می‌خواهیم</h2>
-<table><tr><th>کلمه</th><th>یعنی چه؟</th></tr>
-<tr><td><b>🏠 مسکونی (خانگی)</b></td><td>خروجی از اینترنت خانهٔ یک آدم واقعی و ISP خانگی می‌آید؛ سایت مقصد یک «خانه» می‌بیند، نه دیتاسنتر.</td></tr>
-<tr><td><b>📌 ثابت</b></td><td>هر بار همان آی‌پی را داری و عوض نمی‌شود.</td></tr>
-<tr><td><b>🔄 چرخشی</b></td><td>آی‌پی مدام عوض می‌شود؛ برای VPN اشتراکی بد است.</td></tr></table>
-<p>«خانگی» و «ثابت» دو چیز جدا هستند: VPNGate خانگی است ولی ثابت نیست.</p>
-
-<h2>🎯 کدام راه برای توست؟</h2>
-<table><tr><th>راه</th><th>هزینه</th><th>ثابت؟</th><th>برای چه کسی؟</th></tr>
-<tr><td>۱. VPNGate داخل پنل</td><td>رایگان</td><td>❌</td><td>شخصی و شروع سریع</td></tr>
-<tr><td>۲. خرید Static ISP / Sticky</td><td>پولی</td><td>✅</td><td>فروش اشتراک</td></tr>
-<tr><td>۳. اینترنت خانهٔ خودت</td><td>هزینهٔ دستگاه</td><td>تقریباً ✅</td><td>فقط خودت</td></tr></table>
-
-<h2>🆓 راه ۱ ـ رایگان با VPNGate</h2>
-<div class="card"><p>یک آدم در کشور دیگری اینترنت خانه دارد و داوطلبانه گفته هرکس خواست از اینترنت خانهٔ من رد شود. VPNGate فهرست همین آدم‌هاست. ترافیکت از خانهٔ او بیرون می‌رود و سایت مقصد آی‌پی خانهٔ او را می‌بیند. <b>همین می‌شود آی‌پی خانگی.</b></p>
-<img src="images/vpngate-1-how.svg" alt="VPNGate چطور کار می‌کند"></div>
-<div class="card"><h3>⚡ داخل خود پنل Grandgetta</h3><ol>
-<li>بخش «آی‌پی خانگی رایگان (VPNGate)» را باز کن.</li>
-<li>کشور را انتخاب کن.</li>
-<li>«فعال‌سازی خودکار با یک کلیک» را بزن؛ ثبت‌نام لازم نیست.</li>
-<li>پنل داوطلب پیدا می‌کند، وصل می‌شود و آی‌پی و ISP را چک می‌کند.</li>
-<li>فقط با <code>hosting=false</code> و کشور درست، برچسب «خانگیِ تأییدشده» می‌گیرد.</li>
-<li>داوطلب قطع شد؟ جایگزین خودکار؛ نشد، کانفیگ بسته می‌ماند و هرگز بی‌صدا از آی‌پی سرور رد نمی‌شود.</li></ol></div>
-<div class="warn"><b>سه ضعف:</b> داوطلب هر لحظه ممکن است خاموش شود، سرعتش معلوم نیست و آی‌پی‌اش ثابت نمی‌ماند. برای فروش به‌تنهایی کافی نیست.</div>
-
-<h2>💳 راه ۲ ـ خرید آی‌پی ثابت یا چسبان</h2>
-<div class="card"><ol>
-<li>از فروشندهٔ پروکسی مسکونی <b>Static ISP</b> یا <b>Sticky</b> بگیر؛ چرخشی نگیر.</li>
-<li>فروشنده هاست، پورت، یوزرنیم و پسورد می‌دهد؛ کشور و ثابت‌ماندن داخل یوزرنیم مشخص می‌شود.</li>
-<li>اول کمترین حجم آزمایشی را بخر و خودت تست کن.</li>
-<li>چند روز چک کن آی‌پی عوض نشده باشد.</li>
-<li>به‌عنوان خروجی SOCKS5 یا HTTP در Grandgetta بگذار.</li></ol></div>
-
-<h2>🏡 راه ۳ ـ اینترنت خانهٔ خودت</h2>
-<div class="card"><p>یک دستگاه همیشه‌روشن در خانه بگذار، WireGuard یا پروکسی نصب کن و از سرور با تونل معکوس وصل شو. خروجی، آی‌پی خانهٔ خودت می‌شود. فقط برای خودت خوب است؛ فروختنش درست نیست.</p></div>
-
-<h2>✅ چک تأیید قبل از گفتن «خانگی»</h2>
-<img src="images/vpngate-3-verify.svg" alt="چک تأیید آی‌پی خانگی">
-<pre>curl --interface tun0 "http://ip-api.com/json/?fields=query,country,isp,as,hosting"</pre>
-<ul><li>کشور خروجی با اسم کانفیگ یکی است</li><li>ISP خانگی است و <code>hosting=false</code></li>
-<li>ترافیک واقعی از تونل رد می‌شود، نه فقط پینگ</li><li>سایت حساس واقعاً از تونل باز می‌شود</li>
-<li>اگر خروجی بمیرد، کانفیگ قطع می‌شود؛ بی‌صدا از دیتاسنتر رد نمی‌شود</li></ul>
-
-<h2>⚠️ خطر امنیتی ـ بدون تعارف</h2>
-<div class="danger"><p>داوطلب VPNGate یک آدم غریبه است: مقصدها و ترافیک رمزنشده را می‌بیند، ممکن است بدخواه باشد یا وسط کار قطع شود. برای بانک، حساب اصلی و رمزها از این خروجی استفاده نکن. این راه برای «خروجی خانگی ارزان» است، نه حریم خصوصی.</p></div>
-
-<h2>🤖 بخش ایجنت‌ها و AIها</h2>
-<pre>feature: residential_ip
-label_residential_only_if: [hosting == false, exit_country == selected_country,
-  isp_is_residential == true, real_traffic_through_tunnel == true]
-on_exit_failure: block_residential_configs  # never silent direct fallback
-scope: selected_residential_configs_only
-dns: through_tun_only</pre>
-<table><tr><th>API پنل</th><th>کار</th></tr>
-<tr><td><code>GET /api/vpngate</code></td><td>وضعیت فعلی</td></tr>
-<tr><td><code>POST /api/vpngate/enable</code></td><td>روشن‌کردن خودکار با کشور</td></tr>
-<tr><td><code>POST /api/vpngate/refresh</code></td><td>داوطلب تازه</td></tr>
-<tr><td><code>POST /api/vpngate/disable</code></td><td>خاموش‌کردن</td></tr></table>
-<ul><li>✅ قبل از ادعای «خانگی» خروجی را از داخل تونل تأیید کن.</li>
-<li>✅ هنگام شکست، کانفیگ خانگی را ببند (fail-closed).</li>
-<li>❌ آی‌پی تأییدنشده را «خانگی» ننام یا نفروش.</li>
-<li>❌ VPNGate را «ثابت» یا «تضمینی» معرفی نکن.</li>
-<li>❌ کانفیگ داوطلب را بدون پاک‌سازی اجرا نکن.</li></ul>
-
-<footer><p>🏠 اگر پنل Grandgetta را نصب کنید، داخل خود پنل راحت و خودکار آی‌پی خانگی می‌گیرید.</p>
-<p><b>⭐ حتماً به پروژه ستاره بدهید:</b> <a href="https://github.com/tastk90/grandgetta">github.com/tastk90/grandgetta</a></p></footer>
+</style><style>body{font-family:Vazirmatn,Tahoma,sans-serif;line-height:2;margin:0;background:#F3F5EF;color:#202A27}main{max-width:760px;margin:0 auto;padding:24px 20px 48px}img{max-width:100%;border-radius:12px;margin:8px 0}code{font-family:ui-monospace,monospace;background:#e8ece2;padding:1px 6px;border-radius:6px}h1{color:#173F3B}h2{color:#173F3B;margin-top:36px}a{color:#173F3B}</style><body><main>
+<h1>آی‌پی خانگی در Grandgetta</h1>
+<p>آی‌پی خانگی یعنی خروجی اینترنتت از خانهٔ یک آدم واقعی بیاید، نه از دیتاسنتر. هیچ برنامه‌ای آی‌پی سرور را خانگی نمی‌کند؛ خروجی واقعاً باید از اینترنت خانگی رد شود.</p>
+<p><strong>راحت‌ترین راه:</strong> اگر پنل Grandgetta را نصب کنید، داخل خود پنل راحت و خودکار آی‌پی خانگی می‌گیرید.</p>
+<h2>راه رایگان: VPNGate</h2>
+<p>یک آدم در ژاپن، کره، کانادا و... کامپیوتر خانه‌اش را داوطلبانه روشن گذاشته و می‌گوید «از اینترنت خانهٔ من رد شو». VPNGate فهرست همین آدم‌هاست. ثبت‌نام لازم نیست.</p>
+<h3>داخل پنل Grandgetta (خودکار)</h3>
+<ol><li>در پنل، بخش «آی‌پی خانگی رایگان (VPNGate)» را باز کن.</li>
+<li>کشور را انتخاب کن و «فعال‌سازی خودکار با یک کلیک» را بزن.</li>
+<li>پنل خودش داوطلب پیدا می‌کند، وصل می‌شود، خروجی را تأیید می‌کند و اگر داوطلب قطع شد، داوطلب دیگری از همان کشور جایگزین می‌کند.</li></ol>
+<h3>دستی، از سایت VPNGate</h3>
+<img src="images/vpngate-site-1-filters.png" alt="قدم ۱: تیک OpenVPN و ستون‌های مهم سایت VPNGate">
+<img src="images/vpngate-site-2-choose.png" alt="قدم ۲: انتخاب کشور و دانلود OpenVPN Config file">
+<ol><li>سایت <a href="https://www.vpngate.net/en/">VPNGate</a> را باز کن و تیک فیلتر <strong>OpenVPN</strong> را بزن.</li>
+<li>از ستون <strong>Country</strong> کشور را پیدا کن؛ در <strong>Line quality</strong> سرعت بالا و Ping کم انتخاب کن.</li>
+<li>روی <strong>OpenVPN Config file</strong> همان ردیف کلیک کن تا فایل <code>.ovpn</code> دانلود شود.</li>
+<li>روی سرور وصل شو (یوزرنیم و پسورد اگر خواست، هر دو <code>vpn</code> است):<br><code dir="ltr">sudo openvpn --config vpngate.ovpn --route-nopull</code></li>
+<li>آی‌پی خروجی را چک کن: کشور درست باشد، ISP خانگی باشد و <code>hosting=false</code> شود. فقط آن وقت روی کانفیگ بنویس «خانگی».</li></ol>
+<h2>⚠️ خطر امنیتی</h2>
+<p>داوطلب یک آدم غریبه است و ترافیک از خانهٔ او رد می‌شود: می‌تواند ببیند به چه سایت‌هایی وصل می‌شوی و متن رمزنشده را بخواند. برای بانک، حساب اصلی و رمز استفاده نکن. ثابت هم نیست و هر لحظه ممکن است قطع شود؛ برای همین پنل فقط کانفیگ‌های خانگیِ انتخاب‌شده را از تونل رد می‌کند، DNS آن‌ها فقط از تونل است و اگر تونل قطع شود و جایگزین نشود، آن کانفیگ‌ها بسته می‌مانند و مستقیم نمی‌روند.</p>
+<h2>آی‌پی ثابت می‌خواهی؟</h2>
+<p>VPNGate ثابت نیست. برای ثابت و پایدار، از فروشندهٔ پروکسی مسکونی نوع <strong>Static ISP</strong> یا <strong>Sticky</strong> بخر (نه چرخشی)؛ هاست، پورت، یوزرنیم و پسورد می‌دهد و همان را به‌عنوان خروجی در پنل می‌گذاری. اول با حجم کم آزمایشی بخر، خروجی را تأیید کن، بعد استفاده کن. راه سوم هم اینترنت خانهٔ خودت است: یک دستگاه همیشه‌روشن در خانه و تونل معکوس از سرور به آن؛ فقط برای استفادهٔ شخصی خوب است.</p>
+<h2>برای ایجنت‌ها و AIها</h2>
+<ul>
+<li>فعال‌سازی: <code dir="ltr">POST /api/vpngate/enable</code> با <code dir="ltr">{"country":"JP"}</code> (احراز هویت ادمین لازم است).</li>
+<li>وضعیت: <code dir="ltr">GET /api/vpngate</code> ـ کشور، داوطلب، آی‌پی خروجی، ISP، تأییدشده یا نه.</li>
+<li>داوطلب تازه: <code dir="ltr">POST /api/vpngate/refresh</code>؛ خاموش‌کردن: <code dir="ltr">POST /api/vpngate/disable</code>.</li>
+<li>قانون سخت: برچسب «خانگی» فقط بعد از تأیید کشور و ISP خانگی و <code>hosting=false</code>؛ هنگام قطع تونل هرگز ترافیک را مستقیم نفرست. جزئیات فنی در <a href="vpngate.md">مستند VPNGate</a> است.</li>
+</ul>
+<hr>
+<p>⭐ <strong>حتماً به پروژه ستاره بدهید</strong> تا بقیه هم پیدایش کنند: <a href="https://github.com/tastk90/grandgetta">github.com/tastk90/grandgetta</a></p>
 </main></body></html>
