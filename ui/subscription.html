@@ -24,7 +24,7 @@ main{max-width:880px}
 .hero .big small{font-size:16px;color:var(--muted);font-weight:600}
 .bar{height:10px;background:var(--surface2);border-radius:99px;overflow:hidden;margin:12px 0}
 .bar i{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .5s}
-.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chips{display:flex;gap:8px;flex-wrap:nowrap}.chips .pill{white-space:nowrap}
 .ring{width:132px;height:132px;flex:none}
 .ring circle{fill:none;stroke-width:11}
 .ring .track{stroke:var(--surface2)}
@@ -59,6 +59,28 @@ main{max-width:880px}
  .stat-row{grid-template-columns:repeat(2,minmax(0,1fr))}
  .stat{padding:13px 14px}.stat .val{font-size:21px}
  .sub-head .brand{display:none}}
+
+/* polish pass (design skills: hierarchy, 44px targets, focus, reduced motion) */
+main{padding:20px 16px 40px}
+.sub-head h1{font-size:26px;letter-spacing:-.01em}
+.hero{padding:24px;background:linear-gradient(160deg,var(--surface),var(--accent-soft))}
+.hero .big{font-size:40px}
+.bar{height:12px}.bar i{background:linear-gradient(90deg,var(--soft),var(--accent))}
+.ring{width:118px;height:118px}
+.stat-row{grid-template-columns:repeat(3,minmax(0,1fr))}
+.stat .val{font-variant-numeric:tabular-nums}
+.row{padding:13px 4px;border-radius:10px}
+.row:hover{background:var(--surface2)}
+.row .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
+.row .meta{font-family:Inter,Vazirmatn,sans-serif;font-size:12.5px;background:var(--surface2);
+ padding:3px 9px;border-radius:99px}
+a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:640px){.hero{grid-template-columns:1fr auto;padding:18px;gap:14px}
+ .ring{width:92px;height:92px}.hero .big{font-size:30px}
+ .stat-row{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+ .stat{padding:12px}.stat .val{font-size:19px}.stat .lbl{font-size:12px}
+ .row b{font-size:14px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 <main>
 <div data-ad-place="sub_title"></div>
@@ -85,12 +107,10 @@ main{max-width:880px}
 <div data-ad-place="sub"></div>
 
 <div class="stat-row">
-<div class="stat"><div class="lbl">مصرف‌شده</div><div class="val" id="st-used">—</div>
-<div class="sub" id="chart-note">از دادهٔ واقعی اشتراک</div></div>
-<div class="stat"><div class="lbl">باقی‌مانده</div><div class="val" id="st-left">—</div>
-<div class="sub">حجم قابل استفاده</div></div>
 <div class="stat"><div class="lbl">روز تا انقضا</div><div class="val" id="st-days">—</div>
 <div class="sub" id="st-exp-sub">—</div></div>
+<div class="stat"><div class="lbl">سهم روزانه</div><div class="val" id="st-daily">—</div>
+<div class="sub" id="chart-note">میانگین اشتراک</div></div>
 <div class="stat"><div class="lbl">کانفیگ سالم</div><div class="val" id="st-configs">—</div>
 <div class="sub">گروه auto اول اشتراک</div></div>
 </div>
@@ -125,16 +145,16 @@ fetch('/api/me',{headers:hdr}).then(async r=>{
  document.getElementById('ring-p').textContent=fa(Math.round(pct))+'٪';
  document.getElementById('me-exp').textContent='انقضا: '+(exp||'بدون انقضا');
  document.getElementById('me-left-chip').textContent='باقی‌مانده: '+(left===null?'نامحدود':fa(left)+' گیگ');
- document.getElementById('st-used').textContent=fa(used)+' GB';
- document.getElementById('st-left').textContent=left===null?'نامحدود':fa(left)+' GB';
+ const daysLeft=u.expiry_unix?Math.max(1,Math.ceil((u.expiry_unix-Date.now()/1000)/86400)):null;
+ document.getElementById('st-daily').textContent=left===null?'—':fa(left/Math.max(1,daysLeft||30))+' گیگ';
  document.getElementById('st-days').textContent=u.expiry_unix?fa(Math.max(0,Math.ceil((u.expiry_unix-Date.now()/1000)/86400))):'∞';
  document.getElementById('st-exp-sub').textContent=exp?('تا '+exp):'بدون انقضا';
- document.getElementById('chart-note').textContent=u.volume_gb?('از '+fa(u.volume_gb)+' گیگ حجم کل'):'حجم نامحدود';
+ document.getElementById('chart-note').textContent=u.volume_gb?('باقی‌مانده تقسیم بر روزهای مانده'):'حجم نامحدود';
 }).catch(()=>{document.getElementById('me-name').textContent='خطای سرور';});
 fetch('/api/configs15',{headers:hdr}).then(r=>{if(!r.ok)throw 0;return r.json();}).then(c=>{
  document.getElementById('st-configs').textContent=fa(c.configs.length);
  document.getElementById('rows').innerHTML=c.configs.map((x,i)=>
- '<div class="row"><span class="no">'+fa(i+1)+'</span><b>'+esc(x.name_fa)+'</b>'+
+ '<div class="row"><span class="dot"></span><span class="no">'+fa(i+1)+'</span><b>'+esc(x.name_fa)+'</b>'+
  '<span class="meta">'+esc(x.country)+' · '+esc(x.protocol)+'/'+esc(x.transport)+'</span></div>').join('');
 }).catch(()=>{document.getElementById('rows').innerHTML='<div class="row">کانفیگ‌ها در دسترس نیست (توکن را بررسی کنید)</div>';});
 </script><script src="/ads.js" defer></script></html>
