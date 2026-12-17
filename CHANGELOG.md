@@ -1,18 +1,23 @@
 # Grandgetta — Changelog
 
-## v1.0.8 — 2026-12-17 — Stabilization
+## v1.0.8 — 2026-12-17 — Stabilization (released, Latest)
 
-Fixes from the external v1.0.7 review; no new features.
+Fixes from the external v1.0.7 review; no new features. Released
+2026-12-17 as GitHub Latest (PR #21 merged; tag on merge commit
+`292d416`). The pre-fix audit in `AUDIT-v1.0.8.md` keeps its original
+NO-GO verdict for that point in time; a dated post-release addendum at
+the end of that file reconciles it with the shipped state.
 
-- Installer: default pinned ref is the latest stable release (STABLE_VERSION, currently v1.0.7); release installs fetch the attested `grandgetta-<ver>-source.tar.gz` release asset and verify it against the release `SHA256SUMS.txt` — checksum is mandatory, the old "repo tarball over HTTPS without a pin" exception is gone (branch refs require `GAK_REPO_SHA256` or explicit `GAK_ALLOW_UNVERIFIED=1`). The root curl-pipe path no longer fetches a tag under `refs/heads/`.
+- Installer: default pinned ref is the latest stable release (STABLE_VERSION, currently v1.0.8); release installs fetch the attested `grandgetta-<ver>-source.tar.gz` release asset and verify it against the release `SHA256SUMS.txt` — checksum is mandatory, the old "repo tarball over HTTPS without a pin" exception is gone (branch refs require `GAK_REPO_SHA256` or explicit `GAK_ALLOW_UNVERIFIED=1`). The root curl-pipe path no longer fetches a tag under `refs/heads/`.
 - Updater: source tarball integrity is mandatory the same way (release asset + `SHA256SUMS.txt`; custom URL/branch needs a `GAK_UPDATE_SHA256` pin or `GAK_ALLOW_UNVERIFIED=1`). Release workflow now publishes the source tarball asset, attested and listed in `SHA256SUMS.txt`/`MANIFEST.json`.
 - Users file: panel and `engine-sync` now share a cross-process lock (`users.json.lock`, stale-lock breaking) around every read-modify-write, so concurrent edits cannot silently drop each other.
 - Traffic: sing-box counters are read via its v2ray_api StatsService (`--singbox-api <addr>`, Xray CLI as gRPC client) with separate baselines so Xray + sing-box folds never double-count; without the address it still reports NOT RUN. Revoked users' existing connections are cut when the operator sets `GAK_ENGINE_RESTART_CMD` (opt-in engine restart; reported as `existing_connections_cut` only on success).
 - CI: browser-auth / traffic-dns / engine-traffic failures now fail the workflow (SKIP still exits 0); previously exit codes were only echoed, so a failing test could print green.
 - Docs/version: public defaults pin the latest stable release via STABLE_VERSION.
-- GG-59 fixed: panel settings state lives in an in-memory store seeded from the environment; load/save/reset never mutate process env (regression-tested).
-- GG-71/GG-04: Go panel now implements /api/users CRUD + file accounting + /api/me with Rust-compatible users.json (token shown once, SHA-256 at rest, cap/expiry/disable, corrupt-file quarantine); configs15/carrier and engine config regeneration remain Rust-only and are labeled 501/unknown, never faked.
-- Honest status: the 24h soak was INTERRUPTED by a hosting-provider outage before completion (not PASS, not an application failure); a fresh soak runs separately. Main-branch protection still needs maintainer GitHub approval. Hand-rolled SHA-256/HMAC (zero-dependency design; known-answer tested).
+- GG-59 partially fixed (Rust panel): panel settings state lives in an in-memory store seeded from the environment; load/save/reset never mutate process env (regression-tested).
+- GG-71/GG-04: Go panel now implements /api/users CRUD + file accounting + /api/me with Rust-compatible users.json (token shown once, SHA-256 at rest, cap/expiry/disable, corrupt-file quarantine); configs15/carrier and engine config regeneration remain Rust-only and are labeled 501/unknown, never faked. GG-71/GG-04 remain partial: Go engine accounting and full Rust parity are not complete.
+- Tests at release: Rust 116/116, Go 12/12, CI 11 success + 1 skipped (SKIP is not a pass).
+- Honest status: the 24h soak was INTERRUPTED by a Solare hosting outage before completion (not PASS, not an application failure); a fresh 12h stability soak runs 2026-12-17 22:47 → 2026-12-18 10:47 Tehran time, result unknown until it finishes. Main-branch protection still needs maintainer GitHub approval. Hand-rolled SHA-256/HMAC (zero-dependency design; known-answer tested). The panel UI is not yet unified and its backend is still a prototype.
 
 ## v1.0.7 — 2026-12-16 — Production Reliability & Security Hardening
 
