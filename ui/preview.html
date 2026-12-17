@@ -21,7 +21,7 @@ main{padding:20px;display:grid;gap:16px;align-content:start;max-width:920px;marg
 .card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:20px}
 .card b{font-size:24px;display:block;margin-top:6px}.lbl{color:var(--mut);font-size:13px}
 .mut{color:var(--mut);font-size:13px;line-height:1.9}
-table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px 8px;border-bottom:1px solid var(--line);text-align:right}
+td,th{overflow-wrap:anywhere}table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px 8px;border-bottom:1px solid var(--line);text-align:right}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--err)}.dot.on{background:#3d9970}
 button{background:var(--primary);color:#fff;border:0;border-radius:10px;padding:9px 18px;cursor:pointer;font:inherit;font-weight:700}button:hover{filter:brightness(1.15)}
 .note{background:color-mix(in srgb,var(--sig) 20%,var(--surface));border:1px solid var(--line);border-radius:14px;padding:14px 18px;font-size:14px;line-height:2}
@@ -30,7 +30,7 @@ button{background:var(--primary);color:#fff;border:0;border-radius:10px;padding:
 <div class="wrap">
 <aside>
 <h1>Grandgetta</h1><div class="mut">پنل مدیریت</div>
-<nav><a href="#dash">داشبورد</a><a href="#configs">کانفیگ‌ها</a><a href="subscription.html">صفحه اشتراک</a></nav>
+<nav><span class="mut" style="padding:8px 20px 2px">اصلی</span><a href="#dash">داشبورد</a><a href="#users">کاربران</a><a href="#configs">کانفیگ‌ها</a><span class="mut" style="padding:8px 20px 2px">خروجی</span><a href="#vpngate">آی‌پی خانگی</a><a href="#proxy">پروکسی</a><span class="mut" style="padding:8px 20px 2px">درآمد</span><a href="#ads-admin">تبلیغات</a><span class="mut" style="padding:8px 20px 2px">سیستم</span><a href="#settings">تنظیمات</a><a href="subscription.html">صفحه اشتراک</a></nav>
 </aside>
 <main id="dash" data-dashboard>
 <div data-ad-place="login"></div>
@@ -81,9 +81,9 @@ async function loadUsers(){try{const d=await j('/api/users');
  catch(e){$('users-list').textContent='کاربران در دسترس نیست'}}
 async function createUser(){try{const d=await j('/api/users',{method:'POST',body:JSON.stringify({name:$('u-name').value,volume_gb:+$('u-gb').value||0,days:+$('u-days').value||0})});
  $('users-msg').textContent='توکن (فقط همین یک بار): '+d.token;loadUsers();}catch(e){$('users-msg').textContent='خطا در ساخت کاربر'}}
-async function userAct(act,name){try{await j('/api/users/'+act,{method:'POST',body:JSON.stringify({name})});loadUsers();}catch(e){}}
+async function userAct(act,name){if(act==='delete'&&!confirm('کاربر «'+name+'» حذف شود؟ این کار برگشت ندارد.'))return;try{await j('/api/users/'+act,{method:'POST',body:JSON.stringify({name})});loadUsers();}catch(e){}}
 async function load(){
- try{const h=await j('/api/health');$('dot').classList.toggle('on',!!h.ok);$('health').textContent=h.ok?'سالم':'مشکل';$('version').textContent='هسته: '+h.core+' | کانفیگ: '+h.config+' | DNS: '+h.dns;}catch(e){$('health').textContent='قطع'}
+ try{const h=await j('/api/health');$('dot').classList.toggle('on',!!h.ok);$('health').textContent=h.ok?'در دسترس':'مشکل';$('version').textContent='هسته: '+h.core+' | کانفیگ: '+h.config+' | DNS: '+h.dns;}catch(e){$('health').textContent='قطع'}
  try{const s=await j('/api/system');$('rss').textContent=s.rss_mb+' MB';
   $('mem').textContent='رم آزاد سیستم: '+Math.round(s.mem_available_kb/1024)+' MB';
   $('load').textContent=s.load1;$('uptime').textContent='آپتایم پنل: '+s.uptime_s+' ثانیه';

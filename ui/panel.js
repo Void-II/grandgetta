@@ -277,7 +277,7 @@ function vpngateSection() {
   const on = element("button", "فعال‌سازی خودکار با یک کلیک"); on.type = "button";
   const off = element("button", "خاموش کن"); off.type = "button";
   const status = element("p", "وضعیت: —"); status.id = "vpngate-status";
-  const risks = element("p", "⚠️ ریسک امنیتی: داوطلب مقصد و متادیتای ترافیک و متن رمزنشده را می‌بیند و می‌تواند بدخواه باشد؛ برای کار حساس (بانک، حساب اصلی، رمز) استفاده نکن. فقط کانفیگ‌های خانگیِ انتخاب‌شده از این خروجی می‌روند، DNS هم از تونل است، و اگر تونل قطع شود کیل‌سوییچ آن کانفیگ‌ها را می‌بندد و خودکار خاموش می‌شود — هرگز مستقیم و بدون تونل نمی‌روند.");
+  const risks = element("p", "⚠️ ریسک امنیتی: داوطلب مقصد و متادیتای ترافیک و متن رمزنشده را می‌بیند و می‌تواند بدخواه باشد؛ برای کار حساس (بانک، حساب اصلی، رمز) استفاده نکن. فقط کانفیگ‌های خانگیِ انتخاب‌شده از این خروجی می‌روند، DNS هم از تونل است، کیل‌سوییچ واقعی هنوز پیاده‌سازی و اثبات نشده است؛ پس برای کار حساس روی این خروجی حساب نکن.");
   const star = element("p", "");
   const link = element("a", "⭐ اگر Grandgetta به کارت آمد، در GitHub استار بده");
   link.href = "https://github.com/tastk90/grandgetta";
@@ -443,7 +443,7 @@ function proxySection() {
   const off = element("button", "خاموش کن"); off.type = "button";
   const remove = element("button", "حذف پروکسی"); remove.type = "button";
   const status = element("p", "وضعیت: —"); status.id = "proxy-status";
-  const risks = element("p", "⚠️ ریسک امنیتی: صاحب پروکسی مقصد و متادیتای ترافیک و متن رمزنشده را می‌بیند؛ پروکسی رایگانِ غریبه‌ها می‌تواند شنود کند و برای بانک و حساب اصلی ممنوع است. پنل خودش از فهرست‌های رایگان پروکسی برنمی‌دارد؛ فقط پروکسی‌ای را که خودت چسبانده‌ای تست می‌کند. اگر تست شکست بخورد، خروجی خودکار خاموش می‌شود و کانفیگ‌های انتخاب‌شده بسته می‌مانند — هرگز مستقیم نمی‌روند. تبلیغ هم در اسم کانفیگ و اشتراک و پنل با برچسب انتخابی تو («تبلیغ» یا «اسپانسر») نشان داده می‌شود.");
+  const risks = element("p", "⚠️ ریسک امنیتی: صاحب پروکسی مقصد و متادیتای ترافیک و متن رمزنشده را می‌بیند؛ پروکسی رایگانِ غریبه‌ها می‌تواند شنود کند و برای بانک و حساب اصلی ممنوع است. پنل خودش از فهرست‌های رایگان پروکسی برنمی‌دارد؛ فقط پروکسی‌ای را که خودت چسبانده‌ای تست می‌کند. اگر تست شکست بخورد، خروجی خودکار خاموش می‌شود؛ اما Kill Switch واقعی هنوز اثبات نشده است. تبلیغ هم در اسم کانفیگ و اشتراک و پنل با برچسب انتخابی تو («تبلیغ» یا «اسپانسر») نشان داده می‌شود.");
   const star = element("p", "");
   const link = element("a", "⭐ اگر Grandgetta به کارت آمد، در GitHub استار بده");
   link.href = "https://github.com/tastk90/grandgetta";
@@ -480,7 +480,7 @@ function chartsSection() {
   const bars = element("div", ""); bars.id = "chart-bars";
   const note = element("p", "نمودار از مصرف واقعی کاربران و کانفیگ‌های زنده کشیده می‌شود؛ دادهٔ ساختگی نیست. آی‌پی خانگی VPNGate و پروکسی خروجی در بخش‌های پایین همین پنل با یک کلیک فعال می‌شوند.");
   box.append(stats, bars, note);
-  dashboard.prepend(box);
+  dashboard.append(box);
   const bar = (label, value, max, suffix) => {
     const row = element("div", "");
     row.style.cssText = "display:grid;grid-template-columns:110px 1fr 90px;gap:10px;align-items:center;margin:6px 0;font-size:13px";
@@ -497,8 +497,7 @@ function chartsSection() {
   const draw = async () => {
     try {
       const [u, c] = await Promise.all([
-        request("/api/users").catch(() => ({ users: [] })),
-        request("/api/configs15").catch(() => ({ configs: [] })),
+        request("/api/users"), request("/api/configs15"),
       ]);
       const users = u.users || [], configs = c.configs || [];
       const usedGb = users.reduce((a, x) => a + (x.used_bytes || 0), 0) / 1073741824;

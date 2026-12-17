@@ -24,7 +24,7 @@ main{max-width:880px}
 .hero .big small{font-size:16px;color:var(--muted);font-weight:600}
 .bar{height:10px;background:var(--surface2);border-radius:99px;overflow:hidden;margin:12px 0}
 .bar i{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .5s}
-.chips{display:flex;gap:8px;flex-wrap:nowrap}.chips .pill{white-space:nowrap}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
 .ring{width:132px;height:132px;flex:none}
 .ring circle{fill:none;stroke-width:11}
 .ring .track{stroke:var(--surface2)}
@@ -47,7 +47,14 @@ main{max-width:880px}
 .row:first-child{border-top:0}
 .row .no{width:30px;height:30px;flex:none;border-radius:8px;background:var(--surface2);
  display:grid;place-items:center;font-size:13px;font-weight:700;color:var(--accent)}
-.row b{font-weight:600;font-size:15px}
+.row b{font-weight:600;font-size:15px;overflow-wrap:anywhere;min-width:0}
+.stat .val{overflow-wrap:anywhere;white-space:normal}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
+.actions button{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--primary);color:#fff;padding:9px 18px;font:inherit;font-weight:700;cursor:pointer}
+.actions button.ghost{background:var(--surface);color:var(--ink)}
+#qr-box{max-width:220px;margin:10px auto}#qr-box svg{width:100%;height:auto;display:block;border-radius:12px}
+.guide{color:var(--muted);font-size:14px;line-height:2}
+.empty{color:var(--muted);padding:18px 2px;text-align:center}
 .row .meta{margin-inline-start:auto;color:var(--muted);font-size:13px;white-space:nowrap}
 .note-line{color:var(--muted);font-size:13px;margin:14px 2px 0;line-height:1.9}
 .star{text-align:center;margin:24px 0 6px}
@@ -59,28 +66,6 @@ main{max-width:880px}
  .stat-row{grid-template-columns:repeat(2,minmax(0,1fr))}
  .stat{padding:13px 14px}.stat .val{font-size:21px}
  .sub-head .brand{display:none}}
-
-/* polish pass (design skills: hierarchy, 44px targets, focus, reduced motion) */
-main{padding:20px 16px 40px}
-.sub-head h1{font-size:26px;letter-spacing:-.01em}
-.hero{padding:24px;background:linear-gradient(160deg,var(--surface),var(--accent-soft))}
-.hero .big{font-size:40px}
-.bar{height:12px}.bar i{background:linear-gradient(90deg,var(--soft),var(--accent))}
-.ring{width:118px;height:118px}
-.stat-row{grid-template-columns:repeat(3,minmax(0,1fr))}
-.stat .val{font-variant-numeric:tabular-nums}
-.row{padding:13px 4px;border-radius:10px}
-.row:hover{background:var(--surface2)}
-.row .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
-.row .meta{font-family:Inter,Vazirmatn,sans-serif;font-size:12.5px;background:var(--surface2);
- padding:3px 9px;border-radius:99px}
-a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-@media(max-width:640px){.hero{grid-template-columns:1fr auto;padding:18px;gap:14px}
- .ring{width:92px;height:92px}.hero .big{font-size:30px}
- .stat-row{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
- .stat{padding:12px}.stat .val{font-size:19px}.stat .lbl{font-size:12px}
- .row b{font-size:14px}}
-@media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 <main>
 <div data-ad-place="sub_title"></div>
@@ -90,7 +75,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-off
 <section class="hero">
 <div>
 <div class="who"><b id="me-name">در حال بارگذاری…</b>
-<span class="pill" id="me-state">فعال</span></div>
+<span class="pill acc" id="me-state">در حال بررسی…</span></div>
 <div class="big"><span id="me-use">—</span> <small id="me-total"></small></div>
 <div class="bar"><i id="me-bar" style="width:0%"></i></div>
 <div class="chips"><span class="pill acc" id="me-exp">انقضا: —</span>
@@ -104,22 +89,26 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-off
 <text class="cap" x="60" y="82" text-anchor="middle">مصرف‌شده</text></svg>
 </section>
 
+<div class="actions"><button id="copy-link" type="button">کپی لینک اشتراک</button><button id="show-qr" class="ghost" type="button">نمایش QR</button><span id="copy-msg" class="hint" role="status"></span></div><div id="qr-box" hidden></div>
 <div data-ad-place="sub"></div>
 
 <div class="stat-row">
+<div class="stat"><div class="lbl">مصرف‌شده</div><div class="val" id="st-used">—</div>
+<div class="sub" id="chart-note">از دادهٔ واقعی اشتراک</div></div>
+<div class="stat"><div class="lbl">باقی‌مانده</div><div class="val" id="st-left">—</div>
+<div class="sub">حجم قابل استفاده</div></div>
 <div class="stat"><div class="lbl">روز تا انقضا</div><div class="val" id="st-days">—</div>
 <div class="sub" id="st-exp-sub">—</div></div>
-<div class="stat"><div class="lbl">سهم روزانه</div><div class="val" id="st-daily">—</div>
-<div class="sub" id="chart-note">میانگین اشتراک</div></div>
-<div class="stat"><div class="lbl">کانفیگ سالم</div><div class="val" id="st-configs">—</div>
-<div class="sub">گروه auto اول اشتراک</div></div>
+<div class="stat"><div class="lbl">کانفیگ پیشنهادی</div><div class="val" id="st-configs">—</div>
+<div class="sub">سالم بودنشان روی شبکهٔ تو تست نشده</div></div>
 </div>
 
 <section class="cfg-card">
 <h2>کانفیگ‌ها</h2>
-<p class="hint">گروه <b>auto</b> اول اشتراک است؛ سریع‌ترین مسیر سالم روی شبکهٔ تو خودش انتخاب می‌شود.</p>
+<p class="hint">گروه <b>auto</b> اول اشتراک است؛ مسیرها پیشنهادی‌اند و سالم بودنشان روی شبکهٔ تو اینجا تست نشده؛ گروه auto در برنامهٔ اتصال، مسیر کارآمد را انتخاب می‌کند.</p>
 <div class="rows" id="rows"><div class="row">در حال بارگذاری…</div></div>
 </section>
+<section class="cfg-card" style="margin-top:14px"><h2>راهنمای اتصال</h2><ol class="guide"><li>لینک اشتراک را کپی کن یا QR را اسکن کن.</li><li>در برنامهٔ اتصال، «افزودن اشتراک از لینک/QR» را بزن.</li><li>گروه auto را انتخاب و وصل شو؛ اگر مسیری کار نکرد، مسیر دیگری را امتحان کن.</li></ol></section>
 <p class="note-line">آی‌پی خانگی و پروکسی خروجی را مدیر داخل پنل Grandgetta با یک کلیک فعال می‌کند؛
 کانفیگ خانگی فقط بعد از تأیید خروجی واقعی برچسب می‌خورد.</p>
 <p class="star"><a href="https://github.com/tastk90/grandgetta">⭐ به Grandgetta ستاره بدهید</a></p>
@@ -132,29 +121,31 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const fa=n=>Number(n).toLocaleString('fa-IR',{maximumFractionDigits:2});
 fetch('/api/me',{headers:hdr}).then(async r=>{
  if(!r.ok){document.getElementById('me-name').textContent=tok?'توکن نامعتبر، منقضی یا کاربر غیرفعال است.':'لینک اشتراک کامل نیست (توکن ندارد).';
-  document.getElementById('me-state').textContent='غیرفعال';return;}
- const u=await r.json(),used=u.used_bytes/1073741824;
+  const st=document.getElementById('me-state');st.textContent='غیرفعال';st.className='pill acc';return;}
+ const u=await r.json();const st=document.getElementById('me-state');st.textContent=u.disabled?'غیرفعال':'فعال';st.className='pill'+(u.disabled?' acc':'');const used=u.used_bytes/1073741824;
  const left=u.volume_gb?Math.max(0,u.volume_gb-used):null;
  const exp=u.expiry_unix?new Date(u.expiry_unix*1000).toLocaleDateString('fa-IR'):null;
  document.getElementById('me-name').textContent=u.name;
  document.getElementById('me-use').textContent=fa(used)+' گیگ';
  document.getElementById('me-total').textContent=u.volume_gb?'از '+fa(u.volume_gb)+' گیگ':'حجم نامحدود';
  const pct=u.volume_gb?Math.min(100,used/u.volume_gb*100):0;
- document.getElementById('me-bar').style.width=(u.volume_gb?pct:4)+'%';
+ document.getElementById('me-bar').style.width=pct+'%';document.querySelector('.bar').hidden=!u.volume_gb;
  document.getElementById('ring-arc').style.strokeDashoffset=314.16*(1-pct/100);
- document.getElementById('ring-p').textContent=fa(Math.round(pct))+'٪';
+ document.getElementById('ring-p').textContent=u.volume_gb?fa(Math.round(pct))+'٪':'∞';document.querySelector('.ring .cap').textContent=u.volume_gb?'مصرف‌شده':'نامحدود';
  document.getElementById('me-exp').textContent='انقضا: '+(exp||'بدون انقضا');
  document.getElementById('me-left-chip').textContent='باقی‌مانده: '+(left===null?'نامحدود':fa(left)+' گیگ');
- const daysLeft=u.expiry_unix?Math.max(1,Math.ceil((u.expiry_unix-Date.now()/1000)/86400)):null;
- document.getElementById('st-daily').textContent=left===null?'—':fa(left/Math.max(1,daysLeft||30))+' گیگ';
+ document.getElementById('st-used').textContent=fa(used)+' GB';
+ document.getElementById('st-left').textContent=left===null?'نامحدود':fa(left)+' GB';
  document.getElementById('st-days').textContent=u.expiry_unix?fa(Math.max(0,Math.ceil((u.expiry_unix-Date.now()/1000)/86400))):'∞';
  document.getElementById('st-exp-sub').textContent=exp?('تا '+exp):'بدون انقضا';
- document.getElementById('chart-note').textContent=u.volume_gb?('باقی‌مانده تقسیم بر روزهای مانده'):'حجم نامحدود';
-}).catch(()=>{document.getElementById('me-name').textContent='خطای سرور';});
+ document.getElementById('chart-note').textContent=u.volume_gb?('از '+fa(u.volume_gb)+' گیگ حجم کل'):'حجم نامحدود';
+}).catch(()=>{document.getElementById('me-name').textContent='ارتباط با سرور قطع است؛ وضعیت اشتراک معلوم نیست.';const st=document.getElementById('me-state');st.textContent='نامشخص';st.className='pill acc';});
 fetch('/api/configs15',{headers:hdr}).then(r=>{if(!r.ok)throw 0;return r.json();}).then(c=>{
- document.getElementById('st-configs').textContent=fa(c.configs.length);
+ document.getElementById('st-configs').textContent=fa(c.configs.length);if(!c.configs.length){document.getElementById('rows').innerHTML='<div class="empty">هنوز کانفیگی برای این اشتراک تعریف نشده است.</div>';return;}
  document.getElementById('rows').innerHTML=c.configs.map((x,i)=>
- '<div class="row"><span class="dot"></span><span class="no">'+fa(i+1)+'</span><b>'+esc(x.name_fa)+'</b>'+
+ '<div class="row"><span class="no">'+fa(i+1)+'</span><b>'+esc(x.name_fa)+'</b>'+
  '<span class="meta">'+esc(x.country)+' · '+esc(x.protocol)+'/'+esc(x.transport)+'</span></div>').join('');
-}).catch(()=>{document.getElementById('rows').innerHTML='<div class="row">کانفیگ‌ها در دسترس نیست (توکن را بررسی کنید)</div>';});
-</script><script src="/ads.js" defer></script></html>
+}).catch(()=>{document.getElementById('st-configs').textContent='—';document.getElementById('rows').innerHTML='<div class="empty">کانفیگ‌ها در دسترس نیست؛ ارتباط یا توکن را بررسی کنید.</div>';});
+document.getElementById('copy-link').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(location.href);document.getElementById('copy-msg').textContent='کپی شد ✅';}catch{document.getElementById('copy-msg').textContent='کپی نشد؛ لینک را دستی کپی کن.';}});
+document.getElementById('show-qr').addEventListener('click',()=>{const box=document.getElementById('qr-box');box.hidden=!box.hidden;if(!box.hidden&&!box.innerHTML){const svg=window.ggQrSvg&&ggQrSvg(location.href);box.innerHTML=svg||'<p class="empty">لینک برای QR طولانی است؛ از کپی لینک استفاده کن.</p>';}});
+</script><script src="/qr.js"></script><script src="/ads.js" defer></script></html>

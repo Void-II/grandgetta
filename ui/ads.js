@@ -39,7 +39,7 @@
         }).catch(() => {});
       });
     }
-    if (ad.image) {
+    if (ad.image && /^https:\/\//.test(ad.image)) {
       const img = document.createElement("img");
       img.src = ad.image;
       img.alt = ad.text || "تبلیغ";
@@ -62,8 +62,7 @@
       cta.textContent = "مشاهده";
       body.append(cta);
     }
-    body.append(close);
-    box.append(body);
+    box.append(body, close);
     slot.replaceChildren(box);
   }
 
@@ -75,7 +74,8 @@
         if (!data || !data.ad) return;
         if (place === "sub_title") {
           // Subscription title ad: honest label stays visible.
-          document.title = document.title + " | " + (data.ad.label || "تبلیغ") + ": " + (data.ad.text || "");
+          window.__ggOrigTitle = window.__ggOrigTitle || document.title;
+          document.title = window.__ggOrigTitle + " | " + (data.ad.label || "تبلیغ") + ": " + (data.ad.text || "");
           const t = document.createElement("p");
           t.className = "gg-ad-title";
           const b = document.createElement("b");
