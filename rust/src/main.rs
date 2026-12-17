@@ -1449,7 +1449,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
     };
     let mut head = Vec::with_capacity(256);
     let charset = if ctype.starts_with("text/") || ctype == "application/json" { "; charset=utf-8" } else { "" };
-    let _ = write!(head, "HTTP/1.1 {code}\r\nContent-Type: {ctype}{charset}\r\nContent-Length: {}\r\nCache-Control: {cache_hdr}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n", body.len());
+    let _ = write!(head, "HTTP/1.1 {code}\r\nContent-Type: {ctype}{charset}\r\nContent-Length: {}\r\nCache-Control: {cache_hdr}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n", body.len());
     s.write_all(&head)?;
     if !head_only { s.write_all(&body)?; }
     Ok(())

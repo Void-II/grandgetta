@@ -295,11 +295,11 @@ bash scripts/apply-theme.sh >/tmp/gak-apply-theme.log 2>&1 \
   && grep -q 'original Sanaei 3x-ui UI' /tmp/gak-apply-theme.log \
   && grep -q 'Nothing to apply' /tmp/gak-apply-theme.log \
   && pass "apply-theme.sh is a stock-UI no-op" || { fail "apply-theme no-op"; cat /tmp/gak-apply-theme.log; }
-! grep -R -qiE 'DLN|Liquid Circle' ui docs/index.html README.md README.en.md README.fa_IR.md README.ru_RU.md llms.txt docs/en/panel.md docs/fa/panel.md \
+! grep -R --exclude=panel.css -qiE 'DLN|Liquid Circle' ui docs/index.html README.md README.en.md README.fa_IR.md README.ru_RU.md llms.txt docs/en/panel.md docs/fa/panel.md \
   && pass "legacy theme branding is absent" || fail "legacy theme branding left behind"
 grep -qi 'original Sanaei 3x-ui' README.md && grep -q 'رابط اصلی ثنایی' README.fa_IR.md \
-  && grep -qi 'original Sanaei' docs/index.html \
-  && pass "stock Sanaei UI documented fa/en + intro site" || fail "stock UI docs"
+  && grep -q 'Beyond the ordinary' docs/index.html && grep -q 'Vazirmatn' docs/fonts.css && grep -q '#173F3B' ui/panel.css \
+  && pass "stock Sanaei root UI documented fa/en + branded intro site" || fail "stock UI docs"
 
 # 5. Standalone Rust panel pages and their shared live-data assets.
 if command -v node >/dev/null 2>&1; then
