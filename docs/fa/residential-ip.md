@@ -27,6 +27,22 @@ Grandgetta وصلش کنی و چطور مطمئن شوی واقعاً خانگی
 
 ![VPNGate چطور کار می‌کند](images/vpngate-1-how.svg)
 
+### فیلم و اسلاید قدم‌به‌قدم
+
+**ثبت‌نام لازم نیست.** فهرست سرورهای VPNGate عمومی است؛ مستقیم سایت را
+باز می‌کنی، کشور را پیدا می‌کنی و فایل OpenVPN همان ردیف را دانلود
+می‌کنی. اگر هنگام اتصال یوزرنیم و پسورد خواست، هر دو `vpn` است.
+
+[فیلم آموزش VPNGate (MP4)](images/vpngate-tutorial-fa.mp4)
+
+![قدم ۱: VPNGate یعنی چه](images/slide-1.png)
+![قدم ۲: باز کردن سایت VPNGate](images/slide-2.png)
+![قدم ۳: انتخاب کشور و دانلود فایل](images/slide-3.png)
+![قدم ۴: وصل‌شدن روی سرور](images/slide-4.png)
+![قدم ۵: چک خانگی بودن](images/slide-5.png)
+![قدم ۶: وصل‌کردن به Grandgetta](images/slide-6.png)
+![قدم ۷: ضعف‌ها](images/slide-7.png)
+
 ### قدم‌به‌قدم گرفتن
 
 ![قدم‌های دریافت از VPNGate](images/vpngate-2-get.svg)
