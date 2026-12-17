@@ -3,71 +3,138 @@
 <link rel="stylesheet" href="/panel.css">
 <title>Grandgetta | اشتراک من</title>
 <style>
-.head{display:flex;justify-content:space-between;align-items:center;margin:8px 0 16px}
-.head h1{font-size:24px;margin:0}.head .dot{margin-inline-start:8px}
-.big{font-size:30px;font-weight:700;line-height:1.4}
-.rows{display:grid;gap:10px}
-.row{display:flex;justify-content:space-between;gap:10px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:13px 16px}
-.row b{font-weight:700}.row span{color:var(--mut);font-size:13px}
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0}
-.stat{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px;text-align:center}
-.stat b{display:block;font-size:20px;line-height:1.5}.stat span{color:var(--mut);font-size:12px}
-.chart{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
-.donut{margin-inline:auto;width:128px;height:128px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--primary,#173F3B) calc(var(--p,0)*1%),var(--line,#dde5dc) 0)}
-.donut i{width:92px;height:92px;border-radius:50%;background:var(--surface);display:grid;place-items:center;font-style:normal;font-weight:700;font-size:20px}
-@media(max-width:640px){.stats{grid-template-columns:repeat(2,1fr)}}
+/* Subscription page — exact design-v27 components/tokens (card, stat,
+   pill, btn, shadow, surface2/accent-soft), Vazirmatn + Inter from
+   panel.css. No new palette or shapes. */
+main{max-width:880px}
+.sub-head{display:flex;align-items:center;gap:12px;margin:6px 0 16px}
+.sub-head .mark{width:40px;height:40px;flex:none;border-radius:10px;background:var(--primary);
+ display:grid;place-items:center;color:var(--sig);font-weight:700;font-size:19px}
+.sub-head h1{font-size:23px;margin:0;line-height:1.4}
+.sub-head .brand{margin-inline-start:auto;color:var(--muted);font-size:13px;font-weight:600}
+.hero{display:grid;grid-template-columns:1fr auto;gap:22px;align-items:center;
+ background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+ box-shadow:var(--shadow);padding:22px}
+.hero .who{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.hero .who b{font-size:17px}
+.pill{display:inline-flex;align-items:center;gap:6px;border-radius:99px;padding:1px 10px;
+ font-size:12px;font-weight:600;background:var(--ok-soft);color:var(--ok)}
+.pill.acc{background:var(--accent-soft);color:var(--accent)}
+.hero .big{font-size:34px;font-weight:700;line-height:1.5;margin-top:6px}
+.hero .big small{font-size:16px;color:var(--muted);font-weight:600}
+.bar{height:10px;background:var(--surface2);border-radius:99px;overflow:hidden;margin:12px 0}
+.bar i{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .5s}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.ring{width:132px;height:132px;flex:none}
+.ring circle{fill:none;stroke-width:11}
+.ring .track{stroke:var(--surface2)}
+.ring .arc{stroke:var(--accent);stroke-linecap:round;transform:rotate(-90deg);
+ transform-origin:center;transition:stroke-dashoffset .5s}
+.ring text{fill:var(--ink);font-family:Inter,Vazirmatn,sans-serif;font-weight:700;font-size:25px}
+.ring .cap{fill:var(--muted);font-size:11px;font-weight:600}
+.stat-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:14px 0}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+ box-shadow:var(--shadow);padding:16px 18px;min-width:0}
+.stat .lbl{color:var(--muted);font-size:13px}
+.stat .val{font-size:26px;font-weight:700;line-height:1.5;white-space:nowrap}
+.stat .sub{color:var(--muted);font-size:12.5px}
+.cfg-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+ box-shadow:var(--shadow);padding:18px}
+.cfg-card h2{font-size:18px;margin:0}
+.cfg-card .hint{color:var(--muted);font-size:13.5px;margin:2px 0 12px}
+.rows{display:grid}
+.row{display:flex;align-items:center;gap:12px;padding:11px 2px;border-top:1px solid var(--line)}
+.row:first-child{border-top:0}
+.row .no{width:30px;height:30px;flex:none;border-radius:8px;background:var(--surface2);
+ display:grid;place-items:center;font-size:13px;font-weight:700;color:var(--accent)}
+.row b{font-weight:600;font-size:15px}
+.row .meta{margin-inline-start:auto;color:var(--muted);font-size:13px;white-space:nowrap}
+.note-line{color:var(--muted);font-size:13px;margin:14px 2px 0;line-height:1.9}
+.star{text-align:center;margin:24px 0 6px}
+.star a{display:inline-flex;align-items:center;gap:8px;background:var(--accent);
+ color:var(--accent-ink);border-radius:8px;padding:9px 18px;min-height:44px;
+ font-weight:600;text-decoration:none}
+@media(max-width:640px){.hero{grid-template-columns:1fr;padding:18px}
+ .ring{width:112px;height:112px;margin:0 auto}.hero .big{font-size:28px}
+ .stat-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .stat{padding:13px 14px}.stat .val{font-size:21px}
+ .sub-head .brand{display:none}}
 </style>
 <main>
 <div data-ad-place="sub_title"></div>
-<div class="head"><h1>اشتراک من<span class="dot"></span></h1><span class="mut">Grandgetta</span></div>
-<section class="card" style="margin-bottom:14px">
-<div class="mut" id="me-name">در حال بارگذاری…</div>
-<div class="big" id="me-use">—</div>
-<div class="bar" style="margin:10px 0"><i id="me-bar" style="width:0%"></i></div>
-<div class="mut" id="me-exp"></div>
-</section>
-<div data-ad-place="sub"></div>
-<div class="stats">
-<div class="stat"><b id="st-used">—</b><span>مصرف‌شده</span></div>
-<div class="stat"><b id="st-left">—</b><span>باقی‌مانده</span></div>
-<div class="stat"><b id="st-days">—</b><span>روز تا انقضا</span></div>
-<div class="stat"><b id="st-configs">—</b><span>کانفیگ سالم</span></div></div>
-<section class="card chart" style="margin-bottom:14px">
-<div class="donut" id="donut" style="--p:0"><i id="donut-p">٪۰</i></div>
-<div><h2 style="margin:0 0 4px;font-size:18px">نمودار مصرف</h2>
-<p class="mut" id="chart-note" style="margin:0">از دادهٔ واقعی اشتراک تو کشیده می‌شود.</p>
-<p class="mut" style="margin:6px 0 0">آی‌پی خانگی و پروکسی خروجی را مدیر داخل پنل Grandgetta با یک کلیک فعال می‌کند؛ کانفیگ خانگی فقط بعد از تأیید خروجی واقعی برچسب می‌خورد.</p></div>
+<div class="sub-head"><span class="mark">G</span><h1>اشتراک من</h1>
+<span class="brand">Grandgetta</span></div>
+
+<section class="hero">
+<div>
+<div class="who"><b id="me-name">در حال بارگذاری…</b>
+<span class="pill" id="me-state">فعال</span></div>
+<div class="big"><span id="me-use">—</span> <small id="me-total"></small></div>
+<div class="bar"><i id="me-bar" style="width:0%"></i></div>
+<div class="chips"><span class="pill acc" id="me-exp">انقضا: —</span>
+<span class="pill acc" id="me-left-chip">باقی‌مانده: —</span></div>
+</div>
+<svg class="ring" viewBox="0 0 120 120" role="img" aria-label="نمودار مصرف">
+<circle class="track" cx="60" cy="60" r="50"></circle>
+<circle class="arc" id="ring-arc" cx="60" cy="60" r="50"
+ stroke-dasharray="314.16" stroke-dashoffset="314.16"></circle>
+<text id="ring-p" x="60" y="60" text-anchor="middle" dominant-baseline="central">٪۰</text>
+<text class="cap" x="60" y="82" text-anchor="middle">مصرف‌شده</text></svg>
 </section>
 
-<h2 style="font-size:18px">کانفیگ‌ها</h2>
-<p class="mut">گروه <b>auto</b> اول اشتراک است؛ سریع‌ترین مسیر سالم روی شبکهٔ تو خودش انتخاب می‌شود.</p>
+<div data-ad-place="sub"></div>
+
+<div class="stat-row">
+<div class="stat"><div class="lbl">مصرف‌شده</div><div class="val" id="st-used">—</div>
+<div class="sub" id="chart-note">از دادهٔ واقعی اشتراک</div></div>
+<div class="stat"><div class="lbl">باقی‌مانده</div><div class="val" id="st-left">—</div>
+<div class="sub">حجم قابل استفاده</div></div>
+<div class="stat"><div class="lbl">روز تا انقضا</div><div class="val" id="st-days">—</div>
+<div class="sub" id="st-exp-sub">—</div></div>
+<div class="stat"><div class="lbl">کانفیگ سالم</div><div class="val" id="st-configs">—</div>
+<div class="sub">گروه auto اول اشتراک</div></div>
+</div>
+
+<section class="cfg-card">
+<h2>کانفیگ‌ها</h2>
+<p class="hint">گروه <b>auto</b> اول اشتراک است؛ سریع‌ترین مسیر سالم روی شبکهٔ تو خودش انتخاب می‌شود.</p>
 <div class="rows" id="rows"><div class="row">در حال بارگذاری…</div></div>
-<p class="mut" style="text-align:center;margin-top:22px">⭐ <a href="https://github.com/tastk90/grandgetta">به Grandgetta ستاره بدهید</a></p>
+</section>
+<p class="note-line">آی‌پی خانگی و پروکسی خروجی را مدیر داخل پنل Grandgetta با یک کلیک فعال می‌کند؛
+کانفیگ خانگی فقط بعد از تأیید خروجی واقعی برچسب می‌خورد.</p>
+<p class="star"><a href="https://github.com/tastk90/grandgetta">⭐ به Grandgetta ستاره بدهید</a></p>
 </main>
 <script>
 // User token arrives in the URL fragment so it never reaches server logs.
 const tok=new URLSearchParams(location.hash.slice(1)).get('token')||'';
 const hdr=tok?{Authorization:'Bearer '+tok}:{};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fa=n=>Number(n).toLocaleString('fa-IR',{maximumFractionDigits:2});
 fetch('/api/me',{headers:hdr}).then(async r=>{
- if(!r.ok){document.getElementById('me-name').textContent=tok?'توکن نامعتبر، منقضی یا کاربر غیرفعال است.':'لینک اشتراک کامل نیست (توکن ندارد).';return;}
+ if(!r.ok){document.getElementById('me-name').textContent=tok?'توکن نامعتبر، منقضی یا کاربر غیرفعال است.':'لینک اشتراک کامل نیست (توکن ندارد).';
+  document.getElementById('me-state').textContent='غیرفعال';return;}
  const u=await r.json(),used=u.used_bytes/1073741824;
+ const left=u.volume_gb?Math.max(0,u.volume_gb-used):null;
+ const exp=u.expiry_unix?new Date(u.expiry_unix*1000).toLocaleDateString('fa-IR'):null;
  document.getElementById('me-name').textContent=u.name;
- document.getElementById('me-use').textContent=used.toFixed(2)+' از '+(u.volume_gb?u.volume_gb+' GB':'نامحدود');
- document.getElementById('me-bar').style.width=u.volume_gb?Math.min(100,used/u.volume_gb*100)+'%':'4%';
- document.getElementById('me-exp').textContent='انقضا: '+(u.expiry_unix?new Date(u.expiry_unix*1000).toLocaleDateString('fa-IR'):'بدون انقضا');
-
+ document.getElementById('me-use').textContent=fa(used)+' گیگ';
+ document.getElementById('me-total').textContent=u.volume_gb?'از '+fa(u.volume_gb)+' گیگ':'حجم نامحدود';
  const pct=u.volume_gb?Math.min(100,used/u.volume_gb*100):0;
- document.getElementById('st-used').textContent=used.toFixed(2)+' GB';
- document.getElementById('st-left').textContent=u.volume_gb?Math.max(0,u.volume_gb-used).toFixed(2)+' GB':'نامحدود';
- document.getElementById('st-days').textContent=u.expiry_unix?Math.max(0,Math.ceil((u.expiry_unix-Date.now()/1000)/86400)):'∞';
- document.getElementById('donut').style.setProperty('--p',pct);
- document.getElementById('donut-p').textContent='٪'+Math.round(pct).toLocaleString('fa-IR');
- document.getElementById('chart-note').textContent=u.volume_gb?('از '+u.volume_gb+' گیگ، '+used.toFixed(2)+' گیگ مصرف شده است.'):'حجم نامحدود است؛ نمودار درصدی ندارد.';
+ document.getElementById('me-bar').style.width=(u.volume_gb?pct:4)+'%';
+ document.getElementById('ring-arc').style.strokeDashoffset=314.16*(1-pct/100);
+ document.getElementById('ring-p').textContent=fa(Math.round(pct))+'٪';
+ document.getElementById('me-exp').textContent='انقضا: '+(exp||'بدون انقضا');
+ document.getElementById('me-left-chip').textContent='باقی‌مانده: '+(left===null?'نامحدود':fa(left)+' گیگ');
+ document.getElementById('st-used').textContent=fa(used)+' GB';
+ document.getElementById('st-left').textContent=left===null?'نامحدود':fa(left)+' GB';
+ document.getElementById('st-days').textContent=u.expiry_unix?fa(Math.max(0,Math.ceil((u.expiry_unix-Date.now()/1000)/86400))):'∞';
+ document.getElementById('st-exp-sub').textContent=exp?('تا '+exp):'بدون انقضا';
+ document.getElementById('chart-note').textContent=u.volume_gb?('از '+fa(u.volume_gb)+' گیگ حجم کل'):'حجم نامحدود';
 }).catch(()=>{document.getElementById('me-name').textContent='خطای سرور';});
 fetch('/api/configs15',{headers:hdr}).then(r=>{if(!r.ok)throw 0;return r.json();}).then(c=>{
- document.getElementById('st-configs').textContent=c.configs.length.toLocaleString('fa-IR');
- document.getElementById('rows').innerHTML=c.configs.map(x=>
- '<div class="row"><b>'+esc(x.name_fa)+'</b><span>'+esc(x.country)+' · '+esc(x.protocol)+'/'+esc(x.transport)+'</span></div>').join('');
+ document.getElementById('st-configs').textContent=fa(c.configs.length);
+ document.getElementById('rows').innerHTML=c.configs.map((x,i)=>
+ '<div class="row"><span class="no">'+fa(i+1)+'</span><b>'+esc(x.name_fa)+'</b>'+
+ '<span class="meta">'+esc(x.country)+' · '+esc(x.protocol)+'/'+esc(x.transport)+'</span></div>').join('');
 }).catch(()=>{document.getElementById('rows').innerHTML='<div class="row">کانفیگ‌ها در دسترس نیست (توکن را بررسی کنید)</div>';});
 </script><script src="/ads.js" defer></script></html>
