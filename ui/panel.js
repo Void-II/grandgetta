@@ -297,3 +297,54 @@ function vpngateSection() {
   setInterval(() => { if (!document.hidden) poll(); }, 10000);
 }
 vpngateSection();
+
+// --- Proxy outbound (SOCKS5 / HTTP, automatic test) ---
+function proxySection() {
+  if (!dashboard || byId("proxy")) return;
+  const box = element("section", "", "card");
+  box.id = "proxy";
+  const title = element("h2", "پروکسی خروجی (SOCKS5 / HTTP)");
+  const hint = element("p", "پروکسی را بچسبان؛ پنل خودش تست ترافیک واقعی می‌گیرد و فقط وقتی خروجی واقعاً خانگی تأیید شد برچسب «خانگی» می‌دهد. برای آی‌پی ثابت، پروکسی Static ISP یا Sticky بگیر، نه چرخشی.");
+  const input = document.createElement("input");
+  input.id = "proxy-input"; input.type = "password";
+  input.placeholder = "socks5://user:pass@host:port";
+  input.autocomplete = "off"; input.dir = "ltr";
+  const country = document.createElement("input");
+  country.id = "proxy-country"; country.placeholder = "کشور مورد انتظار (اختیاری، مثل JP)";
+  country.maxLength = 2; country.dir = "ltr";
+  const adLabel = document.createElement("select");
+  adLabel.id = "proxy-ad-label";
+  [["تبلیغ", "برچسب تبلیغ: تبلیغ"], ["اسپانسر", "برچسب تبلیغ: اسپانسر"], ["", "بدون برچسب تبلیغ"]].forEach(([value, name]) => {
+    const o = element("option", name); o.value = value; adLabel.append(o);
+  });
+  const on = element("button", "تست و فعال‌سازی خودکار"); on.type = "button";
+  const test = element("button", "تست دوباره"); test.type = "button";
+  const off = element("button", "خاموش کن"); off.type = "button";
+  const remove = element("button", "حذف پروکسی"); remove.type = "button";
+  const status = element("p", "وضعیت: —"); status.id = "proxy-status";
+  const risks = element("p", "⚠️ ریسک امنیتی: صاحب پروکسی مقصد و متادیتای ترافیک و متن رمزنشده را می‌بیند؛ پروکسی رایگانِ غریبه‌ها می‌تواند شنود کند و برای بانک و حساب اصلی ممنوع است. پنل خودش از فهرست‌های رایگان پروکسی برنمی‌دارد؛ فقط پروکسی‌ای را که خودت چسبانده‌ای تست می‌کند. اگر تست شکست بخورد، خروجی خودکار خاموش می‌شود و کانفیگ‌های انتخاب‌شده بسته می‌مانند — هرگز مستقیم نمی‌روند. تبلیغ هم در اسم کانفیگ و اشتراک و پنل با برچسب انتخابی تو («تبلیغ» یا «اسپانسر») نشان داده می‌شود.");
+  const star = element("p", "");
+  const link = element("a", "⭐ اگر Grandgetta به کارت آمد، در GitHub استار بده");
+  link.href = "https://github.com/tastk90/grandgetta";
+  link.target = "_blank"; link.rel = "noopener";
+  star.append(link);
+  const show = (data) => {
+    const v = data?.proxy || {};
+    if (v.ad_label !== undefined) adLabel.value = v.ad_label || "";
+    status.textContent = v.last_error && !v.enabled ? `وضعیت: خطا — ${v.last_error}`
+      : v.enabled ? `وضعیت: فعال — خروجی ${v.exit_ip || "—"} (${v.isp || "—"}) ${v.residential ? "· خانگیِ تأییدشده ✅" : "· خانگی تأیید نشده"}`
+      : v.host ? "وضعیت: ذخیره شده ولی خاموش"
+      : "وضعیت: پروکسی‌ای تنظیم نشده";
+  };
+  const poll = () => request("/api/proxy").then(show, () => {});
+  on.addEventListener("click", () => vpngatePost("/api/proxy/enable", {
+    proxy: input.value, country: country.value.trim(), ad_label: adLabel.value,
+  }).then((d) => { input.value = ""; show(d); }, poll));
+  test.addEventListener("click", () => vpngatePost("/api/proxy/test").then(show, poll));
+  off.addEventListener("click", () => vpngatePost("/api/proxy/disable").then(show, poll));
+  remove.addEventListener("click", () => vpngatePost("/api/proxy/remove").then(show, poll));
+  box.append(title, hint, input, country, adLabel, on, test, off, remove, status, risks, star);
+  dashboard.append(box);
+  poll();
+}
+proxySection();
