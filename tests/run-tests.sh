@@ -304,14 +304,23 @@ grep -qi 'original Sanaei 3x-ui' README.md && grep -q 'رابط اصلی ثنا�
 # 5. Standalone Rust panel pages and their shared live-data assets.
 if command -v node >/dev/null 2>&1; then
   node --check ui/panel.js && pass "node --check panel.js" || fail "panel JavaScript syntax"
+  node --check ui/session.js && pass "node --check session.js" || fail "session JavaScript syntax"
+  bash tests/session-delayed-401.sh \
+    && pass "delayed 401 after login retries without a second prompt" \
+    || fail "delayed-401 session regression"
 else
   gg_mandatory_skip "node --check panel.js" "node not installed; JS syntax NOT verified" || FAIL=$((FAIL + 1))
+  gg_mandatory_skip "node --check session.js + delayed-401 test" "node not installed; session JS NOT verified" || FAIL=$((FAIL + 1))
   DEGRADED=1
 fi
 grep -q 'lang="fa" dir="rtl"' ui/preview.html \
   && grep -q 'href="/panel.css"' ui/preview.html && grep -q 'src="/panel.js"' ui/preview.html \
-  && [ -s ui/panel.css ] && [ -s ui/panel.js ] \
+  && grep -q 'src="/session.js"' ui/preview.html \
+  && [ -s ui/panel.css ] && [ -s ui/panel.js ] && [ -s ui/session.js ] \
   && pass "ui/preview.html loads shared RTL panel assets" || fail "standalone panel assets for ui/preview.html"
+grep -q '"/session.js"' rust/src/main.rs && grep -q '"/session.js": true' go/main.go \
+  && grep -q 'ui/session.js' scripts/gak_user_mode.sh \
+  && pass "session.js in Rust/Go/no-root serving allowlists" || fail "session.js serving allowlist"
 # Subscription page is user-scoped: it must NOT load the admin panel.js.
 grep -q 'lang="fa" dir="rtl"' ui/subscription.html \
   && grep -q 'href="/panel.css"' ui/subscription.html \
@@ -396,6 +405,15 @@ if bash tests/backup-quarantine-regression.sh >/tmp/gak-backup-quarantine.log 2>
   cat /tmp/gak-backup-quarantine.log
 else
   fail "backup/quarantine regression (GG-02/GG-05)"; cat /tmp/gak-backup-quarantine.log
+fi
+# UFW rollback regression: enable failure must delete only rules
+# this install added; pre-existing rules survive. Offline fake-ufw
+# stub, no root/network — mandatory, always runs (no skip path).
+if bash tests/ufw-rollback.sh >/tmp/gak-ufw-rollback.log 2>&1; then
+  pass "ufw rollback keeps pre-existing rules"
+  cat /tmp/gak-ufw-rollback.log
+else
+  fail "ufw rollback keeps pre-existing rules"; cat /tmp/gak-ufw-rollback.log
 fi
 echo "----"
 if [ "$FAIL" -ne 0 ]; then

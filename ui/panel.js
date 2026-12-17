@@ -43,42 +43,15 @@ function element(tag, value, className) {
 }
 
 async function request(path) {
-  const headers = {};
-  const tok = sessionStorage.getItem("gg-session");
-  if (tok) headers["Authorization"] = "Bearer " + tok;
-  let response = await fetch(path, { cache: "no-store", headers, signal: AbortSignal.timeout(8000) });
-  if (response.status === 401) {
-    // Another layer may have logged in meanwhile; reuse its session first.
-    const shared = sessionStorage.getItem("gg-session");
-    if (shared && shared !== tok) {
-      response = await fetch(path, { cache: "no-store", headers: { "Authorization": "Bearer " + shared }, signal: AbortSignal.timeout(8000) });
-    }
-  }
-  if (response.status === 401) {
-    // Single-flight login shared with preview.html via a window-level
-    // promise: concurrent 401s (routes + metrics + settings layers)
-    // must open exactly ONE token dialog, not one per request.
-    if (!window.__ggLoginPromise) {
-      window.__ggLoginPromise = (async () => {
-        const entered = window.prompt("Panel token (GAK_PANEL_TOKEN):");
-        if (!entered) return null;
-        const login = await fetch("/api/login", {
-          method: "POST", cache: "no-store",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: entered }),
-          signal: AbortSignal.timeout(8000),
-        });
-        const data = login.ok ? await login.json().catch(() => null) : null;
-        const session = data?.session_token;
-        if (session) sessionStorage.setItem("gg-session", session);
-        return session || null;
-      })().finally(() => { window.__ggLoginPromise = null; });
-    }
-    const session = await window.__ggLoginPromise.catch(() => null);
-    if (session) {
-      response = await fetch(path, { cache: "no-store", headers: { "Authorization": "Bearer " + session }, signal: AbortSignal.timeout(8000) });
-    }
-  }
+  // Shared session/login (ui/session.js, loaded before this file
+  // and also used by preview.html inline): single-flight prompt
+  // across both layers; a delayed 401 arriving after login retries
+  // with the stored session instead of prompting again.
+  const response = await GGSession.request(
+    path,
+    { cache: "no-store", timeoutMs: 8000 },
+    "Panel token (GAK_PANEL_TOKEN):"
+  );
   if (!response.ok) {
     throw new Error(response.status === 401 ? "unauthorized" : "unavailable");
   }

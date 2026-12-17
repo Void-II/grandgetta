@@ -1,5 +1,20 @@
 # Grandgetta — Changelog
 
+## Unreleased (toward v1.0.9 — bug fixes only, no new features)
+
+- Panel login: one shared session module (`ui/session.js`) for the
+  preview and dashboard layers; a delayed 401 from a request sent
+  before login retries with the stored session instead of opening a
+  second token prompt (unit test + real-browser dialogs=1).
+- Updater lock: heartbeat from the lock owner; a live owner is never
+  stolen from for age alone, reclaim of a dead/stale-heartbeat lock
+  is atomic (single winner), and the guard removes only its own lock.
+- Installer UFW rollback deletes only rules this install added;
+  pre-existing rules survive a failed `ufw enable` (stub-tested).
+- RELEASE-POLICY.md updated to the released v1.0.8 / next-patch
+  v1.0.9 reality; main branch protection still needs maintainer
+  GitHub approval.
+
 ## v1.0.8 — 2026-12-17 — Stabilization (released, Latest)
 
 Fixes from the external v1.0.7 review; no new features. Released

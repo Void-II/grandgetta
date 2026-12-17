@@ -14,6 +14,8 @@
 //! --restart is given (updates must not disconnect users).
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_REPO: &str = "tastk90/grandgetta";
@@ -496,21 +498,206 @@ fn apply(args: &[String]) -> i32 {
         Err(e) => { println!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e)); 1 }
     }
 }
-/// Stale = owner process dead, or lock older than 2h, or an
-/// unparseable/empty lock (killed between create and owner-write)
-/// whose mtime is over 60s old. A FRESH unparseable lock is NOT
-/// stale: a concurrent updater may be mid-acquire.
-fn lock_is_stale(content: &str, now: u64, mtime_age_secs: Option<u64>,
+/// Update-lock heartbeat: the owner thread refreshes the lock
+/// file's mtime every 15s for as long as the update runs. A lock is
+/// stale only when its owner process is dead OR its heartbeat mtime
+/// is more than 300s old (20 missed beats — generous enough for a
+/// loaded weak server or a brief suspend, short enough that a hung
+/// owner does not wedge updates for hours). Lock AGE alone never
+/// steals a lock: a legitimately long update (slow network, cargo
+/// build on a weak box) keeps heartbeating and keeps its lock.
+/// Note: a lock left by a pre-heartbeat binary has no heartbeat, so
+/// it reads as stale 300s after creation if a newer binary tries to
+/// update concurrently; the dead-owner check still covers the
+/// normal killed-update case immediately.
+const LOCK_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+const LOCK_HEARTBEAT_STALE_SECS: u64 = 300;
+/// An unparseable/empty lock (killed between create and owner-write)
+/// has no owner to check; it is stale once its mtime is over 60s
+/// old. A FRESH unparseable lock is NOT stale: a concurrent updater
+/// may be mid-acquire.
+const LOCK_UNPARSEABLE_STALE_SECS: u64 = 60;
+
+fn lock_is_stale(content: &str, mtime_age_secs: Option<u64>,
                  owner_alive: &dyn Fn(u32) -> bool) -> bool {
+    // Record: "<pid> <started-unix-secs> [<unique-token>]". The start
+    // time is diagnostics/back-compat only; it never decides
+    // staleness (that was the old >2h steal-from-live-owner bug).
     let mut it = content.split_whitespace();
     let parsed = match (it.next().and_then(|v| v.parse::<u32>().ok()),
                         it.next().and_then(|v| v.parse::<u64>().ok())) {
-        (Some(pid), Some(started)) => Some((pid, started)),
+        (Some(pid), Some(_started)) => Some(pid),
         _ => None,
     };
     match parsed {
-        Some((pid, started)) => !owner_alive(pid) || now.saturating_sub(started) > 7200,
-        None => mtime_age_secs.map(|age| age > 60).unwrap_or(false),
+        // Unknown mtime + live owner: do not steal.
+        Some(pid) => !owner_alive(pid)
+            || mtime_age_secs.map(|age| age > LOCK_HEARTBEAT_STALE_SECS).unwrap_or(false),
+        None => mtime_age_secs.map(|age| age > LOCK_UNPARSEABLE_STALE_SECS).unwrap_or(false),
+    }
+}
+
+fn lock_unique_suffix() -> String {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO).as_nanos();
+    format!("{}-{nanos}", std::process::id())
+}
+/// Sibling of the lock file (same directory/filesystem, so rename
+/// to/from it is atomic).
+fn lock_trash_path(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.trash-{}", path.display(), lock_unique_suffix()))
+}
+/// Put a lock file we moved aside back at `path` without ever
+/// overwriting a lock that appeared there meanwhile: hard-link
+/// fails if `path` exists. If a third lock already occupies `path`,
+/// the displaced record is left in the trash file rather than
+/// clobbering the occupant.
+fn restore_lock(trash: &Path, path: &Path) {
+    if std::fs::hard_link(trash, path).is_ok() {
+        let _ = std::fs::remove_file(trash);
+    } else if !path.exists() {
+        let _ = std::fs::rename(trash, path);
+    }
+}
+/// Remove the lock at `path` only if it is still ours (exact record
+/// match). Renaming to a unique trash name first means the file we
+/// inspect/delete is the file we moved — a plain read-then-remove
+/// could delete a successor's fresh lock. If the moved file turns
+/// out to be someone else's, it is restored untouched.
+fn remove_lock_if_ours(path: &Path, record: &str) -> bool {
+    let trash = lock_trash_path(path);
+    if std::fs::rename(path, &trash).is_err() { return false; }
+    let ours = std::fs::read_to_string(&trash)
+        .map(|c| c.trim() == record.trim()).unwrap_or(false);
+    if ours {
+        let _ = std::fs::remove_file(&trash);
+        true
+    } else {
+        restore_lock(&trash, path);
+        false
+    }
+}
+
+enum LockTouch { Touched, Lost, Retry }
+/// Refresh the lock mtime, but only while the file at `path` still
+/// carries our record. A different record means we lost the lock
+/// (reclaimed after a stale heartbeat): stop touching — heartbeating
+/// a successor's lock would mask its own staleness. A missing file
+/// is retried next beat: a concurrent reclaimer's rename/restore
+/// makes the path briefly absent without us having lost ownership.
+fn touch_lock(path: &Path, record: &str) -> LockTouch {
+    match std::fs::read_to_string(path) {
+        Ok(c) if c.trim() == record.trim() => {}
+        Ok(_) => return LockTouch::Lost,
+        Err(_) => return LockTouch::Retry,
+    }
+    match std::fs::OpenOptions::new().write(true).open(path)
+        .and_then(|f| f.set_modified(SystemTime::now())) {
+        Ok(()) => LockTouch::Touched,
+        Err(_) => LockTouch::Retry,
+    }
+}
+
+/// RAII update lock: heartbeat thread while held; on drop, stops the
+/// heartbeat and removes the lock file only if it is still ours.
+struct UpdateLock {
+    path: PathBuf,
+    record: String,
+    stop: Arc<AtomicBool>,
+    heartbeat: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for UpdateLock {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.heartbeat.take() { let _ = h.join(); }
+        remove_lock_if_ours(&self.path, &self.record);
+    }
+}
+fn start_update_lock(path: &Path, record: String, interval: Duration) -> UpdateLock {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (hb_path, hb_record, hb_stop) = (path.to_path_buf(), record.clone(), stop.clone());
+    let heartbeat = std::thread::spawn(move || {
+        let slice = Duration::from_millis(50).min(interval);
+        loop {
+            let mut waited = Duration::ZERO;
+            while waited < interval {
+                if hb_stop.load(Ordering::SeqCst) { return; }
+                std::thread::sleep(slice);
+                waited += slice;
+            }
+            if hb_stop.load(Ordering::SeqCst) { return; }
+            if matches!(touch_lock(&hb_path, &hb_record), LockTouch::Lost) { return; }
+        }
+    });
+    UpdateLock { path: path.to_path_buf(), record, stop, heartbeat: Some(heartbeat) }
+}
+/// create_new the lock and write our owner record. A lock whose
+/// owner record never landed (kill/disk-full between create and
+/// write) must not wedge updates forever: fail the acquire and
+/// remove the lock if it is still the one we created.
+fn create_lock_file(path: &Path) -> Result<String, std::io::Error> {
+    use std::io::Write as _;
+    let record = format!("{} {} {}\n", std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO).as_secs(),
+        lock_unique_suffix());
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    if let Err(e) = f.write_all(record.as_bytes()).and_then(|_| f.sync_all()) {
+        drop(f);
+        remove_lock_if_ours(path, &record);
+        return Err(e);
+    }
+    Ok(record)
+}
+fn acquire_update_lock(path: &Path) -> Result<UpdateLock, String> {
+    acquire_update_lock_with(path, LOCK_HEARTBEAT_INTERVAL,
+        &|pid| Path::new(&format!("/proc/{pid}")).exists())
+}
+fn acquire_update_lock_with(path: &Path, interval: Duration,
+                            owner_alive: &dyn Fn(u32) -> bool)
+                            -> Result<UpdateLock, String> {
+    let busy = || "another update is in progress (.update.lock exists); \
+                  remove it only if no update is running".to_string();
+    match create_lock_file(path) {
+        Ok(record) => return Ok(start_update_lock(path, record, interval)),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("could not create .update.lock: {e}")),
+    }
+    // Lock exists: reclaim only if stale (owner dead or heartbeat
+    // older than LOCK_HEARTBEAT_STALE_SECS).
+    let observed = std::fs::read_to_string(path).unwrap_or_default();
+    let mtime_age = std::fs::metadata(path)
+        .and_then(|m| m.modified()).ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|d| d.as_secs());
+    if !lock_is_stale(&observed, mtime_age, owner_alive) {
+        return Err(busy());
+    }
+    eprintln!("update: reclaiming stale .update.lock (owner dead or heartbeat >{}s old)",
+        LOCK_HEARTBEAT_STALE_SECS);
+    // Atomic reclaim: rename the stale lock to a unique trash name.
+    // Only the reclaimer whose rename moves the exact stale record
+    // we observed may proceed. If the moved file is a different
+    // (fresh) lock — the stale owner finished and a successor
+    // acquired between our check and the rename, or a rival
+    // reclaimer already won and created its lock — restore it
+    // untouched and back off. If the path is already gone, a rival
+    // reclaimer won the rename; the create_new below arbitrates.
+    let trash = lock_trash_path(path);
+    match std::fs::rename(path, &trash) {
+        Ok(()) => {
+            if std::fs::read_to_string(&trash).unwrap_or_default() != observed {
+                restore_lock(&trash, path);
+                return Err(busy());
+            }
+            let _ = std::fs::remove_file(&trash);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("could not reclaim stale .update.lock: {e}")),
+    }
+    match create_lock_file(path) {
+        Ok(record) => Ok(start_update_lock(path, record, interval)),
+        Err(_) => Err(busy()),
     }
 }
 fn apply_inner(args: &[String]) -> Result<String, String> {
@@ -534,58 +721,10 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
             esc(&current), env!("CARGO_PKG_VERSION"), esc(&latest)));
     }
     // Update lock: concurrent updates must not corrupt the install.
-    // The lock carries pid+start time; a lock whose owner process is
-    // dead (or older than 2h) is stale and reclaimed once, so a
-    // killed update never wedges all future updates forever.
+    // Heartbeat + stale-reclaim rules live on acquire_update_lock;
+    // the guard removes the lock on drop only if it is still ours.
     let lock_path = dir.join(".update.lock");
-    let acquire = |path: &Path| -> Result<std::fs::File, String> {
-        use std::io::Write as _;
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true)
-            .open(path).map_err(|e| e.to_string())?;
-        // A lock whose owner record never landed (kill/disk-full
-        // between create and write) must not wedge updates forever:
-        // fail the acquire and remove the empty lock instead of
-        // leaving an unparseable one behind.
-        let rec = format!("{} {}
-", std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH)
-                .unwrap_or(Duration::ZERO).as_secs());
-        if f.write_all(rec.as_bytes()).and_then(|_| f.sync_all()).is_err() {
-            drop(f);
-            let _ = std::fs::remove_file(path);
-            return Err("could not write .update.lock owner record".into());
-        }
-        Ok(f)
-    };
-    let _lock = match acquire(&lock_path) {
-        Ok(f) => f,
-        Err(_) => {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH)
-                .unwrap_or(Duration::ZERO).as_secs();
-            let mtime_age = std::fs::metadata(&lock_path)
-                .and_then(|m| m.modified()).ok()
-                .and_then(|t| t.elapsed().ok())
-                .map(|d| d.as_secs());
-            let stale = lock_is_stale(
-                &std::fs::read_to_string(&lock_path).unwrap_or_default(),
-                now, mtime_age,
-                &|pid| Path::new(&format!("/proc/{pid}")).exists());
-            if stale {
-                eprintln!("update: reclaiming stale .update.lock (owner dead or >2h old)");
-                let _ = std::fs::remove_file(&lock_path);
-                acquire(&lock_path).map_err(|_| {
-                    "another update is in progress (.update.lock exists)".to_string()
-                })?
-            } else {
-                return Err("another update is in progress (.update.lock exists);                             remove it only if no update is running".to_string());
-            }
-        }
-    };
-    struct LockGuard(std::path::PathBuf);
-    impl Drop for LockGuard {
-        fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
-    }
-    let _lock_guard = LockGuard(lock_path);
+    let _lock_guard = acquire_update_lock(&lock_path)?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)
         .unwrap_or(Duration::ZERO).as_secs();
     let tmp = dir.join(format!(".update-tmp-{}-{stamp}", std::process::id()));
@@ -667,7 +806,7 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
                     let rel = p.strip_prefix(base).unwrap_or(&p).to_path_buf();
                     let name = e.file_name().to_string_lossy().into_owned();
                     if name.starts_with(".backup-") || name.starts_with(".update-tmp-")
-                        || name == ".update.lock" || rel == Path::new("rust/target") {
+                        || name.starts_with(".update.lock") || rel == Path::new("rust/target") {
                         continue;
                     }
                     if p.is_dir() && !p.is_symlink() { walk(base, &p, out); }
@@ -1024,13 +1163,85 @@ mod tests {
     }
     #[test] fn lock_stale_rules() {
         let alive = |pid: u32| pid == 4242;
-        assert!(!lock_is_stale("4242 1000", 2000, Some(10), &alive), "live owner");
-        assert!(lock_is_stale("9999 1000", 2000, Some(10), &alive), "dead owner");
-        assert!(lock_is_stale("4242 1000", 1000 + 7201, Some(10), &alive), "older than 2h");
-        assert!(!lock_is_stale("", 2000, Some(5), &alive), "fresh empty lock may be mid-acquire");
-        assert!(lock_is_stale("", 2000, Some(3600), &alive), "old empty lock wedged updates forever");
-        assert!(lock_is_stale("garbage", 2000, Some(3600), &alive));
-        assert!(!lock_is_stale("garbage", 2000, None, &alive), "unknown mtime: do not steal");
+        // Live owner + fresh heartbeat: NOT stale, however old the
+        // lock is (started=1000, i.e. age far beyond the old 2h
+        // steal rule — age alone must never steal a live lock).
+        assert!(!lock_is_stale("4242 1000 tok", Some(10), &alive),
+            "live owner, fresh heartbeat, age >2h");
+        assert!(!lock_is_stale("4242 1000", Some(LOCK_HEARTBEAT_STALE_SECS), &alive),
+            "heartbeat exactly at threshold is not stale yet");
+        // Live owner + stale heartbeat: stale (hung owner).
+        assert!(lock_is_stale("4242 1000 tok", Some(LOCK_HEARTBEAT_STALE_SECS + 1), &alive),
+            "live owner, stale heartbeat");
+        // Dead owner: stale even with a fresh heartbeat mtime.
+        assert!(lock_is_stale("9999 1000 tok", Some(10), &alive), "dead owner");
+        // Live owner + unknown mtime: never steal on a guess.
+        assert!(!lock_is_stale("4242 1000 tok", None, &alive), "unknown mtime, live owner");
+        assert!(!lock_is_stale("", Some(5), &alive), "fresh empty lock may be mid-acquire");
+        assert!(lock_is_stale("", Some(3600), &alive), "old empty lock wedged updates forever");
+        assert!(lock_is_stale("garbage", Some(3600), &alive));
+        assert!(!lock_is_stale("garbage", None, &alive), "unknown mtime: do not steal");
+    }
+    fn lock_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "grandgetta-lock-test-{tag}-{}", lock_unique_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+    #[test] fn lock_reclaim_race_single_winner() {
+        // Two reclaimers race one stale (dead-owner) lock: exactly
+        // one may proceed, and the winner's fresh lock must survive
+        // the loser's reclaim attempt intact.
+        for _ in 0..20 {
+            let dir = lock_test_dir("race");
+            let path = dir.join(".update.lock");
+            std::fs::write(&path, "4294967295 1000 deadtoken\n").unwrap();
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let mut handles = Vec::new();
+            for _ in 0..2 {
+                let (p, b) = (path.clone(), barrier.clone());
+                handles.push(std::thread::spawn(move || {
+                    b.wait();
+                    acquire_update_lock_with(&p, Duration::from_millis(10),
+                        &|pid| pid == std::process::id())
+                }));
+            }
+            let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            let winners: Vec<_> = results.iter().filter(|r| r.is_ok()).collect();
+            assert_eq!(winners.len(), 1, "exactly one reclaimer may win");
+            let content = std::fs::read_to_string(&path).unwrap();
+            assert!(!content.contains("deadtoken"), "winner lock replaced stale record");
+            assert!(content.starts_with(&format!("{} ", std::process::id())),
+                "winner lock carries winner record: {content:?}");
+            drop(results);
+            assert!(!path.exists(), "winner guard removes its own lock on drop");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+    #[test] fn lock_heartbeat_touches_and_guard_keeps_others() {
+        let dir = lock_test_dir("heartbeat");
+        let path = dir.join(".update.lock");
+        let lock = acquire_update_lock_with(&path, Duration::from_millis(10),
+            &|pid| pid == std::process::id()).unwrap();
+        // Age the mtime far past the stale threshold; the heartbeat
+        // thread must refresh it without changing the record.
+        let record_before = std::fs::read_to_string(&path).unwrap();
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let age = std::fs::metadata(&path).unwrap().modified().unwrap()
+            .elapsed().unwrap();
+        assert!(age < Duration::from_secs(5), "heartbeat refreshed mtime, age={age:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), record_before,
+            "heartbeat must not rewrite the owner record");
+        // A successor's lock at the same path (we were reclaimed):
+        // our guard drop must NOT remove it.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "4242 1000 othertoken\n").unwrap();
+        drop(lock);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "4242 1000 othertoken\n",
+            "guard removed a lock that was no longer ours");
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test] fn sums_duplicate_ambiguous_refused() {
         let h1 = "a".repeat(64); let h2 = "b".repeat(64);

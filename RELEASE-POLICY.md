@@ -4,23 +4,24 @@ Grandgetta follows [Semantic Versioning 2.0.0](https://semver.org).
 
 ## Versions
 
-- **Latest stable** is recorded in `STABLE_VERSION` (currently `1.0.7`).
+- **Latest stable** is recorded in `STABLE_VERSION` (currently `1.0.8`, released 2026-12-17 as GitHub Latest).
   Every public default — installer pin, install docs, README badge,
   website — points at the latest stable, never at an unreleased
   development version.
-- **Development version** is recorded in `VERSION` and must match
-  `rust/Cargo.toml` and the Go core constant (currently `1.0.8`,
-  unreleased). A development version is not downloadable and must
-  never be advertised as a release.
+- **Development version**: fixes for the next patch (`1.0.9`) land on
+  `main` after review; `VERSION`, `rust/Cargo.toml` and the Go core
+  constant move to `1.0.9` only in the release-preparation change,
+  together with `STABLE_VERSION`. Until then they record the released
+  `1.0.8`. Unreleased work must never be advertised as a release.
 - **Internal candidates** use the prerelease sequence
-  `1.0.8-rc.1`, `1.0.8-rc.2`, … They exist only as short-lived
+  `1.0.9-rc.1`, `1.0.9-rc.2`, … They exist only as short-lived
   GitHub Actions artifacts (binaries, source, `MANIFEST.json`,
   `SHA256SUMS.txt`, attestation where the trigger allows it).
   No public tag and no GitHub Release is created for a candidate,
   and no candidate is published without the maintainer's explicit
   approval.
 - The public version is **not** incremented for individual fixes or
-  commits. Promotion `1.0.8-rc.N → 1.0.8` happens once, with explicit
+  commits. Promotion `1.0.9-rc.N → 1.0.9` happens once, with explicit
   maintainer approval, after the release gates below pass; at that
   moment `STABLE_VERSION`, the installer pin, docs, README and site
   move together in the same change.
@@ -31,8 +32,8 @@ Grandgetta follows [Semantic Versioning 2.0.0](https://semver.org).
 - **MINOR** (`1.x.0`): backward-compatible functionality.
 - **MAJOR** (`x.0.0`): incompatible public interfaces or
   architectural changes.
-- Prerelease precedence follows SemVer: `1.0.8-rc.1 < 1.0.8-rc.2 <
-  1.0.8`. The updater implements this ordering.
+- Prerelease precedence follows SemVer: `1.0.9-rc.1 < 1.0.9-rc.2 <
+  1.0.9`. The updater implements this ordering.
 
 ## Changelog
 
@@ -69,3 +70,10 @@ No merge to `main`, no public tag, no public release and no
 force-push without explicit maintainer approval. Security is never
 weakened to make tests pass, and evidence is never fabricated: an
 unrun test is not a passed test.
+
+## Branch protection
+
+`main` should be protected (required CI checks, no force-push).
+Enabling protection needs the maintainer's GitHub approval and is
+tracked as a maintainer action; until it is enabled, merges to
+`main` require green CI by policy, not by enforcement.
