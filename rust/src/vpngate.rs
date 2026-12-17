@@ -8,7 +8,8 @@
 //! status says needs_openvpn / needs_curl with the reason.
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::helpers::{obj, parse_json, J};
@@ -16,6 +17,14 @@ use crate::helpers::{obj, parse_json, J};
 static WATCHING: AtomicBool = AtomicBool::new(false);
 const LIST_URL: &str = "https://www.vpngate.net/api/iphone/";
 const MAX_ATTEMPTS: usize = 5;
+/// Dedicated interface name: never guess "some tun/tap" — another
+/// VPN's interface must never be mistaken for ours (audit F1).
+pub const TUN_DEV: &str = "gg-vpngate0";
+/// Serializes enable/disable/refresh/watch reconnect (audit F4).
+static OP_LOCK: Mutex<()> = Mutex::new(());
+/// Bumped on every enable/disable; a connect that finishes after
+/// a newer operation started must not resurrect stale state.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Server {
@@ -82,29 +91,45 @@ pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Strip directives that execute code or hijack routing; the
-/// volunteer config is untrusted input.
+/// Allowlist sanitizer: the volunteer config is untrusted input.
+/// Only known-safe client directives survive; everything else
+/// (scripts, plugins, management, routing, dev, unknown keys)
+/// is dropped. Inline blocks limited to ca/cert/key/tls-*.
 pub fn sanitize_config(text: &str) -> String {
-    const DROP: &[&str] = &[
-        "script-security", "up", "down", "route-up", "route-pre-down",
-        "plugin", "management", "auth-user-pass", "log", "log-append",
-        "status", "writepid", "daemon", "cd", "chroot", "user", "group",
-        "redirect-gateway", "route", "dhcp-option", "block-outside-dns",
+    const ALLOW: &[&str] = &[
+        "client", "proto", "remote", "resolv-retry", "nobind",
+        "persist-key", "persist-tun", "cipher", "data-ciphers",
+        "auth", "remote-cert-tls", "tls-version-min", "key-direction",
+        "connect-retry", "connect-timeout", "verb", "mute",
+        "reneg-sec", "explicit-exit-notify", "float", "tun-mtu",
+        "mssfix", "sndbuf", "rcvbuf", "fast-io", "comp-lzo",
+        "compress", "allow-compression", "server-poll-timeout",
+        "hand-window", "tran-window", "inactive", "ping",
+        "ping-restart", "keepalive", "auth-nocache", "tls-client",
+        "ns-cert-type", "verify-x509-name", "remote-random",
     ];
+    const BLOCKS: &[&str] = &["<ca>", "<cert>", "<key>", "<tls-auth>", "<tls-crypt>", "<tls-crypt-v2>"];
     let mut out = String::new();
     let mut in_block = false;
     for line in text.lines() {
         let t = line.trim();
-        if t.starts_with('<') && !t.starts_with("</") { in_block = true; }
         if in_block {
             out.push_str(line); out.push('\n');
             if t.starts_with("</") { in_block = false; }
             continue;
         }
+        if t.starts_with('<') {
+            if BLOCKS.contains(&t.to_ascii_lowercase().as_str()) {
+                in_block = true;
+                out.push_str(line); out.push('\n');
+            }
+            continue;
+        }
         let key = t.split_whitespace().next().unwrap_or("")
             .trim_start_matches('-').to_ascii_lowercase();
-        if DROP.contains(&key.as_str()) { continue; }
-        out.push_str(line); out.push('\n');
+        if ALLOW.contains(&key.as_str()) {
+            out.push_str(line); out.push('\n');
+        }
     }
     out
 }
@@ -161,14 +186,20 @@ fn ensure_tool(name: &str) -> Result<PathBuf, String> {
 fn dir(root: &Path) -> PathBuf { root.join("vpngate") }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::write(path, bytes)?;
+    // Permissions BEFORE any secret byte is written (audit F6):
+    // create with 0600, and tighten an existing file first.
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
+    let mut f = opts.open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path,
-            std::fs::Permissions::from_mode(0o600));
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    Ok(())
+    f.write_all(bytes)
 }
 
 fn save_state(root: &Path, state: &J) {
@@ -196,48 +227,92 @@ fn fetch_list(curl: &Path) -> Result<Vec<Server>, String> {
     Ok(servers)
 }
 
+/// Process start-time (field 22 of /proc/<pid>/stat): with the
+/// pid it uniquely identifies one process incarnation, so a
+/// recycled pid is never killed (audit F7).
+fn proc_starttime(pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // comm may contain spaces/parens; fields after last ')'.
+    let rest = stat.rsplit(')').next()?;
+    rest.split_whitespace().nth(19).map(|v| v.to_string())
+}
+
+fn pid_file(root: &Path) -> PathBuf { dir(root).join("openvpn.pid") }
+
+/// Only OUR openvpn counts: cmdline must name openvpn and our
+/// config, and the recorded start-time must still match.
 fn pid_alive(root: &Path) -> Option<u32> {
-    let pid: u32 = std::fs::read_to_string(dir(root).join("openvpn.pid"))
-        .ok()?.trim().parse().ok()?;
-    if Path::new(&format!("/proc/{pid}")).exists() { Some(pid) } else { None }
+    let raw = std::fs::read_to_string(pid_file(root)).ok()?;
+    let mut it = raw.split_whitespace();
+    let pid: u32 = it.next()?.parse().ok()?;
+    let recorded_start = it.next().map(|v| v.to_string());
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let cmd = String::from_utf8_lossy(&cmdline).replace('\0', " ");
+    if !cmd.contains("openvpn") || !cmd.contains("current.ovpn") {
+        return None;
+    }
+    if let Some(start) = recorded_start {
+        if proc_starttime(pid).as_deref() != Some(start.as_str()) {
+            return None;
+        }
+    }
+    Some(pid)
+}
+
+fn record_pid(root: &Path, pid: u32) {
+    let start = proc_starttime(pid).unwrap_or_default();
+    let _ = write_private(&pid_file(root), format!("{pid} {start}\n").as_bytes());
 }
 
 fn stop(root: &Path) {
     if let Some(pid) = pid_alive(root) {
         let _ = Command::new("kill").arg(pid.to_string()).status();
     }
-    let _ = std::fs::remove_file(dir(root).join("openvpn.pid"));
+    let _ = std::fs::remove_file(pid_file(root));
 }
 
-/// Verify exit through the tunnel interface. Returns
-/// (exit_ip, isp, hosting, country_code).
+/// Parse an ipapi.is response. hosting = is_datacenter (or a
+/// hosting company type); fail-closed on missing fields.
+pub fn parse_exit(json: &str) -> Option<(String, String, bool, String)> {
+    let j = parse_json(json).ok()?;
+    let ip = j.get("ip").map(|v| v.as_str().to_string()).unwrap_or_default();
+    if ip.is_empty() { return None; }
+    let loc = j.get("location").cloned().unwrap_or(J::Null);
+    let country = loc.get("country_code")
+        .map(|v| v.as_str().to_string()).unwrap_or_default();
+    if country.is_empty() { return None; }
+    let company = j.get("company").cloned().unwrap_or(J::Null);
+    let ctype = company.get("type").map(|v| v.as_str()).unwrap_or("");
+    let hosting = j.get("is_datacenter").map(|v| v.as_bool()).unwrap_or(true)
+        || ctype.eq_ignore_ascii_case("hosting");
+    let isp = company.get("name").map(|v| v.as_str().to_string())
+        .unwrap_or_default();
+    Some((ip, isp, hosting, country))
+}
+
+/// Verify exit through OUR tunnel interface over HTTPS only
+/// (audit F2: plain HTTP let the volunteer forge the answer).
+/// Returns (exit_ip, isp, hosting, country_code).
 fn verify_exit(curl: &Path, tun: &str) -> Option<(String, String, bool, String)> {
+    if tun != TUN_DEV { return None; }
     let out = Command::new(curl)
         .args(["-fsS", "--max-time", "15", "--interface", tun,
-               "http://ip-api.com/json/?fields=status,countryCode,isp,org,hosting,proxy,query"])
+               "https://api.ipapi.is/"])
         .output().ok()?;
     if !out.status.success() { return None; }
-    let j = parse_json(&String::from_utf8_lossy(&out.stdout)).ok()?;
-    if j.get("status").map(|v| v.as_str()) != Some("success") { return None; }
-    let hosting = j.get("hosting").map(|v| v.as_bool()).unwrap_or(true);
-    Some((
-        j.get("query").map(|v| v.as_str().to_string()).unwrap_or_default(),
-        j.get("isp").map(|v| v.as_str().to_string()).unwrap_or_default(),
-        hosting,
-        j.get("countryCode").map(|v| v.as_str().to_string()).unwrap_or_default(),
-    ))
+    parse_exit(&String::from_utf8_lossy(&out.stdout))
 }
 
 fn tun_device() -> Option<String> {
-    std::fs::read_dir("/sys/class/net").ok()?
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .find(|n| n.starts_with("tun") || n.starts_with("tap"))
+    // Exact dedicated name only — never another VPN's tun/tap.
+    if Path::new(&format!("/sys/class/net/{TUN_DEV}")).exists() {
+        Some(TUN_DEV.to_string())
+    } else { None }
 }
 
 /// Connect to the best volunteer for `country`, verifying the
 /// exit; tries the next volunteer when verification fails.
-fn connect(root: &Path, country: &str) -> Result<J, String> {
+fn connect(root: &Path, country: &str, generation: u64) -> Result<J, String> {
     let curl = ensure_tool("curl")?;
     let openvpn = ensure_tool("openvpn")?;
     let servers = fetch_list(&curl)?;
@@ -266,9 +341,9 @@ fn connect(root: &Path, country: &str) -> Result<J, String> {
             .map_err(|e| e.to_string())?;
         let child = Command::new(&openvpn)
             .args(["--config", cfg_path.to_str().unwrap_or(""),
+                   "--dev", TUN_DEV, "--dev-type", "tun",
                    "--route-nopull",
                    "--auth-user-pass", d.join("auth.txt").to_str().unwrap_or(""),
-                   "--writepid", d.join("openvpn.pid").to_str().unwrap_or(""),
                    "--connect-timeout", "20", "--verb", "3"])
             .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
             .stderr(Stdio::from(log))
@@ -277,6 +352,7 @@ fn connect(root: &Path, country: &str) -> Result<J, String> {
             Ok(c) => c,
             Err(e) => { last_err = format!("openvpn spawn: {e}"); continue; }
         };
+        record_pid(root, child.id());
         // Wait for tun + verified exit (up to ~30s).
         let mut verified = None;
         for _ in 0..30 {
@@ -304,16 +380,25 @@ fn connect(root: &Path, country: &str) -> Result<J, String> {
                     ("exit_country", J::s(&exit_country)),
                     ("residential", J::Bool(residential)),
                     ("attempts", J::Num((attempt + 1) as f64)),
-                    ("kill_switch", J::Bool(true)),
-                    ("scope", J::s("selected_residential_configs_only")),
-                    ("routing", J::s("tun_only_never_direct")),
-                    ("dns", J::s("through_tun_only")),
+                    // Honest (audit F3): no engine routing is
+                    // wired to this tunnel yet, so no kill-switch
+                    // or never-direct claim is made.
+                    ("kill_switch", J::Bool(false)),
+                    ("kill_switch_proven", J::Bool(false)),
+                    ("scope", J::s("panel_exit_only_not_routed")),
+                    ("routing", J::s("not_routed_to_configs_yet")),
+                    ("dns", J::s("not_routed_to_configs_yet")),
                     ("note", J::s(if residential {
                         "verified residential exit (hosting=false, country match)"
                     } else {
                         "connected but NOT verified residential; do not label residential"
                     })),
                 ]);
+                if GENERATION.load(Ordering::SeqCst) != generation {
+                    let _ = child.kill();
+                    stop(root);
+                    return Err("superseded by a newer operation".into());
+                }
                 save_state(root, &state);
                 // Detach: openvpn keeps running via pid file.
                 std::mem::forget(child);
@@ -340,12 +425,13 @@ fn watch(root: PathBuf) {
         }
         let country = state.get("country")
             .map(|v| v.as_str().to_string()).unwrap_or_default();
+        let _guard = OP_LOCK.lock().unwrap();
         let healthy = pid_alive(&root).is_some()
             && which("curl").and_then(|c| tun_device()
                 .and_then(|t| verify_exit(&c, &t))).is_some();
         if !healthy && country.len() == 2 {
             // Dead volunteer: auto-replace with the next one.
-            match connect(&root, &country) {
+            match connect(&root, &country, GENERATION.load(Ordering::SeqCst)) {
                 Ok(_) => {}
                 Err(e) => {
                     // Kill-switch: replacement failed -> auto-disable.
@@ -355,8 +441,8 @@ fn watch(root: PathBuf) {
                     let mut s = state.clone();
                     s.set("enabled", J::Bool(false));
                     s.set("auto_disabled", J::Bool(true));
-                    s.set("kill_switch", J::Bool(true));
-                    s.set("routing", J::s("blocked_never_direct"));
+                    s.set("kill_switch", J::Bool(false));
+                    s.set("routing", J::s("not_routed_to_configs_yet"));
                     s.set("last_error", J::s(&e));
                     s.set("residential", J::Bool(false));
                     save_state(&root, &s);
@@ -391,35 +477,41 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str)
             }
             // Connect in background: panel stays responsive;
             // status endpoint reports the verified result.
+            let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
             save_state(root, &obj(vec![
                 ("enabled", J::Bool(true)),
                 ("country", J::s(&country)),
                 ("connecting", J::Bool(true)),
-                ("kill_switch", J::Bool(true)),
-                ("scope", J::s("selected_residential_configs_only")),
-                ("routing", J::s("blocked_until_verified_never_direct")),
-                ("dns", J::s("through_tun_only")),
+                ("kill_switch", J::Bool(false)),
+                ("kill_switch_proven", J::Bool(false)),
+                ("scope", J::s("panel_exit_only_not_routed")),
+                ("routing", J::s("not_routed_to_configs_yet")),
+                ("dns", J::s("not_routed_to_configs_yet")),
                 ("residential", J::Bool(false)),
             ]));
             let root2 = root.to_path_buf();
             std::thread::spawn(move || {
-                match connect(&root2, &country) {
+                let _guard = OP_LOCK.lock().unwrap();
+                match connect(&root2, &country, generation) {
                     Ok(_) => watch(root2.clone()),
-                    Err(e) => save_state(&root2, &obj(vec![
+                    Err(e) => if GENERATION.load(Ordering::SeqCst) == generation {
+                        save_state(&root2, &obj(vec![
                         ("enabled", J::Bool(false)),
                         ("auto_disabled", J::Bool(true)),
-                        ("kill_switch", J::Bool(true)),
-                        ("routing", J::s("blocked_never_direct")),
+                        ("kill_switch", J::Bool(false)),
+                        ("routing", J::s("not_routed_to_configs_yet")),
                         ("country", J::s(&country)),
                         ("connecting", J::Bool(false)),
                         ("residential", J::Bool(false)),
                         ("last_error", J::s(&e)),
-                    ])),
+                    ])) },
                 }
             });
             Ok(status_json(root))
         }
         ("POST", "/api/vpngate/disable") => {
+            GENERATION.fetch_add(1, Ordering::SeqCst);
+            let _guard = OP_LOCK.lock().unwrap();
             stop(root);
             save_state(root, &obj(vec![("enabled", J::Bool(false)),
                 ("residential", J::Bool(false))]));
@@ -461,6 +553,57 @@ vpn3,9.9.9.9,300,5,1000,Korea,KP,1,100,5,1000,2weeks,op,,Y2xpZW50Cg==\n";
         assert!(!clean.contains("redirect-gateway"));
         assert!(clean.contains("remote 1.2.3.4 1194"));
         assert!(clean.contains("CERT"));
+    }
+
+    #[test]
+    fn sanitize_allowlist_drops_unknown_and_dev() {
+        let cfg = "client\ndev tun9\ndev-type tap\nunknown-evil x\n                   tls-crypt-v2 /etc/passwd\nremote 1.2.3.4 1194\n                   <tls-auth>\nKEY\n</tls-auth>\n<evil>\nX\n</evil>\n";
+        let clean = sanitize_config(cfg);
+        assert!(!clean.contains("tun9") && !clean.contains("tap"));
+        assert!(!clean.contains("unknown-evil"));
+        assert!(!clean.contains("/etc/passwd"));
+        assert!(!clean.contains("<evil>"));
+        assert!(clean.contains("remote 1.2.3.4 1194"));
+        assert!(clean.contains("KEY"));
+    }
+
+    #[test]
+    fn exit_parser_https_shape_fail_closed() {
+        let ok = parse_exit(r#"{"ip":"1.2.3.4","is_datacenter":false,
+            "location":{"country_code":"JP"},
+            "company":{"name":"Home ISP","type":"isp"}}"#).unwrap();
+        assert_eq!(ok, ("1.2.3.4".into(), "Home ISP".into(), false, "JP".into()));
+        let dc = parse_exit(r#"{"ip":"1.2.3.4","is_datacenter":true,
+            "location":{"country_code":"JP"},"company":{"type":"hosting"}}"#).unwrap();
+        assert!(dc.2);
+        assert!(parse_exit("{}").is_none());
+        assert!(parse_exit("not json").is_none());
+    }
+
+    #[test]
+    fn write_private_is_0600_and_pid_identity() {
+        let d = std::env::temp_dir().join(format!("gg-vg-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("auth.txt");
+        std::fs::write(&f, "old").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        write_private(&f, b"vpn\nvpn\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // A pid file pointing at THIS test process (not openvpn)
+        // must never be treated as our tunnel or killed.
+        let root = d.clone();
+        std::fs::create_dir_all(dir(&root)).unwrap();
+        std::fs::write(pid_file(&root), format!("{} 1\n", std::process::id())).unwrap();
+        assert_eq!(pid_alive(&root), None);
+        stop(&root); // must not kill the test process
     }
 
     #[test]
