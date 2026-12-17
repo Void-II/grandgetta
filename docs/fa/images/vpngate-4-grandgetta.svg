@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="760" viewBox="0 0 1400 760" font-family="Vazirmatn,Tahoma,sans-serif">
+<rect width="1400" height="760" fill="#F3F5EF"/>
+<rect x="40" y="36" width="1320" height="114" rx="28" fill="#173F3B"/>
+<text x="700" y="92" font-size="44" font-weight="bold" fill="#D6E66A" text-anchor="middle">وصل‌کردن به Grandgetta</text>
+<text x="700" y="132" font-size="25" fill="#fff" text-anchor="middle">فقط کانفیگ خانگی از این خروجی رد شود</text>
+<rect x="1068" y="300" width="292" height="240" rx="26" fill="#FFFFFF" stroke="#C8D2C8" stroke-width="3"/>
+<text x="1214" y="358" font-size="34" font-weight="bold" fill="#202A27" text-anchor="middle">کاربر</text>
+<text x="1214" y="418" font-size="26" fill="#5A6963" text-anchor="middle">کانفیگ «خانگی»</text>
+<text x="1214" y="462" font-size="26" fill="#5A6963" text-anchor="middle">را روشن می‌کند</text>
+<path d="M 1060 420 L 1026 420" stroke="#173F3B" stroke-width="8"/><path d="M 1018 420 l 28 -17 v 34 z" fill="#173F3B"/>
+<rect x="726" y="300" width="292" height="240" rx="26" fill="#FFFFFF" stroke="#C8D2C8" stroke-width="3"/>
+<text x="872" y="358" font-size="34" font-weight="bold" fill="#202A27" text-anchor="middle">Grandgetta</text>
+<text x="872" y="418" font-size="26" fill="#5A6963" text-anchor="middle">قانون مسیریابی:</text>
+<text x="872" y="462" font-size="26" fill="#5A6963" text-anchor="middle">فقط همین کانفیگ</text>
+<path d="M 718 420 L 684 420" stroke="#173F3B" stroke-width="8"/><path d="M 676 420 l 28 -17 v 34 z" fill="#173F3B"/>
+<rect x="384" y="300" width="292" height="240" rx="26" fill="#E8F2DC" stroke="#C8D2C8" stroke-width="3"/>
+<text x="530" y="358" font-size="34" font-weight="bold" fill="#202A27" text-anchor="middle">تونل VPNGate</text>
+<text x="530" y="418" font-size="26" fill="#5A6963" text-anchor="middle">خروجی = خانهٔ</text>
+<text x="530" y="462" font-size="26" fill="#5A6963" text-anchor="middle">داوطلب</text>
+<path d="M 376 420 L 342 420" stroke="#173F3B" stroke-width="8"/><path d="M 334 420 l 28 -17 v 34 z" fill="#173F3B"/>
+<rect x="42" y="300" width="292" height="240" rx="26" fill="#173F3B" stroke="#C8D2C8" stroke-width="3"/>
+<text x="188" y="358" font-size="34" font-weight="bold" fill="#D6E66A" text-anchor="middle">اینترنت</text>
+<text x="188" y="418" font-size="26" fill="#D6E66A" text-anchor="middle">با آی‌پی خانگی</text>
+<rect x="180" y="600" width="1040" height="90" rx="22" fill="#FFFFFF" stroke="#D99A47" stroke-width="3"/>
+<text x="700" y="657" font-size="29" fill="#202A27" text-anchor="middle">داوطلب مرد؟ دیگری بگیر، دوباره چک کن، جایگزین کن.</text></svg>
