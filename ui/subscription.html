@@ -9,6 +9,13 @@
 .rows{display:grid;gap:10px}
 .row{display:flex;justify-content:space-between;gap:10px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:13px 16px}
 .row b{font-weight:700}.row span{color:var(--mut);font-size:13px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px;text-align:center}
+.stat b{display:block;font-size:20px;line-height:1.5}.stat span{color:var(--mut);font-size:12px}
+.chart{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+.donut{margin-inline:auto;width:128px;height:128px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--primary,#173F3B) calc(var(--p,0)*1%),var(--line,#dde5dc) 0)}
+.donut i{width:92px;height:92px;border-radius:50%;background:var(--surface);display:grid;place-items:center;font-style:normal;font-weight:700;font-size:20px}
+@media(max-width:640px){.stats{grid-template-columns:repeat(2,1fr)}}
 </style>
 <main>
 <div data-ad-place="sub_title"></div>
@@ -20,6 +27,18 @@
 <div class="mut" id="me-exp"></div>
 </section>
 <div data-ad-place="sub"></div>
+<div class="stats">
+<div class="stat"><b id="st-used">—</b><span>مصرف‌شده</span></div>
+<div class="stat"><b id="st-left">—</b><span>باقی‌مانده</span></div>
+<div class="stat"><b id="st-days">—</b><span>روز تا انقضا</span></div>
+<div class="stat"><b id="st-configs">—</b><span>کانفیگ سالم</span></div></div>
+<section class="card chart" style="margin-bottom:14px">
+<div class="donut" id="donut" style="--p:0"><i id="donut-p">٪۰</i></div>
+<div><h2 style="margin:0 0 4px;font-size:18px">نمودار مصرف</h2>
+<p class="mut" id="chart-note" style="margin:0">از دادهٔ واقعی اشتراک تو کشیده می‌شود.</p>
+<p class="mut" style="margin:6px 0 0">آی‌پی خانگی و پروکسی خروجی را مدیر داخل پنل Grandgetta با یک کلیک فعال می‌کند؛ کانفیگ خانگی فقط بعد از تأیید خروجی واقعی برچسب می‌خورد.</p></div>
+</section>
+
 <h2 style="font-size:18px">کانفیگ‌ها</h2>
 <p class="mut">گروه <b>auto</b> اول اشتراک است؛ سریع‌ترین مسیر سالم روی شبکهٔ تو خودش انتخاب می‌شود.</p>
 <div class="rows" id="rows"><div class="row">در حال بارگذاری…</div></div>
@@ -37,8 +56,17 @@ fetch('/api/me',{headers:hdr}).then(async r=>{
  document.getElementById('me-use').textContent=used.toFixed(2)+' از '+(u.volume_gb?u.volume_gb+' GB':'نامحدود');
  document.getElementById('me-bar').style.width=u.volume_gb?Math.min(100,used/u.volume_gb*100)+'%':'4%';
  document.getElementById('me-exp').textContent='انقضا: '+(u.expiry_unix?new Date(u.expiry_unix*1000).toLocaleDateString('fa-IR'):'بدون انقضا');
+
+ const pct=u.volume_gb?Math.min(100,used/u.volume_gb*100):0;
+ document.getElementById('st-used').textContent=used.toFixed(2)+' GB';
+ document.getElementById('st-left').textContent=u.volume_gb?Math.max(0,u.volume_gb-used).toFixed(2)+' GB':'نامحدود';
+ document.getElementById('st-days').textContent=u.expiry_unix?Math.max(0,Math.ceil((u.expiry_unix-Date.now()/1000)/86400)):'∞';
+ document.getElementById('donut').style.setProperty('--p',pct);
+ document.getElementById('donut-p').textContent='٪'+Math.round(pct).toLocaleString('fa-IR');
+ document.getElementById('chart-note').textContent=u.volume_gb?('از '+u.volume_gb+' گیگ، '+used.toFixed(2)+' گیگ مصرف شده است.'):'حجم نامحدود است؛ نمودار درصدی ندارد.';
 }).catch(()=>{document.getElementById('me-name').textContent='خطای سرور';});
 fetch('/api/configs15',{headers:hdr}).then(r=>{if(!r.ok)throw 0;return r.json();}).then(c=>{
+ document.getElementById('st-configs').textContent=c.configs.length.toLocaleString('fa-IR');
  document.getElementById('rows').innerHTML=c.configs.map(x=>
  '<div class="row"><b>'+esc(x.name_fa)+'</b><span>'+esc(x.country)+' · '+esc(x.protocol)+'/'+esc(x.transport)+'</span></div>').join('');
 }).catch(()=>{document.getElementById('rows').innerHTML='<div class="row">کانفیگ‌ها در دسترس نیست (توکن را بررسی کنید)</div>';});

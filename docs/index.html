@@ -23,6 +23,15 @@ nav{display:flex;justify-content:space-between;align-items:center}
 .install{background:var(--primary);color:#eef3ec;border-radius:16px;padding:24px;text-align:center}
 .install code{direction:ltr;display:inline-block;background:#0f2c29;color:var(--sig);padding:8px 16px;border-radius:10px;font-family:Inter,monospace}
 footer{text-align:center;color:var(--mut);font-size:14px;margin-top:36px}footer a{color:inherit}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:6px 0 26px}
+.stat{background:var(--primary);color:#eef3ec;border-radius:16px;padding:18px;text-align:center}
+.stat b{display:block;font-size:26px;color:var(--sig);line-height:1.4}.stat span{font-size:13px;opacity:.85}
+.sec{margin:34px 0}.sec h2{font-size:24px;margin:0 0 6px}.sec>p{color:var(--mut);margin:0 0 16px}
+.caps{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.rel{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:20px}
+.rel ul{margin:8px 0;padding-inline-start:20px;color:var(--mut);font-size:14px}
+.tag{display:inline-block;background:var(--sig);color:var(--primary);font-weight:700;border-radius:99px;padding:1px 12px;font-size:13px}
+@media(max-width:700px){.stats{grid-template-columns:repeat(2,1fr)}.caps{grid-template-columns:1fr}}
 [hidden]{display:none!important}
 @media(max-width:700px){.grid{grid-template-columns:1fr}.hero{padding:36px 0 16px}}
 </style>
@@ -44,6 +53,54 @@ footer{text-align:center;color:var(--mut);font-size:14px;margin-top:36px}footer 
 <div class="card"><h3>Fully free</h3><p>Personal and commercial, no paid tier, no user cap.</p></div>
 <div class="card"><h3>Light</h3><p>Rust core, about 3 MB RAM; even no-root on shared hosting.</p></div>
 <div class="card"><h3>Residential IP</h3><p>Free residential exit via VPNGate, automatic, inside the panel. <a href="en/residential-ip.md">Guide</a></p></div></div>
+<div class="stats" data-fa>
+<div class="stat"><b>~۳ MB</b><span>رم پنل (اندازه‌گیری‌شده)</span></div>
+<div class="stat"><b>۱۵</b><span>کانفیگ دقیق در اشتراک</span></div>
+<div class="stat"><b>۰ تومان</b><span>شخصی و تجاری، بدون نسخهٔ پولی</span></div>
+<div class="stat"><b>۱ کلیک</b><span>آی‌پی خانگی رایگان داخل پنل</span></div></div>
+<section class="sec" data-fa><h2>دقیقاً چه کارهایی می‌کند؟</h2>
+<p>فقط همان‌هایی که ساخته و تست شده‌اند؛ نه بیشتر.</p>
+<div class="caps">
+<div class="card"><h3>اتصال خودکار</h3><p>گروه auto اول اشتراک است؛ سریع‌ترین مسیر سالم روی شبکهٔ کاربر خودش انتخاب می‌شود و با قطع یا فیلتر شدن، خودکار سوییچ می‌کند.</p></div>
+<div class="card"><h3>آی‌پی خانگی رایگان</h3><p>با VPNGate داخل خود پنل و یک کلیک؛ خروجی فقط وقتی «خانگی» برچسب می‌خورد که ISP خانگی و hosting=false تأیید شود. خطر داوطلب غریبه صریح در پنل نوشته شده است.</p></div>
+<div class="card"><h3>پروکسی خروجی</h3><p>پروکسی SOCKS5 یا HTTP خودت را بچسبان؛ پنل ترافیک واقعی را تست و خروجی را تأیید می‌کند. برای آی‌پی ثابت، Static ISP یا Sticky لازم است.</p></div>
+<div class="card"><h3>کاربر و حجم</h3><p>ساخت کاربر با سقف حجم و انقضا، شمارش واقعی ترافیک موتور و قطع خودکار هنگام رسیدن به سقف.</p></div>
+<div class="card"><h3>تبلیغ / اسپانسر</h3><p>مدیر می‌تواند در صفحهٔ اشتراک، پنل، ورود، نام کانفیگ‌ها و عنوان اشتراک تبلیغ بگذارد؛ پیش‌فرض خاموش و با برچسب روشن.</p></div>
+<div class="card"><h3>سبک و بدون روت</h3><p>هستهٔ Rust بدون وابستگی کتابخانه‌ای؛ روی سرور ضعیف و هاست اشتراکی هم کار می‌کند. موتورها Xray و sing-box هستند.</p></div>
+</div></section>
+<section class="sec" data-fa><h2>آخرین نسخه و تغییرات</h2>
+<div class="rel"><span class="tag">v1.0.8 — آخرین نسخهٔ منتشرشده</span>
+<ul>
+<li>منتشرشده در ۱۷ دسامبر ۲۰۲۶ با فایل‌های دانلود و checksum و attestation.</li>
+<li>رفع‌های ۱.۰.۹، VPNGate داخل پنل، پروکسی خروجی و تبلیغ/اسپانسر روی شاخهٔ اصلی هستند ولی هنوز در نسخهٔ منتشرشده نیستند؛ تا انتشار بعدی، از دانلود رسمی همان v1.0.8 را می‌گیری.</li>
+<li>تست پایداری ۲۴ ساعته هنوز کامل اثبات نشده و Go هنوز آزمایشی است؛ این‌ها را صادقانه در مستندات نوشته‌ایم.</li>
+</ul>
+<p><a href="https://github.com/tastk90/grandgetta/blob/main/CHANGELOG.md">تغییرات کامل (CHANGELOG)</a> ·
+<a href="https://github.com/tastk90/grandgetta/releases/tag/v1.0.8">دانلود v1.0.8</a></p></div></section>
+<div class="stats" data-en hidden dir="ltr">
+<div class="stat"><b>~3 MB</b><span>panel RAM (measured)</span></div>
+<div class="stat"><b>15</b><span>exact configs per subscription</span></div>
+<div class="stat"><b>$0</b><span>personal &amp; commercial, no paid tier</span></div>
+<div class="stat"><b>1 click</b><span>free residential IP in-panel</span></div></div>
+<section class="sec" data-en hidden dir="ltr"><h2>What exactly does it do?</h2>
+<p>Only what is built and tested; nothing more.</p>
+<div class="caps">
+<div class="card"><h3>Auto-connect</h3><p>The auto group leads the subscription; the fastest healthy route on the user's network is picked automatically and switches on failure.</p></div>
+<div class="card"><h3>Free residential IP</h3><p>VPNGate inside the panel, one click; labelled residential only after ISP and hosting=false verification. Volunteer risk is stated plainly in-panel.</p></div>
+<div class="card"><h3>Proxy outbound</h3><p>Paste your own SOCKS5/HTTP proxy; the panel tests real traffic and verifies the exit. Static needs Static ISP/Sticky.</p></div>
+<div class="card"><h3>Users &amp; quota</h3><p>Users with volume cap and expiry, real engine traffic counting, automatic cut-off at the cap.</p></div>
+<div class="card"><h3>Ads / sponsor</h3><p>Owner ads on subscription, panel, login, config names and sub title; off by default, clearly labelled.</p></div>
+<div class="card"><h3>Light, no-root</h3><p>Zero-dependency Rust core; runs on weak servers and shared hosting. Engines: Xray and sing-box.</p></div>
+</div></section>
+<section class="sec" data-en hidden dir="ltr"><h2>Latest version &amp; changelog</h2>
+<div class="rel"><span class="tag">v1.0.8 — latest release</span>
+<ul>
+<li>Released 17 Dec 2026 with downloadable assets, checksums and attestation.</li>
+<li>1.0.9 fixes, in-panel VPNGate, proxy outbound and ads/sponsor are on main but not yet in a release; the official download is still v1.0.8.</li>
+<li>24h stability is not yet fully proven and Go is still experimental; stated honestly in the docs.</li>
+</ul>
+<p><a href="https://github.com/tastk90/grandgetta/blob/main/CHANGELOG.md">Full changelog</a> ·
+<a href="https://github.com/tastk90/grandgetta/releases/tag/v1.0.8">Download v1.0.8</a></p></div></section>
 <section class="install"><h2 data-fa>نصب در یک خط</h2><h2 data-en hidden dir="ltr">Install in one line</h2>
 <code>bash install.sh --dry-run</code>
 <p data-fa>اول برنامه را نشان می‌دهد؛ بعد با <code>bash install.sh</code> نصب می‌شود.</p>
