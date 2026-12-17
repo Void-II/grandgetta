@@ -272,9 +272,10 @@ function vpngateSection() {
   [["JP","ژاپن"],["KR","کرهٔ جنوبی"],["CA","کانادا"],["US","آمریکا"],["DE","آلمان"],["GB","انگلیس"],["FR","فرانسه"],["NL","هلند"],["TH","تایلند"],["VN","ویتنام"]].forEach(([code, name]) => {
     const o = element("option", name); o.value = code; select.append(o);
   });
-  const on = element("button", "روشن کن"); on.type = "button";
+  const on = element("button", "فعال‌سازی خودکار با یک کلیک"); on.type = "button";
   const off = element("button", "خاموش کن"); off.type = "button";
   const status = element("p", "وضعیت: —"); status.id = "vpngate-status";
+  const risks = element("p", "⚠️ ریسک امنیتی: داوطلب مقصد و متادیتای ترافیک و متن رمزنشده را می‌بیند و می‌تواند بدخواه باشد؛ برای کار حساس (بانک، حساب اصلی، رمز) استفاده نکن. فقط کانفیگ‌های خانگیِ انتخاب‌شده از این خروجی می‌روند، DNS هم از تونل است، و اگر تونل قطع شود کیل‌سوییچ آن کانفیگ‌ها را می‌بندد و خودکار خاموش می‌شود — هرگز مستقیم و بدون تونل نمی‌روند.");
   const star = element("p", "");
   const link = element("a", "⭐ اگر Grandgetta به کارت آمد، در GitHub استار بده");
   link.href = "https://github.com/tastk90/grandgetta";
@@ -290,7 +291,7 @@ function vpngateSection() {
   const poll = () => request("/api/vpngate").then(show, () => {});
   on.addEventListener("click", () => vpngatePost("/api/vpngate/enable", { country: select.value }).then(show, poll));
   off.addEventListener("click", () => vpngatePost("/api/vpngate/disable").then(show, poll));
-  box.append(title, hint, select, on, off, status, star);
+  box.append(title, hint, select, on, off, status, risks, star);
   dashboard.append(box);
   poll();
   setInterval(() => { if (!document.hidden) poll(); }, 10000);

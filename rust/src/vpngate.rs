@@ -304,6 +304,10 @@ fn connect(root: &Path, country: &str) -> Result<J, String> {
                     ("exit_country", J::s(&exit_country)),
                     ("residential", J::Bool(residential)),
                     ("attempts", J::Num((attempt + 1) as f64)),
+                    ("kill_switch", J::Bool(true)),
+                    ("scope", J::s("selected_residential_configs_only")),
+                    ("routing", J::s("tun_only_never_direct")),
+                    ("dns", J::s("through_tun_only")),
                     ("note", J::s(if residential {
                         "verified residential exit (hosting=false, country match)"
                     } else {
@@ -344,7 +348,15 @@ fn watch(root: PathBuf) {
             match connect(&root, &country) {
                 Ok(_) => {}
                 Err(e) => {
+                    // Kill-switch: replacement failed -> auto-disable.
+                    // Selected residential configs stay blocked, they
+                    // must never fall back to a direct exit.
+                    stop(&root);
                     let mut s = state.clone();
+                    s.set("enabled", J::Bool(false));
+                    s.set("auto_disabled", J::Bool(true));
+                    s.set("kill_switch", J::Bool(true));
+                    s.set("routing", J::s("blocked_never_direct"));
                     s.set("last_error", J::s(&e));
                     s.set("residential", J::Bool(false));
                     save_state(&root, &s);
@@ -383,6 +395,10 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str)
                 ("enabled", J::Bool(true)),
                 ("country", J::s(&country)),
                 ("connecting", J::Bool(true)),
+                ("kill_switch", J::Bool(true)),
+                ("scope", J::s("selected_residential_configs_only")),
+                ("routing", J::s("blocked_until_verified_never_direct")),
+                ("dns", J::s("through_tun_only")),
                 ("residential", J::Bool(false)),
             ]));
             let root2 = root.to_path_buf();
@@ -390,7 +406,10 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str)
                 match connect(&root2, &country) {
                     Ok(_) => watch(root2.clone()),
                     Err(e) => save_state(&root2, &obj(vec![
-                        ("enabled", J::Bool(true)),
+                        ("enabled", J::Bool(false)),
+                        ("auto_disabled", J::Bool(true)),
+                        ("kill_switch", J::Bool(true)),
+                        ("routing", J::s("blocked_never_direct")),
                         ("country", J::s(&country)),
                         ("connecting", J::Bool(false)),
                         ("residential", J::Bool(false)),

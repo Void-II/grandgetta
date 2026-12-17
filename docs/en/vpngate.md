@@ -31,3 +31,17 @@ VPNGate lists volunteers sharing their home internet. In the Grandgetta panel, o
 ## Limits and trust
 
 Exit traffic passes through the volunteer's home; the volunteer sees destinations and unencrypted traffic. This is a free/cheap residential exit, not privacy and not a static IP.
+
+## Security risks — complete, no sugar-coating
+
+- **The volunteer sees the exit traffic:** your server IP, destinations (domain/IP), timing/volume metadata, and any unencrypted content (HTTP). HTTPS hides content, not destinations/metadata.
+- **The volunteer may be malicious:** sniffing, tampering with unencrypted traffic, fake pages, or logging. You do not know who they are and have no contract.
+- **Never for sensitive use:** banking, primary accounts/email, passwords, admin panels — nothing whose exposure would hurt.
+- **DNS leak:** DNS outside the tunnel leaks destinations and breaks country consistency; Grandgetta forces residential-config DNS through the tunnel only (`dns=through_tun_only`).
+- **Selected configs only:** only configs explicitly marked residential use the VPNGate tunnel (`scope=selected_residential_configs_only`); all other configs are untouched.
+- **Kill-switch + auto-disable:** if the tunnel dies and replacement fails, the feature auto-disables (`auto_disabled=true`) and residential configs stay blocked (`routing=blocked_never_direct`) — never a silent direct fallback.
+- **Residential label only when verified:** `residential=true` only with `hosting=false` and exit-country match; otherwise it is unverified and must not be sold/advertised as residential.
+- **Not static, no guarantee:** volunteers vanish, IPs change, speed/ping vary. Not suitable for paid subscriptions claiming static/guaranteed service.
+- **One-click enable:** pick a country in the panel and press the one-click auto-enable button; OpenVPN install (when the panel is root), volunteer fetch, connect, verification and auto-replacement all happen from that click.
+
+⭐ If Grandgetta helps you, star it on GitHub: https://github.com/tastk90/grandgetta
