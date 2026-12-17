@@ -1,8 +1,11 @@
 // Grandgetta — EXPERIMENTAL Go panel (not security-equivalent to
 // the Rust core; do not expose in production). Panel server + toggles.
 // Panel API: /api/health, /api/login, /api/logout, /api/system,
-// /api/toggles, /api/settings, /api/configs, static ui/. Users,
-// accounting, configs15 and carrier are Rust-only (explicit 501).
+// /api/toggles, /api/settings, /api/configs, /api/users (+
+// disable/delete/usage, /api/me) over the Rust users.json
+// format, static ui/. Engine traffic accounting, engine config
+// regeneration, configs15 and carrier are Rust-only (configs15
+// and carrier answer an explicit labeled 501).
 // Go wins on concurrency ergonomics (goroutine per connection,
 // net/http keep-alive); Rust wins on binary size and RAM. Measured
 // numbers: docs/en/rust-vs-go.md. Zero dependencies, stdlib only.
@@ -422,6 +425,7 @@ func validateServeBind(bind, token string) error {
 func panelHandler(root, token string) http.Handler {
 	mux := http.NewServeMux()
 	registerSettings(mux, root)
+	registerUsers(mux, root)
 	mux.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -484,27 +488,30 @@ func panelHandler(root, token string) http.Handler {
 		}
 		fmt.Fprint(w, `{"ok":true}`)
 	})
-	// User management, per-user traffic accounting, configs15 and
-	// carrier detection exist only in the Rust core. Answer an
-	// explicit 501 instead of a static-file 404 so nobody mistakes
-	// this experimental panel for a production replacement.
-	notImplemented := func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(501)
-		fmt.Fprint(w, `{"ok":false,"error":"not implemented in the experimental Go panel; use the Rust core","core":"go","experimental":true}`)
+	// configs15 and carrier detection exist only in the Rust
+	// core. Answer an explicit labeled 501 instead of a
+	// static-file 404 so nobody mistakes this experimental
+	// panel for a production replacement.
+	notImplemented := func(feature string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(501)
+			fmt.Fprintf(w, `{"ok":false,"error":"%s not implemented in the experimental Go panel; use the Rust core","feature":%q,"core":"go","experimental":true}`, feature, feature)
+		}
 	}
-	mux.HandleFunc("/api/users", notImplemented)
-	mux.HandleFunc("/api/users/", notImplemented)
-	mux.HandleFunc("/api/me", notImplemented)
-	mux.HandleFunc("/api/configs15", notImplemented)
-	mux.HandleFunc("/api/carrier", notImplemented)
+	mux.HandleFunc("/api/configs15", notImplemented("configs15"))
+	mux.HandleFunc("/api/carrier", notImplemented("carrier"))
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		// Panel liveness only: the Go core runs no engine, so this
-		// must never read as a healthy VPN.
-		fmt.Fprintf(w, `{"ok":false,"status":"degraded","panel":"running","core":"go","experimental":true,"users":"not_implemented","engine_running":"unknown","config":"unknown","accepting_connections":"unknown","real_traffic":"not_verified","privacy_verified":"unknown","accounting_operational":"not_implemented","version":%q}`, version)
+		// must never read as a healthy VPN. Users and file
+		// accounting (users.json used_bytes + cap disable) are
+		// implemented; whether the engine accounts real traffic
+		// is unknown from here, so accounting_operational stays
+		// "unknown" (same as the Rust core), never implied.
+		fmt.Fprintf(w, `{"ok":false,"status":"degraded","panel":"running","core":"go","experimental":true,"users":"implemented","file_accounting":"implemented","engine_accounting":"unknown","accounting_operational":"unknown","configs15":"not_implemented","carrier":"not_implemented","engine_running":"unknown","config":"unknown","accepting_connections":"unknown","real_traffic":"not_verified","privacy_verified":"unknown","version":%q}`, version)
 	})
 	mux.HandleFunc("/api/configs", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -605,7 +612,16 @@ func panelHandler(root, token string) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if !public[r.URL.Path] && !authorized(r, token) {
+		// Admin token/session = full access. A user token reaches
+		// only its own usage (/api/me) and the configs15 profile
+		// (here: its labeled 501), same exception as the Rust core.
+		// Evaluated lazily so ordinary requests never touch
+		// users.json.
+		userTokenOK := func() bool {
+			return (r.URL.Path == "/api/me" || r.URL.Path == "/api/configs15") &&
+				userByToken(root, presentedToken(r)) != nil
+		}
+		if !public[r.URL.Path] && !authorized(r, token) && !userTokenOK() {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(401)
@@ -679,7 +695,7 @@ func main() {
 		}
 	default:
 		fmt.Fprintln(os.Stderr, "usage: grandgetta-go [serve|toggles|version]")
-		fmt.Fprintln(os.Stderr, "note: the Go core is experimental and panel-only (serve/toggles/version); users/accounting/configs15/carrier and backup/bootstrap/checker/agent helpers need the Rust core")
+		fmt.Fprintln(os.Stderr, "note: the Go core is experimental and panel-only (serve/toggles/version); engine accounting/config regeneration, configs15/carrier and backup/bootstrap/checker/agent helpers need the Rust core")
 		os.Exit(2)
 	}
 }

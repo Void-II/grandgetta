@@ -1,6 +1,6 @@
 # Grandgetta — Changelog
 
-## v1.0.8 — Unreleased (stabilization; internal candidates 1.0.8-rc.1, rc.2, …)
+## v1.0.8 — 2026-12-17 — Stabilization
 
 Fixes from the external v1.0.7 review; no new features.
 
@@ -9,8 +9,10 @@ Fixes from the external v1.0.7 review; no new features.
 - Users file: panel and `engine-sync` now share a cross-process lock (`users.json.lock`, stale-lock breaking) around every read-modify-write, so concurrent edits cannot silently drop each other.
 - Traffic: sing-box counters are read via its v2ray_api StatsService (`--singbox-api <addr>`, Xray CLI as gRPC client) with separate baselines so Xray + sing-box folds never double-count; without the address it still reports NOT RUN. Revoked users' existing connections are cut when the operator sets `GAK_ENGINE_RESTART_CMD` (opt-in engine restart; reported as `existing_connections_cut` only on success).
 - CI: browser-auth / traffic-dns / engine-traffic failures now fail the workflow (SKIP still exits 0); previously exit codes were only echoed, so a failing test could print green.
-- Docs/version: public defaults (installer, docs, README badge, site) pin the latest stable v1.0.7; v1.0.8 is unreleased and must not be advertised as downloadable (RELEASE-POLICY.md).
-- Still open, not claimed: main-branch protection ruleset (needs maintainer GitHub approval), 24h soak (CI runs the short acceptance only), hand-rolled SHA-256/HMAC (zero-dependency design; known-answer tested).
+- Docs/version: public defaults pin the latest stable release via STABLE_VERSION.
+- GG-59 fixed: panel settings state lives in an in-memory store seeded from the environment; load/save/reset never mutate process env (regression-tested).
+- GG-71/GG-04: Go panel now implements /api/users CRUD + file accounting + /api/me with Rust-compatible users.json (token shown once, SHA-256 at rest, cap/expiry/disable, corrupt-file quarantine); configs15/carrier and engine config regeneration remain Rust-only and are labeled 501/unknown, never faked.
+- Honest status: the 24h soak was INTERRUPTED by a hosting-provider outage before completion (not PASS, not an application failure); a fresh soak runs separately. Main-branch protection still needs maintainer GitHub approval. Hand-rolled SHA-256/HMAC (zero-dependency design; known-answer tested).
 
 ## v1.0.7 — 2026-12-16 — Production Reliability & Security Hardening
 

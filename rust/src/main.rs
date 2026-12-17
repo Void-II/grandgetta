@@ -150,7 +150,8 @@ fn get<'a>(t: &'a [(&'static str, Val)], name: &str) -> Option<&'a Val> {
     t.iter().find(|(n, _)| *n == name).map(|(_, v)| v)
 }
 fn resolve_env() -> Result<Vec<(&'static str, Val)>, String> {
-    resolve(&|k| std::env::var(k).ok(), &HashMap::new())
+    // GG-59: panel state lives in the in-memory store, not env.
+    resolve(&|k| settings_store_get(k), &HashMap::new())
 }
 
 // ---------- JSON helpers (write into pre-sized buffers) ----------
@@ -246,6 +247,25 @@ fn original_env() -> &'static HashMap<String, Option<String>> {
         m
     })
 }
+/// GG-59: in-memory settings store. The process environment is
+/// initial input only (seed); panel load/save/reset update this
+/// store and never mutate env (set_var is process-global, racy
+/// with helper threads, and leaks panel state into children).
+static SETTINGS_STORE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+fn settings_store() -> &'static Mutex<HashMap<String, String>> {
+    SETTINGS_STORE.get_or_init(|| Mutex::new(
+        original_env().iter()
+            .filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v)))
+            .collect()))
+}
+fn settings_store_get(key: &str) -> Option<String> {
+    settings_store().lock().unwrap().get(key).cloned()
+}
+fn settings_store_set(key: &str, value: Option<String>) {
+    let mut m = settings_store().lock().unwrap();
+    match value { Some(v) => { m.insert(key.to_string(), v); }
+                  None => { m.remove(key); } }
+}
 /// Pure reset plan: every known key returns to its original value
 /// (Some) or is removed only if it was never in the original env.
 fn reset_env_plan(originals: &HashMap<String, Option<String>>)
@@ -257,10 +277,8 @@ fn reset_env_plan(originals: &HashMap<String, Option<String>>)
         originals.get(k).cloned().unwrap_or(None))).collect()
 }
 fn env_restore_original(key: &str) {
-    match original_env().get(key) {
-        Some(Some(v)) => std::env::set_var(key, v),
-        _ => std::env::remove_var(key),
-    }
+    // GG-59: restore in the store only; env is never mutated.
+    settings_store_set(key, original_env().get(key).cloned().flatten());
 }
 /// Load saved settings.env into the process env (real env wins), so a
 /// panel restart keeps what the UI saved.
@@ -307,13 +325,13 @@ fn load_settings_file_from(path: &Path) -> Result<usize, String> {
     for (k, v) in to_apply {
         // Real (original) environment wins over the saved file.
         if matches!(originals.get(&k), Some(Some(_))) { continue; }
-        std::env::set_var(&k, &v);
+        settings_store_set(&k, Some(v));
         applied += 1;
     }
     Ok(applied)
 }
 fn field_value(field: &Field) -> String {
-    std::env::var(field.env).unwrap_or_default()
+    settings_store_get(field.env).unwrap_or_default()
 }
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 fn settings_json() -> Result<String, String> {
@@ -548,7 +566,8 @@ fn save_settings(root: &Path, body: &str) -> Result<usize, String> {
     for (k, v) in &lines {
         // Unset = back to the admin's original env value, not
         // deletion of it (GG-61).
-        if v.is_empty() { env_restore_original(k); } else { std::env::set_var(k, v); }
+        if v.is_empty() { env_restore_original(k); }
+        else { settings_store_set(k, Some(v.clone())); }
     }
     Ok(lines.len())
 }
@@ -565,8 +584,7 @@ fn reset_settings(root: &Path) -> Result<(), String> {
     // GG-61: reset removes PANEL-saved settings only; the admin's
     // original environment is restored, not deleted.
     for (k, v) in reset_env_plan(&originals) {
-        match v { Some(val) => std::env::set_var(&k, val),
-                  None => std::env::remove_var(&k) }
+        settings_store_set(&k, v);
     }
     Ok(())
 }
@@ -1553,7 +1571,9 @@ mod tests {
         assert!(validate_field(gb, "-5").is_err());
         assert!(validate_field(gb, "NaN").is_err());
     }
+    static SETTINGS_FILE_TEST_LOCK: Mutex<()> = Mutex::new(());
     #[test] fn flat_json_and_unknown_setting_rejected() {
+        let _serial = SETTINGS_FILE_TEST_LOCK.lock().unwrap();
         let pairs = parse_flat_json("{\"privacy\":true,\"user_gb\":10,\"brand\":\"Gak\" }").unwrap();
         assert_eq!(pairs.len(), 3);
         assert!(parse_flat_json("not json").is_err());
@@ -1569,6 +1589,23 @@ mod tests {
             && text.contains("GAK_BRAND='Gak'"), "{text}");
         reset_settings(&root).unwrap();
         assert!(!dir.join("settings.env").exists());
+        std::env::remove_var("GAK_SETTINGS_FILE");
+    }
+    #[test] fn gg59_save_reset_do_not_mutate_env() {
+        let _serial = SETTINGS_FILE_TEST_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join("gak-gg59-test");
+        let root = dir.join("ui");
+        std::fs::create_dir_all(&root).unwrap();
+        std::env::set_var("GAK_SETTINGS_FILE", dir.join("settings.env"));
+        let env_before = std::env::var("GAK_BRAND").ok();
+        save_settings(&root, "{\"brand\":\"StoreOnly\"}").unwrap();
+        assert_eq!(std::env::var("GAK_BRAND").ok(), env_before,
+            "GG-59: save must not mutate process env");
+        assert!(settings_json().unwrap().contains("StoreOnly"));
+        reset_settings(&root).unwrap();
+        assert_eq!(std::env::var("GAK_BRAND").ok(), env_before,
+            "GG-59: reset must not mutate process env");
+        assert!(!settings_json().unwrap().contains("StoreOnly"));
         std::env::remove_var("GAK_SETTINGS_FILE");
     }
     #[test] fn privacy_children_follow() {

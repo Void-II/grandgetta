@@ -1,14 +1,19 @@
 package main
 
 // Regression tests for the Go-fallback audit findings GG-65..GG-71
-// (parity with the Rust core) and the Go side of GG-04 (explicit
-// not-implemented instead of silent substitution).
+// (parity with the Rust core) and the Go side of GG-04 (users and
+// file accounting implemented over the Rust users.json format;
+// configs15/carrier stay explicit labeled 501s, never silent
+// substitution).
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,10 +33,47 @@ func resetAuthState() {
 
 func testHandler(t *testing.T, token string) http.Handler {
 	t.Helper()
+	h, _ := usersTestHandler(t, token)
+	return h
+}
+
+// usersTestHandler isolates settings.env and users.json in temp
+// dirs and returns the users file path for on-disk assertions.
+func usersTestHandler(t *testing.T, token string) (http.Handler, string) {
+	t.Helper()
 	resetAuthState()
 	t.Cleanup(resetAuthState)
 	t.Setenv("GAK_SETTINGS_FILE", filepath.Join(t.TempDir(), "settings.env"))
-	return panelHandler(t.TempDir(), token)
+	usersFile := filepath.Join(t.TempDir(), "users.json")
+	t.Setenv("GAK_USERS_FILE", usersFile)
+	// No engine config: POST responses must report the Rust
+	// not_configured regen state, whatever the host env holds.
+	t.Setenv("GAK_ENGINE_CONFIG", "")
+	t.Setenv("GAK_ENGINE_SINGBOX_CONFIG", "")
+	return panelHandler(t.TempDir(), token), usersFile
+}
+
+func createUser(t *testing.T, h http.Handler, body string) (int, map[string]interface{}) {
+	t.Helper()
+	rec := doReq(h, "POST", "/api/users", body, "application/json", testToken)
+	var out map[string]interface{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
+func readUsersFile(t *testing.T, path string) []map[string]interface{} {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read users file: %v", err)
+	}
+	var doc struct {
+		Users []map[string]interface{} `json:"users"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatalf("users file is not Rust-format JSON: %v (%s)", err, b)
+	}
+	return doc.Users
 }
 
 func doReq(h http.Handler, method, path, body, contentType, bearer string) *httptest.ResponseRecorder {
@@ -301,34 +343,414 @@ func TestStrictContentTypeGG70(t *testing.T) {
 	}
 }
 
-// GG-71 / GG-04: user management and traffic accounting are not in
-// the Go panel — it must say so explicitly (501 + honest health),
-// never fake success or a bare static 404.
-func TestUsersAccountingNotImplementedGG71(t *testing.T) {
-	h := testHandler(t, testToken)
-	for _, path := range []string{"/api/users", "/api/users/delete", "/api/me", "/api/configs15", "/api/carrier"} {
+// GG-71 / GG-04: users and file accounting are implemented over
+// the Rust users.json format; configs15/carrier stay explicit
+// labeled 501s and health reports the split honestly (file
+// accounting implemented, engine accounting unknown).
+func TestUsersImplementedGG71(t *testing.T) {
+	h, _ := usersTestHandler(t, testToken)
+	// Empty store lists as empty, behind the auth gate.
+	if rec := doReq(h, "GET", "/api/users", "", "", testToken); rec.Code != 200 ||
+		rec.Body.String() != `{"users":[]}` {
+		t.Errorf("GET /api/users empty: got %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(h, "GET", "/api/users", "", "", ""); rec.Code != 401 {
+		t.Errorf("GET /api/users unauthenticated: got %d, want 401", rec.Code)
+	}
+	// /api/me needs a user token; the panel token is not one.
+	if rec := doReq(h, "GET", "/api/me", "", "", testToken); rec.Code != 401 {
+		t.Errorf("GET /api/me with panel token: got %d, want 401", rec.Code)
+	}
+	if rec := doReq(h, "GET", "/api/me", "", "", ""); rec.Code != 401 {
+		t.Errorf("GET /api/me unauthenticated: got %d, want 401", rec.Code)
+	}
+	// configs15/carrier: labeled 501, still behind the auth gate.
+	for _, path := range []string{"/api/configs15", "/api/carrier"} {
+		feature := strings.TrimPrefix(path, "/api/")
 		rec := doReq(h, "GET", path, "", "", testToken)
 		if rec.Code != 501 {
 			t.Errorf("GET %s: got %d, want 501", path, rec.Code)
 		}
-		if !strings.Contains(rec.Body.String(), "not implemented") ||
-			!strings.Contains(rec.Body.String(), "Rust core") {
-			t.Errorf("GET %s: body %q does not name the gap", path, rec.Body.String())
+		for _, want := range []string{`"feature":"` + feature + `"`,
+			feature + " not implemented", "Rust core", `"experimental":true`} {
+			if !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("GET %s: body %q missing %s", path, rec.Body.String(), want)
+			}
 		}
-		// Still behind the auth gate.
 		if rec := doReq(h, "GET", path, "", "", ""); rec.Code != 401 {
 			t.Errorf("GET %s unauthenticated: got %d, want 401", path, rec.Code)
 		}
 	}
-	if rec := doReq(h, "POST", "/api/users", `{"name":"x"}`, "application/json", testToken); rec.Code != 501 {
-		t.Errorf("POST /api/users: got %d, want 501", rec.Code)
-	}
 	rec := doReq(h, "GET", "/api/health", "", "", "")
 	body := rec.Body.String()
 	for _, want := range []string{`"ok":false`, `"experimental":true`,
-		`"users":"not_implemented"`, `"accounting_operational":"not_implemented"`} {
+		`"users":"implemented"`, `"file_accounting":"implemented"`,
+		`"engine_accounting":"unknown"`, `"accounting_operational":"unknown"`,
+		`"configs15":"not_implemented"`, `"carrier":"not_implemented"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("health %q missing %s", body, want)
 		}
+	}
+	if strings.Contains(body, `"users":"not_implemented"`) ||
+		strings.Contains(body, `"accounting_operational":"not_implemented"`) {
+		t.Errorf("health %q still claims users/accounting unimplemented", body)
+	}
+}
+
+// GG-71 CRUD: create (token once, sha256 at rest), list/me never
+// leak the hash, disable/re-enable, delete, unknown endpoints,
+// CSRF + auth gates on mutations, 0600 atomic file.
+func TestUsersCRUDGG71(t *testing.T) {
+	h, usersFile := usersTestHandler(t, testToken)
+
+	// Mutations: auth gate first, then strict JSON content-type.
+	if rec := doReq(h, "POST", "/api/users", `{"name":"ali"}`, "application/json", ""); rec.Code != 401 {
+		t.Errorf("create unauthenticated: got %d, want 401", rec.Code)
+	}
+	for _, ct := range []string{"text/plain", "text/plain; application/json", ""} {
+		if rec := doReq(h, "POST", "/api/users", `{"name":"ali"}`, ct, testToken); rec.Code != 415 {
+			t.Errorf("create Content-Type %q: got %d, want 415", ct, rec.Code)
+		}
+	}
+	// Session tokens work too, same as every other endpoint.
+	_, sess := login(t, h, testToken)
+	if rec := doReq(h, "GET", "/api/users", "", "", sess); rec.Code != 200 {
+		t.Errorf("GET /api/users with session: got %d, want 200", rec.Code)
+	}
+
+	code, created := createUser(t, h, `{"name":" ali ","volume_gb":2,"days":30}`)
+	if code != 200 {
+		t.Fatalf("create: got %d %v", code, created)
+	}
+	token, _ := created["token"].(string)
+	if len(token) != 32 || strings.ContainsAny(token, "+/=") {
+		t.Fatalf("token %q: want 32-char urlsafe (24 random bytes)", token)
+	}
+	if created["name"] != "ali" || created["note"] != "token shown once; store it now" {
+		t.Errorf("create response: %v", created)
+	}
+	// Saved != applied honesty fields, Rust shape.
+	if created["config_saved"] != true || created["config_written"] != false ||
+		created["config_applied"] != "not_configured" ||
+		created["config_verified"] != "unknown" {
+		t.Errorf("create regen fields: %v", created)
+	}
+	// On disk: Rust format, sha256 hex only, no plaintext, 0600.
+	raw, err := os.ReadFile(usersFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), token) {
+		t.Errorf("plaintext token stored in users.json: %s", raw)
+	}
+	sum := sha256.Sum256([]byte(token))
+	users := readUsersFile(t, usersFile)
+	if len(users) != 1 {
+		t.Fatalf("stored users: %v", users)
+	}
+	u := users[0]
+	if u["name"] != "ali" || u["token_sha256"] != hex.EncodeToString(sum[:]) ||
+		u["volume_gb"] != float64(2) || u["used_bytes"] != float64(0) ||
+		u["disabled"] != false {
+		t.Errorf("stored user: %v", u)
+	}
+	if exp, _ := u["expiry_unix"].(float64); exp < float64(time.Now().Add(29*24*time.Hour).Unix()) ||
+		exp > float64(time.Now().Add(31*24*time.Hour).Unix()) {
+		t.Errorf("expiry_unix %v not ~30 days out", u["expiry_unix"])
+	}
+	if uuid, _ := u["uuid"].(string); len(uuid) != 36 || uuid[14] != '4' {
+		t.Errorf("uuid %q: want v4 shape", uuid)
+	}
+	if st, err := os.Stat(usersFile); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("users.json mode: %v %v, want 0600", st, err)
+	}
+	// No temp leftovers from the atomic write (the .lock stays).
+	entries, _ := os.ReadDir(filepath.Dir(usersFile))
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp-") {
+			t.Errorf("temp leftover %s", e.Name())
+		}
+	}
+
+	// Duplicate name rejected; list and /api/me hide hash+uuid.
+	if code, out := createUser(t, h, `{"name":"ali"}`); code != 400 ||
+		out["error"] != "user already exists" {
+		t.Errorf("duplicate: got %d %v", code, out)
+	}
+	rec := doReq(h, "GET", "/api/users", "", "", testToken)
+	if strings.Contains(rec.Body.String(), "token_sha256") ||
+		strings.Contains(rec.Body.String(), "uuid") ||
+		strings.Contains(rec.Body.String(), token) {
+		t.Errorf("list leaks secrets: %s", rec.Body.String())
+	}
+	var list struct {
+		Users []map[string]interface{} `json:"users"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list.Users) != 1 ||
+		list.Users[0]["name"] != "ali" || list.Users[0]["up_bytes"] != float64(0) ||
+		list.Users[0]["down_bytes"] != float64(0) {
+		t.Errorf("list: %s (%v)", rec.Body.String(), err)
+	}
+	rec = doReq(h, "GET", "/api/me", "", "", token)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"name":"ali"`) ||
+		strings.Contains(rec.Body.String(), "token_sha256") {
+		t.Errorf("/api/me with user token: %d %s", rec.Code, rec.Body.String())
+	}
+	// A user token reaches nothing else admin-side (configs15
+	// gets its labeled 501, carrier stays 401, as in Rust).
+	if rec := doReq(h, "GET", "/api/users", "", "", token); rec.Code != 401 {
+		t.Errorf("user token on /api/users: got %d, want 401", rec.Code)
+	}
+	if rec := doReq(h, "GET", "/api/configs15", "", "", token); rec.Code != 501 {
+		t.Errorf("user token on /api/configs15: got %d, want 501", rec.Code)
+	}
+	if rec := doReq(h, "GET", "/api/carrier", "", "", token); rec.Code != 401 {
+		t.Errorf("user token on /api/carrier: got %d, want 401", rec.Code)
+	}
+
+	// Disable (default true) cuts /api/me and records the pending
+	// engine cut; re-enable clears both.
+	post := func(path, body string) (int, map[string]interface{}) {
+		rec := doReq(h, "POST", path, body, "application/json", testToken)
+		var out map[string]interface{}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+	if code, out := post("/api/users/disable", `{"name":"ali"}`); code != 200 || out["disabled"] != true {
+		t.Errorf("disable: %d %v", code, out)
+	}
+	if u := readUsersFile(t, usersFile)[0]; u["disabled"] != true || u["engine_cut_pending"] != true {
+		t.Errorf("disabled stored: %v", u)
+	}
+	if rec := doReq(h, "GET", "/api/me", "", "", token); rec.Code != 401 {
+		t.Errorf("/api/me disabled: got %d, want 401", rec.Code)
+	}
+	if code, out := post("/api/users/disable", `{"name":"ali","disabled":"yes"}`); code != 400 {
+		t.Errorf("disable non-bool: %d %v, want 400", code, out)
+	}
+	if code, out := post("/api/users/disable", `{"name":"ali","disabled":false}`); code != 200 || out["disabled"] != false {
+		t.Errorf("re-enable: %d %v", code, out)
+	}
+	if u := readUsersFile(t, usersFile)[0]; u["disabled"] != false || u["engine_cut_pending"] != false {
+		t.Errorf("re-enabled stored: %v", u)
+	}
+	if rec := doReq(h, "GET", "/api/me", "", "", token); rec.Code != 200 {
+		t.Errorf("/api/me re-enabled: got %d, want 200", rec.Code)
+	}
+
+	// Unknown users / endpoints / methods.
+	if code, out := post("/api/users/delete", `{"name":"nobody"}`); code != 400 ||
+		out["error"] != "no such user" {
+		t.Errorf("delete unknown: %d %v", code, out)
+	}
+	if rec := doReq(h, "GET", "/api/users/delete", "", "", testToken); rec.Code != 404 {
+		t.Errorf("GET /api/users/delete: got %d, want 404", rec.Code)
+	}
+	if code, _ := post("/api/users/nope", `{"name":"ali"}`); code != 404 {
+		t.Errorf("POST /api/users/nope: got %d, want 404", code)
+	}
+	if rec := doReq(h, "PUT", "/api/users", `{}`, "application/json", testToken); rec.Code != 405 {
+		t.Errorf("PUT /api/users: got %d, want 405", rec.Code)
+	}
+
+	// Delete removes the record and the token stops working.
+	if code, out := post("/api/users/delete", `{"name":"ali"}`); code != 200 || out["deleted"] != true {
+		t.Errorf("delete: %d %v", code, out)
+	}
+	if rec := doReq(h, "GET", "/api/users", "", "", testToken); rec.Body.String() != `{"users":[]}` {
+		t.Errorf("list after delete: %s", rec.Body.String())
+	}
+	if rec := doReq(h, "GET", "/api/me", "", "", token); rec.Code != 401 {
+		t.Errorf("/api/me after delete: got %d, want 401", rec.Code)
+	}
+}
+
+// GG-71 validation: Rust name and volume_gb/days rules exactly.
+func TestUsersValidationGG71(t *testing.T) {
+	h, _ := usersTestHandler(t, testToken)
+	badNames := []string{
+		`{}`, `{"name":""}`, `{"name":"   "}`, `{"name":42}`,
+		`{"name":"` + strings.Repeat("a", 65) + `"}`,
+		`{"name":"a>>>b"}`, `{"name":"a<b"}`, `{"name":"a>b"}`,
+		`{"name":"a\"b"}`, `{"name":"a'b"}`, "{\"name\":\"a`b\"}",
+		`{"name":"a\tb"}`,
+	}
+	for _, body := range badNames {
+		if code, out := createUser(t, h, body); code != 400 ||
+			out["error"] != "name required (max 64 chars)" {
+			t.Errorf("create %s: got %d %v, want 400 name error", body, code, out)
+		}
+	}
+	badNums := []string{
+		`{"name":"n1","volume_gb":-1}`, `{"name":"n2","days":-0.5}`,
+		`{"name":"n3","volume_gb":"5"}`, `{"name":"n4","days":null}`,
+		`{"name":"n5","volume_gb":true}`, `{"name":"n6","volume_gb":1000001}`,
+		`{"name":"n7","days":1e999}`,
+	}
+	for _, body := range badNums {
+		if code, out := createUser(t, h, body); code != 400 ||
+			out["error"] != "volume_gb/days must be numbers >= 0" {
+			t.Errorf("create %s: got %d %v, want 400 number error", body, code, out)
+		}
+	}
+	if code, out := createUser(t, h, `not json`); code != 400 {
+		t.Errorf("create bad JSON: got %d %v, want 400", code, out)
+	}
+	// Edges that must pass: 64 runes (multibyte), zero = unlimited
+	// volume / no expiry, fractional days.
+	if code, out := createUser(t, h, `{"name":"`+strings.Repeat("é", 64)+`"}`); code != 200 {
+		t.Errorf("64-rune name: got %d %v", code, out)
+	}
+	code, out := createUser(t, h, `{"name":"free","volume_gb":0,"days":0}`)
+	if code != 200 {
+		t.Fatalf("zero volume/days: got %d %v", code, out)
+	}
+	rec := doReq(h, "GET", "/api/me", "", "", out["token"].(string))
+	if !strings.Contains(rec.Body.String(), `"expiry_unix":0`) {
+		t.Errorf("no-expiry user: %s", rec.Body.String())
+	}
+}
+
+// GG-71 cap/expiry accounting: usage accumulates in the file,
+// reaching the cap disables the user, expired users lose /api/me.
+func TestUsersCapExpiryGG71(t *testing.T) {
+	h, usersFile := usersTestHandler(t, testToken)
+	// ~1 KB cap, same shape as the Rust users_cap_expiry_disable.
+	_, created := createUser(t, h, `{"name":"ali","volume_gb":0.000001,"days":30}`)
+	token := created["token"].(string)
+	usage := func(body string) (int, map[string]interface{}) {
+		rec := doReq(h, "POST", "/api/users/usage", body, "application/json", testToken)
+		var out map[string]interface{}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+	if code, out := usage(`{"name":"ali","add_bytes":512}`); code != 200 ||
+		out["used_bytes"] != float64(512) || out["cap_reached"] != false ||
+		out["expired"] != false {
+		t.Errorf("usage under cap: %d %v", code, out)
+	}
+	if rec := doReq(h, "GET", "/api/me", "", "", token); rec.Code != 200 {
+		t.Errorf("/api/me under cap: got %d, want 200", rec.Code)
+	}
+	for _, body := range []string{
+		`{"name":"ali"}`, `{"name":"ali","add_bytes":-1}`,
+		`{"name":"ali","add_bytes":"10"}`, `{"name":"ghost","add_bytes":1}`,
+	} {
+		if code, _ := usage(body); code != 400 {
+			t.Errorf("usage %s: got %d, want 400", body, code)
+		}
+	}
+	// 512+2048 > cap -> cap reached + disabled, persisted.
+	if code, out := usage(`{"name":"ali","add_bytes":2048}`); code != 200 ||
+		out["used_bytes"] != float64(2560) || out["cap_reached"] != true {
+		t.Errorf("usage over cap: %d %v", code, out)
+	}
+	if u := readUsersFile(t, usersFile)[0]; u["used_bytes"] != float64(2560) ||
+		u["disabled"] != true {
+		t.Errorf("capped stored: %v", u)
+	}
+	if rec := doReq(h, "GET", "/api/me", "", "", token); rec.Code != 401 {
+		t.Errorf("/api/me capped: got %d, want 401", rec.Code)
+	}
+
+	// Expired user (hand-written Rust-format file): usage reports
+	// expired, /api/me refuses, unknown fields survive the rewrite.
+	expiredToken := "expired-token"
+	sum := sha256.Sum256([]byte(expiredToken))
+	seed := fmt.Sprintf(`{"users":[{"name":"old","token_sha256":%q,"volume_gb":0,`+
+		`"used_bytes":10,"up_bytes":4,"down_bytes":6,"expiry_unix":%d,`+
+		`"disabled":false,"uuid":"11111111-2222-4333-8444-555555555555",`+
+		`"engine_note":"keep-me"}]}`,
+		hex.EncodeToString(sum[:]), time.Now().Add(-time.Hour).Unix())
+	if err := os.WriteFile(usersFile, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(h, "GET", "/api/me", "", "", expiredToken); rec.Code != 401 {
+		t.Errorf("/api/me expired: got %d, want 401", rec.Code)
+	}
+	if code, out := usage(`{"name":"old","add_bytes":5}`); code != 200 ||
+		out["expired"] != true || out["used_bytes"] != float64(15) ||
+		out["cap_reached"] != false {
+		t.Errorf("usage expired: %d %v", code, out)
+	}
+	if u := readUsersFile(t, usersFile)[0]; u["engine_note"] != "keep-me" ||
+		u["up_bytes"] != float64(4) || u["down_bytes"] != float64(6) {
+		t.Errorf("unknown/engine fields dropped on rewrite: %v", u)
+	}
+	rec := doReq(h, "GET", "/api/users", "", "", testToken)
+	if !strings.Contains(rec.Body.String(), `"up_bytes":4`) ||
+		!strings.Contains(rec.Body.String(), `"down_bytes":6`) {
+		t.Errorf("list up/down: %s", rec.Body.String())
+	}
+}
+
+// GG-71 corrupt storage: quarantine + 500, never an empty list,
+// and recovery stays required until a human restores the file.
+func TestUsersCorruptGG71(t *testing.T) {
+	for _, seed := range []string{
+		`not json at all`,
+		`{"users":[{"name":"a"},{"name":"a"}]}`, // duplicate name
+		`{"nope":[]}`,                           // missing users[]
+		`{"users":[{"name":""}]}`,               // empty name
+		``,                                      // empty file
+	} {
+		h, usersFile := usersTestHandler(t, testToken)
+		if err := os.WriteFile(usersFile, []byte(seed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec := doReq(h, "GET", "/api/users", "", "", testToken)
+		if rec.Code != 500 || !strings.Contains(rec.Body.String(), "corrupt") ||
+			strings.Contains(rec.Body.String(), `"users":[]`) {
+			t.Errorf("seed %q: got %d %s, want 500 corrupt", seed, rec.Code, rec.Body.String())
+		}
+		if _, err := os.Stat(usersFile); !os.IsNotExist(err) {
+			t.Errorf("seed %q: corrupt file not quarantined aside", seed)
+		}
+		quarantined, _ := filepath.Glob(usersFile + ".corrupt.*")
+		if len(quarantined) != 1 {
+			t.Errorf("seed %q: quarantine copies %v, want exactly 1", seed, quarantined)
+		}
+		// Still 500 (recovery required), and a create must not
+		// silently start a fresh empty database over the evidence.
+		if rec := doReq(h, "GET", "/api/users", "", "", testToken); rec.Code != 500 ||
+			!strings.Contains(rec.Body.String(), "recovery required") {
+			t.Errorf("seed %q second GET: %d %s", seed, rec.Code, rec.Body.String())
+		}
+		if code, _ := createUser(t, h, `{"name":"new"}`); code != 500 {
+			t.Errorf("seed %q create over quarantine: got %d, want 500", seed, code)
+		}
+		if _, err := os.Stat(usersFile); !os.IsNotExist(err) {
+			t.Errorf("seed %q: fresh users.json created over quarantine", seed)
+		}
+	}
+}
+
+// GG-71 default path: without GAK_USERS_FILE the file is
+// ../users.json relative to the ui root, as in the Rust core.
+func TestUsersDefaultPathGG71(t *testing.T) {
+	resetAuthState()
+	t.Cleanup(resetAuthState)
+	dir := t.TempDir()
+	root := filepath.Join(dir, "ui")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAK_SETTINGS_FILE", filepath.Join(dir, "settings.env"))
+	t.Setenv("GAK_ENGINE_CONFIG", "")
+	t.Setenv("GAK_ENGINE_SINGBOX_CONFIG", "")
+	old, hadOld := os.LookupEnv("GAK_USERS_FILE")
+	os.Unsetenv("GAK_USERS_FILE")
+	t.Cleanup(func() {
+		if hadOld {
+			os.Setenv("GAK_USERS_FILE", old)
+		}
+	})
+	h := panelHandler(root, testToken)
+	if code, out := createUser(t, h, `{"name":"ali"}`); code != 200 {
+		t.Fatalf("create default path: %d %v", code, out)
+	}
+	if users := readUsersFile(t, filepath.Join(dir, "users.json")); len(users) != 1 ||
+		users[0]["name"] != "ali" {
+		t.Errorf("default-path users: %v", users)
 	}
 }
