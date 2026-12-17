@@ -100,3 +100,5 @@ Grandgetta is for.
 - **Seller:** only paid Static ISP or Sticky, with a health check and a
   fallback exit. Price it into the subscription, and never sell an exit
   you have not verified yourself.
+
+> Also automatic inside the panel: [VPNGate guide and technical docs](vpngate.md) — ⭐ star Grandgetta on GitHub if it helps you.

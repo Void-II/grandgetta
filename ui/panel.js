@@ -250,3 +250,49 @@ if (dashboard) {
     if (!document.hidden) loadMetrics();
   }, 5000);
 }
+
+// --- VPNGate residential exit (automatic, in-panel) ---
+async function vpngatePost(path, payload) {
+  const response = await GGSession.request(path, {
+    method: "POST", cache: "no-store", timeoutMs: 15000,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload || {}),
+  }, "Panel token (GAK_PANEL_TOKEN):");
+  if (!response.ok) throw new Error("vpngate request failed");
+  return response.json();
+}
+function vpngateSection() {
+  if (!dashboard || byId("vpngate")) return;
+  const box = element("section", "", "card");
+  box.id = "vpngate";
+  const title = element("h2", "آی‌پی خانگی رایگان (VPNGate)");
+  const hint = element("p", "کشور را انتخاب کن و روشن کن؛ بقیه‌اش خودکار است: داوطلب پیدا می‌شود، وصل می‌شود و فقط وقتی آی‌پی خروجی واقعاً خانگی تأیید شد برچسب «خانگی» می‌گیرد. داوطلب ممکن است قطع شود؛ خودکار جایگزین می‌شود. ثابت نیست.");
+  const select = document.createElement("select");
+  select.id = "vpngate-country";
+  [["JP","ژاپن"],["KR","کرهٔ جنوبی"],["CA","کانادا"],["US","آمریکا"],["DE","آلمان"],["GB","انگلیس"],["FR","فرانسه"],["NL","هلند"],["TH","تایلند"],["VN","ویتنام"]].forEach(([code, name]) => {
+    const o = element("option", name); o.value = code; select.append(o);
+  });
+  const on = element("button", "روشن کن"); on.type = "button";
+  const off = element("button", "خاموش کن"); off.type = "button";
+  const status = element("p", "وضعیت: —"); status.id = "vpngate-status";
+  const star = element("p", "");
+  const link = element("a", "⭐ اگر Grandgetta به کارت آمد، در GitHub استار بده");
+  link.href = "https://github.com/tastk90/grandgetta";
+  link.target = "_blank"; link.rel = "noopener";
+  star.append(link);
+  const show = (data) => {
+    const v = data?.vpngate || {};
+    status.textContent = v.connecting ? "وضعیت: در حال اتصال و تأیید…"
+      : v.last_error ? `وضعیت: خطا — ${v.last_error}`
+      : v.running ? `وضعیت: وصل — خروجی ${v.exit_ip || "—"} (${v.isp || "—"}) ${v.residential ? "· خانگیِ تأییدشده ✅" : "· خانگی تأیید نشده"}`
+      : "وضعیت: خاموش";
+  };
+  const poll = () => request("/api/vpngate").then(show, () => {});
+  on.addEventListener("click", () => vpngatePost("/api/vpngate/enable", { country: select.value }).then(show, poll));
+  off.addEventListener("click", () => vpngatePost("/api/vpngate/disable").then(show, poll));
+  box.append(title, hint, select, on, off, status, star);
+  dashboard.append(box);
+  poll();
+  setInterval(() => { if (!document.hidden) poll(); }, 10000);
+}
+vpngateSection();
