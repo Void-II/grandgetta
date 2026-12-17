@@ -7,3 +7,5 @@ __pycache__/
 *.pyc
 rust/target/
 users.json.lock
+vpngate/
+ui/vpngate/

@@ -24,6 +24,7 @@ mod helpers;
 mod service;
 mod update;
 mod traffic;
+mod vpngate;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -1340,6 +1341,21 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                     (if code == 404 { "404 Not Found" } else if code == 500 {
                         "500 Internal Server Error" } else if code == 503 {
                         "503 Service Unavailable" } else { "400 Bad Request" },
+                     "application/json", Arc::new(m.into_bytes()), "no-store")
+                }
+            }
+        }
+    } else if path == "/api/vpngate" || path.starts_with("/api/vpngate/") {
+        if method == "POST" && !json_content_type(req) {
+            ("415 Unsupported Media Type", "application/json",
+             Arc::new(b"{\"error\":\"send Content-Type: application/json\"}".to_vec()), "no-store")
+        } else {
+            match vpngate::api(root, method, path, body) {
+                Ok(j) => ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store"),
+                Err((code, e)) => {
+                    let mut m = String::from("{\"error\":\"");
+                    esc_into(&mut m, &e); m.push_str("\"}");
+                    (if code == 404 { "404 Not Found" } else { "400 Bad Request" },
                      "application/json", Arc::new(m.into_bytes()), "no-store")
                 }
             }
