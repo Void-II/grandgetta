@@ -342,6 +342,12 @@ check_backup
 
 # ---------- 5. release asset download + checksum (network) ----------
 check_release() {
+  if [ "${GG_SKIP_RELEASE_CHECK:-0}" = 1 ]; then
+    # General CI must not race a release upload: the asset check
+    # runs in release-verify.yml after publish instead.
+    skip_optional "release-checksum" "GG_SKIP_RELEASE_CHECK=1 (verified post-publish by release-verify workflow)"
+    return
+  fi
   if [ "${GG_OFFLINE:-0}" = 1 ]; then
     skip_optional "release-checksum" "GG_OFFLINE=1"
     return
@@ -383,7 +389,33 @@ PYEOF
   asset_url="$(printf '%s\n' "$meta" | sed -n 3p)"
   asset_name="$(printf '%s\n' "$meta" | sed -n 4p)"
   if [ -z "$sums_url" ] || [ -z "$asset_url" ]; then
-    fail "release-checksum" "latest release $tag lacks SHA256SUMS.txt or a $want asset"
+    # Publish race: release exists but assets are still uploading.
+    # Retry a few times before failing (GG_RELEASE_RETRIES, default 6,
+    # 20s apart) so a mid-upload check is not a false FAIL.
+    local attempt=1
+    while [ "$attempt" -le "${GG_RELEASE_RETRIES:-6}" ] && { [ -z "$sums_url" ] || [ -z "$asset_url" ]; }; do
+      sleep "${GG_RELEASE_RETRY_SECS:-20}"
+      curl -fsSL --max-time 20 -H 'Accept: application/vnd.github+json' \
+        "https://api.github.com/repos/$repo/releases/latest" \
+        -o "$TMP/release.json" 2>/dev/null || break
+      meta="$(python3 - "$TMP/release.json" "$want" <<'PYEOF'
+import json, sys
+rel = json.load(open(sys.argv[1])); want = sys.argv[2]
+assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
+sums = next((u for n, u in assets.items() if n == "SHA256SUMS.txt"), "")
+asset = next(((n, u) for n, u in sorted(assets.items()) if n.endswith(want)), ("", ""))
+print(rel.get("tag_name", "")); print(sums); print(asset[1]); print(asset[0])
+PYEOF
+)"
+      tag="$(printf '%s\n' "$meta" | sed -n 1p)"
+      sums_url="$(printf '%s\n' "$meta" | sed -n 2p)"
+      asset_url="$(printf '%s\n' "$meta" | sed -n 3p)"
+      asset_name="$(printf '%s\n' "$meta" | sed -n 4p)"
+      attempt=$((attempt + 1))
+    done
+  fi
+  if [ -z "$sums_url" ] || [ -z "$asset_url" ]; then
+    fail "release-checksum" "latest release $tag lacks SHA256SUMS.txt or a $want asset (after retries)"
     return
   fi
   mkdir -p "$TMP/release"

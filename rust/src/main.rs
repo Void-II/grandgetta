@@ -1160,6 +1160,12 @@ fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
             "refusing to serve the panel on a non-loopback address without login: \
              set GAK_PANEL_TOKEN (then send Authorization: Bearer <token>) or use --bind 127.0.0.1"));
     }
+    if token.is_empty() {
+        // F-01: loopback + no token trusts the Host header. Behind a
+        // reverse proxy that rewrites Host to a loopback value this
+        // is unauthenticated admin — warn loudly, every start.
+        eprintln!("WARNING: no GAK_PANEL_TOKEN set — anyone who can reach this panel (including via a reverse proxy that rewrites Host to loopback) has full admin access. Set GAK_PANEL_TOKEN before exposing it in any way.");
+    }
     load_settings_file(&root).map_err(|e| std::io::Error::new(
         std::io::ErrorKind::InvalidData, e))?;
     let listener = TcpListener::bind((bind, port))?;

@@ -1,9 +1,13 @@
 # Rust vs Go — measured, not guessed
 
-Partial panel API only (`/api/health`, `/api/toggles`, static UI) — the Go core is
-experimental and panel-only: no user management, traffic accounting, configs15
-or carrier (those return explicit 501). It is not a security or feature
-equivalent of the Rust core (GG-04/GG-71). Measured on the
+**Experimental — not a Rust replacement.** The Go core is a panel-only
+experiment. Implemented: health/toggles/settings, static UI, user
+management and file accounting (`used_bytes` + cap disable) with the
+same on-disk format as Rust. NOT implemented (explicit labeled 501,
+never a bare ok): engine traffic accounting, engine config
+regeneration, configs15 and carrier. It is not a security or feature
+equivalent of the Rust core (GG-04/GG-71) and must not be exposed in
+production; the binary prints this warning at startup. Measured on the
 same machine, 2026-12-14. Go 1.23.4, `-trimpath -ldflags="-s -w"`, CGO off.
 Rust release: opt-level z, LTO, strip, panic=abort, zero dependencies.
 

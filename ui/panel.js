@@ -55,22 +55,28 @@ async function request(path) {
     }
   }
   if (response.status === 401) {
-    const entered = window.prompt("Panel token (GAK_PANEL_TOKEN):");
-    if (entered) {
-      // Exchange the panel token once for a random per-session token;
-      // only the session token is stored in the browser.
-      const login = await fetch("/api/login", {
-        method: "POST", cache: "no-store",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: entered }),
-        signal: AbortSignal.timeout(8000),
-      });
-      const data = login.ok ? await login.json().catch(() => null) : null;
-      const session = data?.session_token;
-      if (session) {
-        sessionStorage.setItem("gg-session", session);
-        response = await fetch(path, { cache: "no-store", headers: { "Authorization": "Bearer " + session }, signal: AbortSignal.timeout(8000) });
-      }
+    // Single-flight login shared with preview.html via a window-level
+    // promise: concurrent 401s (routes + metrics + settings layers)
+    // must open exactly ONE token dialog, not one per request.
+    if (!window.__ggLoginPromise) {
+      window.__ggLoginPromise = (async () => {
+        const entered = window.prompt("Panel token (GAK_PANEL_TOKEN):");
+        if (!entered) return null;
+        const login = await fetch("/api/login", {
+          method: "POST", cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: entered }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const data = login.ok ? await login.json().catch(() => null) : null;
+        const session = data?.session_token;
+        if (session) sessionStorage.setItem("gg-session", session);
+        return session || null;
+      })().finally(() => { window.__ggLoginPromise = null; });
+    }
+    const session = await window.__ggLoginPromise.catch(() => null);
+    if (session) {
+      response = await fetch(path, { cache: "no-store", headers: { "Authorization": "Bearer " + session }, signal: AbortSignal.timeout(8000) });
     }
   }
   if (!response.ok) {
