@@ -222,7 +222,7 @@ try:
     import urllib.request
     with urllib.request.urlopen(BASE + "/api/health", timeout=10) as r:
         health_api = json.loads(r.read())
-    expected_health = "سالم" if health_api.get("ok") else "مشکل"
+    expected_health = "در دسترس" if health_api.get("ok") else "مشکل"
     print("health api: ok=%r status=%r core=%r -> expected DOM %r"
           % (health_api.get("ok"), health_api.get("status"),
              health_api.get("core"), expected_health), flush=True)
@@ -242,6 +242,13 @@ try:
     dom = None
     deadline = time.time() + 30
     while time.time() < deadline:
+        # Dedicated login dialog: fill + submit when it appears.
+        filled = evaluate(sid, "(()=>{const d=document.getElementById('gg-login');"
+            "if(d&&d.open&&!d.dataset.filled){d.dataset.filled='1';"
+            "document.getElementById('gg-login-token').value=%r;"
+            "document.getElementById('gg-login-ok').click();return 1}return 0})()" % TOKEN)
+        if filled:
+            dialogs[0] += 1
         val = evaluate(sid, "JSON.stringify({"
                        "health:document.getElementById('health')?.textContent,"
                        "settings:document.getElementById('settings-list')"
