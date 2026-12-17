@@ -54,7 +54,7 @@ jobs:
           sing-box version; xray version
       - name: Acceptance + browser-auth/traffic-DNS/engine-traffic groups
         timeout-minutes: 18
-        run: GG_STRICT=1 GG_BIN=rust/target/release/grandgetta GG_SOAK_SECS=10 bash tests/acceptance.sh
+        run: GG_STRICT=1 GG_SKIP_RELEASE_CHECK=1 GG_BIN=rust/target/release/grandgetta GG_SOAK_SECS=10 bash tests/acceptance.sh
   go:
     runs-on: ubuntu-latest
     timeout-minutes: 20

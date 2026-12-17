@@ -1,0 +1,17 @@
+name: release-verify
+# Post-publish verification, separated from general CI so the
+# release-asset checksum check never races the asset upload.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify-assets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Verify release assets + checksum (with upload retry)
+        run: GG_RELEASE_RETRIES=12 GG_RELEASE_RETRY_SECS=20 bash tests/release-verify.sh
