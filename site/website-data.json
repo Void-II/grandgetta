@@ -1,8 +1,8 @@
 {
   "experimental_branch": {
     "base_commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
-    "branch": "fix/v1.0.8-hardening",
-    "branch_head_at_last_audit": "a722afd21b6f8dba26ee28e7ae23f5d6857d23d1",
+    "branch": "fix/v1.0.8-final-audit",
+    "branch_head_at_last_audit": "6fd36ebb5cceeda5a959061d8c8c1986afda87fb",
     "channel": "release-candidate",
     "experimental": true,
     "github_branch_commit_at_measurement": "c6ab72909756ae53f6dbb38f0fcf0e6595891a82",
@@ -60,7 +60,8 @@
       "id": "singbox-generated-server-config",
       "status": "FAIL",
       "tested_at": "2026-12-16T12:16:41+00:00",
-      "title": "Generated sing-box server config on official sing-box 1.14.9"
+      "title": "Generated sing-box server config on official sing-box 1.14.9",
+      "superseded_by": "singbox-1149-compat"
     },
     {
       "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
@@ -71,7 +72,8 @@
       "id": "singbox-privacy-client-config",
       "status": "FAIL",
       "tested_at": "2026-12-16T12:16:49+00:00",
-      "title": "Generated privacy client config on official sing-box 1.14.9"
+      "title": "Generated privacy client config on official sing-box 1.14.9",
+      "superseded_by": "singbox-1149-compat"
     },
     {
       "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
@@ -152,7 +154,7 @@
     },
     {
       "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
-      "detail": "RUNNING / UNKNOWN until 24 h elapse. Status recorded as BLOCKED (not PASS) because the result does not exist yet. First run (started 2026-12-16T12:27:01Z) died silently at about 2026-12-16T12:47Z after 21 OK / 0 FAIL and was restarted at about 2026-12-16T12:53Z; expected end about 2026-12-17T12:53Z. Times after the first start are approximate, from the local soak log.",
+      "detail": "INTERRUPTED, not PASS: three runs (starts 2026-12-16T12:27:01Z, 12:53:15Z, 15:05:32Z) all died with environment reboots; run 3 last log 2026-12-16T17:00:37Z ok_count=116 fail_count=0, no panel failure. A reboot invalidates an uninterrupted soak; interrupted runs are never combined. A fresh 24h run of the final candidate on stable infrastructure is still required.",
       "environment": "local Linux, detached panel health loop every 60 s",
       "evidence": "local soak log (not in repository): run 1 started 2026-12-16T12:27:01Z, died ~12:47Z, restarted ~12:53Z, expected end ~2026-12-17T12:53Z",
       "experimental": true,
@@ -174,14 +176,14 @@
     },
     {
       "commit": "8752f5f305a8557d5febc51d832aeb2233c35c7b",
-      "detail": "Not classified and not claimed fixed until the original definitions are supplied.",
+      "detail": "GG-02/04/05 definitions were recovered from the recorded 2026-12-15 scope/critique and are OPEN (code present, regression evidence incomplete). GG-48..71 (24 findings) remain UNDEFINED: no original definition exists in the workspace or memory; none was invented.",
       "environment": "AUDIT-v1.0.8.md",
       "evidence": "AUDIT-v1.0.8.md undefined-findings sections",
       "experimental": true,
       "id": "audit-undefined-findings",
       "status": "BLOCKED",
       "tested_at": "2026-12-16T12:29:10+00:00",
-      "title": "27 audit findings without definitions (GG-02/04/05, GG-48..71)"
+      "title": "24 audit findings without definitions (GG-48..71); GG-02/04/05 recovered 2026-12-16"
     },
     {
       "commit": "a722afd21b6f8dba26ee28e7ae23f5d6857d23d1",
@@ -208,5 +210,5 @@
   ],
   "schema": 1,
   "source_of_truth": "https://github.com/tastk90/grandgetta",
-  "updated_at": "2026-12-16T14:36:02+00:00"
+  "updated_at": "2026-12-16T20:41:27Z"
 }

@@ -819,6 +819,17 @@ pub fn to_singbox_opts_meta(links: &[String], privacy: bool, ultra: Option<&str>
                 ("why", J::s("plain proxy excluded by privacy mode"))]));
             continue;
         }
+        // Privacy means encrypted to the server with certificate
+        // verification: VLESS/VMess without TLS/Reality and any
+        // insecure=1 link are excluded, never silently downgraded.
+        if privacy && ((matches!(info.kind.as_str(), "vless" | "vmess")
+                && !matches!(info.query.get("security").map(|v| v.as_str()),
+                             Some("tls") | Some("reality")))
+            || info.query.get("insecure").map(|v| v.as_str()) == Some("1")) {
+            unsupported.push(obj(vec![("name", J::s(&info.name)), ("kind", J::s(&info.kind)),
+                ("why", J::s("unencrypted or insecure-TLS link excluded by privacy mode"))]));
+            continue;
+        }
         let base_name = if info.name.trim().is_empty() { format!("{}-{}:{}", info.kind, info.host, info.port) }
                         else { info.name.trim().to_string() };
         let mut name = base_name.clone(); let mut n = 2;
@@ -838,7 +849,12 @@ pub fn to_singbox_opts_meta(links: &[String], privacy: bool, ultra: Option<&str>
             let ty = raw.get("type").map(|t| t.as_str().to_string()).unwrap_or_default();
             let tls_ok = raw.get("tls").and_then(|t| t.get("enabled"))
                 .map(|v| v.as_bool()).unwrap_or(false);
-            let plain = matches!(ty.as_str(), "direct" | "socks" | "http" | "block")
+            let detour_direct = raw.get("detour").map(|d| d.as_str()) == Some("direct");
+            let tls_insecure = raw.get("tls").and_then(|t| t.get("insecure"))
+                .map(|v| v.as_bool()).unwrap_or(false);
+            let plain = matches!(ty.as_str(),
+                    "direct" | "socks" | "http" | "block" | "selector" | "urltest" | "dns")
+                || detour_direct || tls_insecure
                 || (matches!(ty.as_str(), "vless" | "vmess" | "trojan") && !tls_ok);
             if plain {
                 unsupported.push(obj(vec![
@@ -1169,23 +1185,57 @@ fn raw_extras(args: &[String]) -> Result<(Vec<J>, String, Vec<String>), String> 
     Ok((singbox_extra, clash_yaml, clash_names))
 }
 /// GG-03: generated configs carry keys/UUIDs — always 0600 regardless
-/// of umask (create with mode, then chmod to cover pre-existing files).
+/// of umask. Written ATOMICALLY: unpredictable O_EXCL temp file in the
+/// same directory, fsync, rename over the target, fsync the directory.
+/// Truncating the live config in place meant a kill/power loss (or an
+/// engine restart racing the write) left a torn JSON the engine then
+/// refused to load; rename also replaces a planted symlink instead of
+/// following it to its target.
 pub fn write_secret_file(path: &Path, text: &str) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true)
-            .mode(0o600).open(path)
-            .map_err(|e| format!("write {}: {e}", path.display()))?;
-        f.write_all(text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("chmod {}: {e}", path.display()))?;
-        Ok(())
+    use std::io::Write;
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let mut last_err = String::new();
+    for _ in 0..16 {
+        let tmp = dir.join(format!(".{name}.tmp-{}-{}", std::process::id(), token_urlsafe(9)));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
+        let mut f = match opts.open(&tmp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("write {}: {e}", path.display())),
+        };
+        let staged = (|| -> Result<(), String> {
+            f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+            f.sync_all().map_err(|e| e.to_string())?;
+            drop(f);
+            #[cfg(unix)]
+            { use std::os::unix::fs::PermissionsExt;
+              std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+                  .map_err(|e| e.to_string())?; }
+            std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+            // Durability of the rename itself (power loss): best-effort
+            // directory fsync; some filesystems refuse it.
+            #[cfg(unix)]
+            { if let Ok(d) = std::fs::File::open(&dir) { let _ = d.sync_all(); } }
+            Ok(())
+        })();
+        match staged {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                last_err = e;
+                break;
+            }
+        }
     }
-    #[cfg(not(unix))]
-    { std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display())) }
+    Err(format!("write {}: {last_err}", path.display()))
 }
 
 /// Inter-process advisory lock for read-modify-write files shared by
@@ -1344,7 +1394,11 @@ pub fn gen_run(args: &[String]) -> i32 {
     let mut written = Vec::new();
     #[cfg(unix)]
     { use std::os::unix::fs::PermissionsExt;
-      let _ = std::fs::set_permissions(&out_dir, std::fs::Permissions::from_mode(0o700)); }
+      // GG-58: generated configs carry keys; if the output dir
+      // cannot be made private, say so instead of writing anyway.
+      if let Err(e) = std::fs::set_permissions(&out_dir, std::fs::Permissions::from_mode(0o700)) {
+          eprintln!("gen: cannot chmod 700 {}: {e}", out_dir.display()); return 1;
+      } }
     let mut write_out = |path: PathBuf, text: &str| -> Result<(), String> {
         write_secret_file(&path, text)?;
         written.push(path);
@@ -1502,7 +1556,7 @@ pub fn configs_run(args: &[String]) -> i32 {
     match rendered {
         Ok(text) => {
             if let Some(out) = arg(args, "--out") {
-                match std::fs::write(out, &text) {
+                match write_secret_file(Path::new(out), &text) {
                     Ok(()) => { println!("wrote {out} ({} configs, AUTO {}s)",
                         links.len() + singbox_extra.len() + clash_names.len(), interval); 0 }
                     Err(e) => { eprintln!("configs: write {out}: {e}"); 1 }
@@ -1664,7 +1718,10 @@ pub fn apply_run(args: &[String]) -> i32 {
                 }
                 #[cfg(unix)]
                 if let Ok(meta) = std::fs::metadata(&p) {
-                    let _ = std::fs::set_permissions(&tmp, meta.permissions());
+                    // GG-58: silently dropping the original mode can
+                    // widen a 0600 secret file to the tmp default.
+                    std::fs::set_permissions(&tmp, meta.permissions())
+                        .map_err(|e| format!("chmod {}: {e}", tmp.display()))?;
                 }
                 std::fs::rename(&tmp, &p).map_err(|e| {
                     let _ = std::fs::remove_file(&tmp);
@@ -1771,9 +1828,22 @@ pub fn boot_cfg(args: &[String]) -> BootCfg {
 /// totalGB is a per-inbound backstop in 3x-ui (each inbound counts
 /// separately); the aggregate cap is enforced by `engine-sync`
 /// folding trusted engine counters across inbounds/users.
+/// GG-57: a malformed numeric setting must never silently become
+/// 0 (= "no cap" / "no expiry"). Warn loudly; the safe fallback for
+/// a volume cap is the caller's explicit default, named in the log.
+pub fn env_num_warn(name: &str, raw: &str) -> Option<f64> {
+    match raw.trim().parse::<f64>() {
+        Ok(n) if n.is_finite() && n >= 0.0 => Some(n),
+        _ => {
+            eprintln!("WARNING: {name}={raw:?} is not a valid non-negative number — ignoring it; fix the setting, caps/expiry from it are NOT in effect");
+            None
+        }
+    }
+}
 fn make_client(sub_id: &str, email: &str) -> J {
-    let gb: f64 = env_or("GAK_USER_GB", "0").parse().unwrap_or(0.0);
-    let days: i64 = env_or("GAK_USER_DAYS", "0").parse().unwrap_or(0);
+    let gb: f64 = env_num_warn("GAK_USER_GB", &env_or("GAK_USER_GB", "0")).unwrap_or(0.0);
+    let days: i64 = env_num_warn("GAK_USER_DAYS", &env_or("GAK_USER_DAYS", "0"))
+        .map(|n| n as i64).unwrap_or(0);
     let expiry = if days > 0 { (now_s() as i64 + days * 86400) * 1000 } else { 0 };
     obj(vec![("id", J::s(&uuid4())), ("email", J::s(email)), ("limitIp", J::Num(0.0)),
         ("totalGB", J::Num(if gb > 0.0 { gb * 1073741824.0 } else { 0.0 })),
@@ -1859,7 +1929,8 @@ pub fn build_inbounds(cfg: &BootCfg, privk: &str, pubk: &str, sub_id: &str, tor_
     // SOCKS/HTTP accounts have no per-user cap in 3x-ui: when a volume
     // cap is configured they would bypass it, so they are omitted
     // unless the operator explicitly accepts uncapped inbounds.
-    let cap_set = env_or("GAK_USER_GB", "0").parse::<f64>().unwrap_or(0.0) > 0.0;
+    let cap_set = env_num_warn("GAK_USER_GB", &env_or("GAK_USER_GB", "0"))
+        .map(|n| n > 0.0).unwrap_or(false);
     let uncapped_ok = env_or("GAK_ALLOW_UNCAPPED", "") == "1";
     if proto_on("socks") && proto_on("http_proxy") && env_or("GAK_PROXY", "1") != "0" && !cfg.privacy
         && (!cap_set || uncapped_ok) {
@@ -1979,27 +2050,22 @@ fn panel_call(base: &str, token: &str, method: &str, path: &str, payload: Option
         raw.extend_from_slice(&buf[..n]);
         if raw.len() > 8 * 1024 * 1024 { return Err("panel response too large".into()); }
     }
-    let text = String::from_utf8_lossy(&raw).into_owned();
-    let (head, body) = text.split_once("\r\n\r\n").ok_or("bad panel HTTP response")?;
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")
+        .ok_or("bad panel HTTP response")?;
+    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let body = &raw[split + 4..];
     let status: u16 = head.split_whitespace().nth(1)
         .and_then(|c| c.parse().ok()).unwrap_or(0);
     if !(200..300).contains(&status) {
         return Err(format!("panel HTTP {status} for {path}"));
     }
     let json_part = if head.to_lowercase().contains("transfer-encoding: chunked") {
-        // Proper de-chunking (hex size lines), not line-skipping.
-        let mut out = String::new(); let mut rest = body;
-        loop {
-            let (size_line, tail) = rest.split_once("\r\n").ok_or("bad chunked panel body")?;
-            let size = usize::from_str_radix(size_line.split(';').next().unwrap_or("").trim(), 16)
-                .map_err(|_| "bad chunk size")?;
-            if size == 0 { break; }
-            if tail.len() < size { return Err("truncated chunked panel body".into()); }
-            out.push_str(&tail[..size]);
-            rest = tail[size..].strip_prefix("\r\n").ok_or("bad chunk terminator")?;
-        }
-        out
-    } else { body.to_string() };
+        // GG-56: de-chunk on bytes (chunk sizes are byte counts;
+        // slicing text panics on a split multibyte character).
+        let decoded = checker::decode_chunked_bytes(body)
+            .ok_or("bad chunked panel body")?;
+        String::from_utf8_lossy(&decoded).into_owned()
+    } else { String::from_utf8_lossy(body).into_owned() };
     parse_json(json_part.trim()).map_err(|e| format!("panel response parse: {e}"))
 }
 /// Reuse the subscription id already on the panel so re-running bootstrap
@@ -2077,6 +2143,12 @@ pub fn managed_plain_inbounds(existing: &[J], brand: &str) -> Vec<(i64, String)>
         } else { None }
     }).collect()
 }
+/// GG-52/53: destructive/dependent follow-up steps (deleting the
+/// old plain inbounds for privacy, merging routing) may run ONLY
+/// after every planned inbound was created successfully. Running
+/// them after a failure deletes the working old setup or rewrites
+/// routing for inbounds that do not exist.
+pub fn bootstrap_followups_allowed(failed: &[String]) -> bool { failed.is_empty() }
 pub fn bootstrap_run(args: &[String]) -> i32 {
     let cfg = boot_cfg(args);
     let tor_on = cfg.tor_cc != "OFF" && (has(args, "--plan") || service_active("tor"));
@@ -2187,24 +2259,9 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
     }
     let (mut created, mut skipped, mut failed) = (Vec::new(), Vec::new(), Vec::new());
     let mut created_ids: Vec<i64> = Vec::new();
-    // Privacy turned on after a plain install: the old SOCKS/HTTP
-    // inbounds are still live on the panel. Remove them; omitting them
-    // from the new plan does not close them.
-    if cfg.privacy {
-        for (id, remark) in managed_plain_inbounds(&existing, &cfg.brand) {
-            if id <= 0 {
-                failed.push(format!("{remark}: plain inbound has no panel id — delete it manually (privacy)"));
-                continue;
-            }
-            match panel_call(&base, &token, "POST", &format!("inbounds/del/{id}"), None) {
-                Ok(res) if res.get("success").map(|v| v.as_bool()).unwrap_or(false) =>
-                    println!("Removed plain inbound (privacy): {remark}"),
-                Ok(res) => failed.push(format!("{remark}: could not delete plain inbound: {}",
-                    res.get("msg").map(|v| v.as_str()).unwrap_or("unknown"))),
-                Err(e) => failed.push(format!("{remark}: could not delete plain inbound: {e}")),
-            }
-        }
-    }
+    // GG-52: plain-inbound removal for privacy is DEFERRED until
+    // every replacement inbound exists (see below). Deleting first
+    // left the user with nothing when creation then failed.
     for payload in &plan {
         let remark = payload.get("remark").unwrap().as_str().to_string();
         match classify_inbound(payload, &existing) {
@@ -2212,28 +2269,20 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
             InboundMatch::Conflict(why) => { failed.push(why); continue; }
             InboundMatch::New => {}
         }
-        // Strip Grandgetta side fields (WG client key) before POST;
-        // persist the client key to a 0600 file for the operator.
+        // Strip Grandgetta side fields (WG client key) before POST.
+        // GG-55: the client private key is persisted ONLY after the
+        // inbound was actually created — writing it first left a
+        // live-looking key file for an inbound that may not exist,
+        // and a write failure still created the inbound without
+        // the operator ever seeing the key.
         let mut payload = payload.clone();
+        let mut wg_client_key: Option<(String, String)> = None;
         if let J::Obj(m) = &mut payload {
             let client_key = m.iter().find(|(k, _)| k == "grandgettaClientPrivateKey")
                 .map(|(_, v)| v.as_str().to_string());
             let server_pub = m.iter().find(|(k, _)| k == "grandgettaServerPublicKey")
-                .map(|(_, v)| v.as_str().to_string());
-            if let Some(ck) = client_key {
-                let dir = expand_home("~/.gak-panel");
-                let _ = std::fs::create_dir_all(&dir);
-                #[cfg(unix)]
-                { use std::os::unix::fs::PermissionsExt;
-                  let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)); }
-                let f = dir.join("wireguard-client.txt");
-                let body = format!("client_private_key={ck}\nserver_public_key={}\nallowed_ips=10.66.66.2/32\n",
-                    server_pub.unwrap_or_default());
-                match write_secret_file(&f, &body) {
-                    Ok(()) => println!("WireGuard client key written to {} (0600)", f.display()),
-                    Err(e) => failed.push(format!("wireguard client key file: {e}")),
-                }
-            }
+                .map(|(_, v)| v.as_str().to_string()).unwrap_or_default();
+            if let Some(ck) = client_key { wg_client_key = Some((ck, server_pub)); }
             m.retain(|(k, _)| !k.starts_with("grandgetta"));
         }
         match panel_call(&base, &token, "POST", "inbounds/add", Some(&payload)) {
@@ -2243,6 +2292,26 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
                     created_ids.push(id);
                 }
                 created.push(remark);
+                if let Some((ck, server_pub)) = wg_client_key {
+                    let dir = expand_home("~/.gak-panel");
+                    let key_write = (|| -> Result<PathBuf, String> {
+                        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                        #[cfg(unix)]
+                        { use std::os::unix::fs::PermissionsExt;
+                          // GG-58: a key dir that cannot be made
+                          // private is a failure, not a shrug.
+                          std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                              .map_err(|e| format!("chmod 700 {}: {e}", dir.display()))?; }
+                        let f = dir.join("wireguard-client.txt");
+                        let body = format!("client_private_key={ck}\nserver_public_key={server_pub}\nallowed_ips=10.66.66.2/32\n");
+                        write_secret_file(&f, &body)?;
+                        Ok(f)
+                    })();
+                    match key_write {
+                        Ok(f) => println!("WireGuard client key written to {} (0600)", f.display()),
+                        Err(e) => failed.push(format!("wireguard client key file: {e}")),
+                    }
+                }
             }
             Ok(res) => failed.push(format!("{remark}: {}",
                 res.get("msg").map(|v| v.as_str()).unwrap_or("unknown"))),
@@ -2251,11 +2320,42 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
     }
     println!("Created: {}", if created.is_empty() { "none".into() } else { created.join(", ") });
     println!("Skipped (already existed): {}", if skipped.is_empty() { "none".into() } else { skipped.join(", ") });
+    // GG-52: only now — replacements proven created — may the old
+    // plain SOCKS/HTTP inbounds be removed for privacy. If creation
+    // failed, the old setup stays exactly as it was.
+    let mut plain_delete_failed = false;
+    if cfg.privacy && bootstrap_followups_allowed(&failed) {
+        for (id, remark) in managed_plain_inbounds(&existing, &cfg.brand) {
+            if id <= 0 {
+                plain_delete_failed = true;
+                failed.push(format!("{remark}: plain inbound has no panel id — delete it manually (privacy)"));
+                continue;
+            }
+            match panel_call(&base, &token, "POST", &format!("inbounds/del/{id}"), None) {
+                Ok(res) if res.get("success").map(|v| v.as_bool()).unwrap_or(false) =>
+                    println!("Removed plain inbound (privacy): {remark}"),
+                Ok(res) => { plain_delete_failed = true;
+                    failed.push(format!("{remark}: could not delete plain inbound: {}",
+                        res.get("msg").map(|v| v.as_str()).unwrap_or("unknown"))); }
+                Err(e) => { plain_delete_failed = true;
+                    failed.push(format!("{remark}: could not delete plain inbound: {e}")); }
+            }
+        }
+    } else if cfg.privacy && !managed_plain_inbounds(&existing, &cfg.brand).is_empty() {
+        eprintln!("privacy: plain inbounds NOT removed because inbound creation failed — old setup left untouched");
+    }
     for f in &failed { println!("FAILED {f} (adapt payload to this panel version, re-run — idempotent)"); }
     // Transactional: if any inbound failed after creating others,
     // roll back the ones this run created (unless operator keeps
     // partial state explicitly). Pre-existing inbounds are untouched.
-    if !failed.is_empty() && !created_ids.is_empty()
+    // Exception: when plain-inbound deletion partially failed, the
+    // new encrypted inbounds are the only working setup left —
+    // rolling them back would strand the user, so keep them and
+    // report INCOMPLETE instead.
+    if plain_delete_failed && !created_ids.is_empty() {
+        eprintln!("privacy cleanup incomplete: keeping the new encrypted inbounds (rolling them back would leave no working setup); delete the plain inbounds manually");
+    }
+    if !failed.is_empty() && !created_ids.is_empty() && !plain_delete_failed
         && env_or("GAK_BOOTSTRAP_KEEP_PARTIAL", "") != "1" {
         let mut rb_failed = Vec::new();
         for id in &created_ids {
@@ -2271,11 +2371,16 @@ pub fn bootstrap_run(args: &[String]) -> i32 {
             eprintln!("ROLLBACK INCOMPLETE: could not delete created inbound id(s) {rb_failed:?} — delete manually on the panel");
         }
     }
-    // routing merge attempts
+    // GG-53: routing changes must not continue after a failed
+    // bootstrap — merging Tor/WARP/privacy rules for inbounds that
+    // failed to create rewrites a working panel config for nothing.
     let (outbounds, rules) = routing_additions(tor_on, cfg.warp, cfg.privacy, cfg.allow_http);
     let routing_required = !(outbounds.is_empty() && !cfg.privacy);
     let mut routing_applied = !routing_required;
-    if !routing_required {
+    if !bootstrap_followups_allowed(&failed) {
+        eprintln!("routing NOT touched: bootstrap had {} failed step(s)", failed.len());
+        routing_applied = false;
+    } else if !routing_required {
         println!("no exits enabled — routing untouched");
     } else {
         let mut applied = false;
@@ -2499,7 +2604,7 @@ fn agent_status(online: bool) -> J {
         .and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<f64>().ok()))
         .map(|v| J::Num(v / 1024.0)).unwrap_or(J::Null);
     let mut services = Vec::new();
-    for s in ["x-ui", "tor", "gak-mtproto", "gak-dns", "haproxy", "nginx"] {
+    for s in ["x-ui", "grandgetta", "sing-box", "xray", "tor", "gak-mtproto", "gak-dns", "haproxy", "nginx"] {
         let state = if !which("systemctl") { "unknown(no systemd)".to_string() }
             else { std::process::Command::new("systemctl").args(["is-active", s]).output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -2507,7 +2612,10 @@ fn agent_status(online: bool) -> J {
         services.push((s.to_string(), J::s(&state)));
     }
     let mut ports = Vec::new();
-    for p in [443u16, 1080, 2081, 5353, 8446, 9050] {
+    // Root ports AND no-root ports (panel 12053, Reality 18443,
+    // standalone panel 8787): a healthy no-root install must not
+    // report "no panel port answers".
+    for p in [443u16, 1080, 2081, 5353, 8446, 9050, 12053, 18443, 8787] {
         ports.push((p.to_string(), J::Bool(
             tcp_probe("127.0.0.1", p, Duration::from_millis(400)).0)));
     }
@@ -2523,6 +2631,11 @@ fn agent_status(online: bool) -> J {
         }));
     }
     J::Obj(m)
+}
+/// GG-48: overall health is true only with engine evidence AND no
+/// known problems. A live panel alone never reads healthy.
+pub fn agent_health_healthy(engine_up: bool, no_problems: bool) -> bool {
+    engine_up && no_problems
 }
 pub fn agent_run(args: &[String]) -> i32 {
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("");
@@ -2600,11 +2713,24 @@ pub fn agent_run(args: &[String]) -> i32 {
         "health" => {
             let st = agent_status(has(args, "--online"));
             let mut problems: Vec<J> = Vec::new(); let mut fixes: Vec<J> = Vec::new();
-            let xui = st.get("services").and_then(|s| s.get("x-ui"))
+            let svc = |name: &str| st.get("services").and_then(|s| s.get(name))
                 .map(|v| v.as_str().to_string()).unwrap_or_default();
-            if xui != "active" && xui != "unknown(no systemd)" {
-                problems.push(J::s("سرویس پنل (x-ui) فعال نیست"));
-                fixes.push(J::s("systemctl status x-ui ← لاگ را ببین؛ gakctl.sh restart"));
+            let port_up = |p: &str| st.get("ports_listening_local")
+                .and_then(|m| m.get(p)).map(|v| v.as_bool()).unwrap_or(false);
+            // GG-48: a listening PANEL port (8787/12053) is not a
+            // healthy VPN. Health requires engine evidence: an
+            // active engine service or a Reality/engine port.
+            // Tor alone listening is not health either.
+            let engine_up = svc("x-ui") == "active" || svc("grandgetta") == "active"
+                || svc("sing-box") == "active" || svc("xray") == "active"
+                || port_up("443") || port_up("18443");
+            let panel_up = engine_up || port_up("12053") || port_up("8787");
+            if !panel_up {
+                problems.push(J::s("پنل/موتور فعال نیست (نه x-ui روت، نه پورت‌های no-root)"));
+                fixes.push(J::s("systemctl status x-ui یا gak_user_mode.sh status ← لاگ را ببین"));
+            } else if !engine_up {
+                problems.push(J::s("فقط پنل بالاست؛ موتور VPN (x-ui/sing-box/xray یا پورت Reality) در دسترس نیست"));
+                fixes.push(J::s("موتور را روشن کن: systemctl status x-ui sing-box xray یا gak_user_mode.sh status"));
             }
             if let Some(J::Num(avail)) = st.get("ram_mb").and_then(|r| r.get("available")) {
                 if *avail < 150.0 {
@@ -2616,15 +2742,14 @@ pub fn agent_run(args: &[String]) -> i32 {
                 problems.push(J::s("دیسک تقریباً پر است (<1GB آزاد)"));
                 fixes.push(J::s("لاگ‌ها و بک‌آپ‌های قدیمی را پاک کن"));
             }
-            let any_port = st.get("ports_listening_local")
-                .map(|p| if let J::Obj(m) = p { m.iter().any(|(_, v)| v.as_bool()) } else { false })
-                .unwrap_or(false);
-            if !any_port {
-                problems.push(J::s("هیچ پورت پنلی روی localhost جواب نمی‌دهد (شاید هنوز نصب نشده)"));
-                fixes.push(J::s("اول plan install را ببین، بعد نصب کن"));
-            }
-            let healthy = problems.is_empty();
+            let healthy = agent_health_healthy(engine_up, problems.is_empty());
+            // Even with no known problem this probe proves only
+            // process/port liveness: accepting connections, real
+            // traffic, privacy and accounting stay unverified.
             println!("{}", obj(vec![("status", st), ("healthy", J::Bool(healthy)),
+                ("health_status", J::s(if healthy { "degraded" } else { "unavailable" })),
+                ("unverified", arr_str(&["accepting_connections", "real_traffic",
+                    "privacy_verified", "accounting_operational", "config_applied"])),
                 ("problems", J::Arr(problems)), ("fixes", J::Arr(fixes))]).render());
             if healthy { 0 } else { 2 }
         }
@@ -2951,20 +3076,22 @@ pub fn configs15_run(args: &[String]) -> i32 {
     let format = arg(args, "--format").unwrap_or("clash");
     let rendered = match format {
         "clash" | "mihomo" => configs15_clash(&links),
-        "singbox" | "sing-box" => configs15_singbox_meta(&links).map(|(j, meta)| {
+        "singbox" | "sing-box" => configs15_singbox_meta(&links).and_then(|(j, meta)| {
+            // GG-57: a failed metadata write is an error, not a
+            // warning beside a success exit code.
             if let Some(meta_out) = arg(args, "--meta-out") {
-                if let Err(e) = std::fs::write(meta_out, meta.render()) {
-                    eprintln!("configs15: write {meta_out}: {e}");
-                }
+                write_secret_file(Path::new(meta_out), &meta.render())
+                    .map_err(|e| format!("write {meta_out}: {e}"))?;
             }
-            j.render()
+            Ok(j.render())
         }),
         other => Err(format!("unknown --format {other} (clash|singbox)")),
     };
     match rendered {
         Ok(text) => {
             if let Some(out) = arg(args, "--out") {
-                match std::fs::write(out, &text) {
+                // Configs carry UUIDs/keys: 0600 atomic, never umask.
+                match write_secret_file(Path::new(out), &text) {
                     Ok(()) => { println!("wrote {out}"); 0 }
                     Err(e) => { eprintln!("write {out}: {e}"); 1 }
                 }
@@ -3036,7 +3163,13 @@ def grandgetta_route(environ, start_response, path):
             out = json.dumps({"ok": False, "error": str(e)})
         _GG[cmd[0]] = (now, out)
     if cmd[0] == "version":
-        out = json.dumps({"ok": True, "service": "Grandgetta", "version": out,
+        # Binary answering != VPN healthy: shared hosting runs no
+        # proxy core at all, so health is explicitly degraded.
+        out = json.dumps({"ok": False, "status": "degraded",
+                          "panel": "running", "engine_running": False,
+                          "accepting_connections": "unknown",
+                          "real_traffic": "not_verified",
+                          "service": "Grandgetta", "version": out,
                           "host": "shared-hosting (no root)"})
     return send(out, "application/json; charset=utf-8")
 "#;
@@ -3144,6 +3277,31 @@ pub fn intake_args(args: &[String]) -> IntakeIn {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn write_secret_file_atomic_and_replaces_symlink() {
+        let dir = std::env::temp_dir().join(format!("gg-atomic-{}-{}", std::process::id(), token_urlsafe(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, "original").unwrap();
+        let path = dir.join("config.json");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        write_secret_file(&path, "{\"new\":true}").unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "original",
+            "symlink target must not be followed/overwritten");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"new\":true}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // No temp residue, and a second write replaces cleanly.
+        write_secret_file(&path, "{\"new\":2}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"new\":2}");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-")).collect();
+        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test] fn users_schema_violations_are_errors_not_empty() {
         assert!(parse_users_json(r#"{"users":[]}"#).is_ok());
         assert!(parse_users_json(r#"{}"#).is_err());
@@ -3482,6 +3640,16 @@ mod tests {
         assert!(j2.contains("\"default\":\"block\""), "{j2}");
         assert!(!j2.contains("_unsupported"), "metadata must not ride in engine JSON: {j2}");
         assert!(meta2.render().contains("raw outbound excluded by privacy"));
+        // Unencrypted VLESS and insecure-TLS links are excluded too,
+        // and raw selector/detour-to-direct cannot smuggle egress.
+        let links = vec![
+            "vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?security=none#plain".to_string(),
+            "hysteria2://pw@1.2.3.4:443?sni=x.example&insecure=1#insecure".to_string()];
+        let raw2 = vec![parse_json(r#"{"type":"selector","tag":"grp","outbounds":["direct"]}"#).unwrap(),
+                        parse_json(r#"{"type":"trojan","tag":"det","server":"1.2.3.4","server_port":443,"password":"p","detour":"direct","tls":{"enabled":true}}"#).unwrap()];
+        let (cfg3, meta3) = to_singbox_opts_meta(&links, true, None, &raw2, 60);
+        assert!(cfg3.render().contains("\"default\":\"block\""), "{}", cfg3.render());
+        assert!(meta3.render().contains("unencrypted or insecure-TLS"));
     }
     #[test] fn singbox_114_engine_compatible_output() {
         // sing-box 1.14 removed legacy DNS `address` servers and
@@ -3575,6 +3743,52 @@ mod tests {
         let tpl2 = merge_template(&tpl, &[], &[], false, false);
         let j = tpl2.render();
         assert!(!j.contains("inbound-tor"), "stale tor rule: {j}");
+    }
+    #[test] fn tcp_only_check_is_unverified_not_tunnel_ok() {
+        // GG-50: an open TCP port proves nothing about auth/traffic.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let link = format!("ss://{}@127.0.0.1:{port}#SS", b64(b"aes-256-gcm:pw"));
+        let r = check_link(&link, Duration::from_secs(2));
+        assert_eq!(r.get("status").unwrap().as_str(), "unverified", "{}", r.render());
+        assert!(!r.get("ok").unwrap().as_bool());
+    }
+    #[test] fn bootstrap_followups_gated_on_success() {
+        // GG-52/53: plain-inbound deletion + routing only after a
+        // fully successful inbound creation.
+        assert!(bootstrap_followups_allowed(&[]));
+        assert!(!bootstrap_followups_allowed(&["Gak-Reality: boom".to_string()]));
+    }
+    #[test] fn agent_health_needs_engine_not_just_panel() {
+        assert!(!agent_health_healthy(false, true), "panel-only must not be healthy");
+        assert!(!agent_health_healthy(true, false));
+        assert!(agent_health_healthy(true, true));
+    }
+    #[test] fn port_collision_classification_explicit() {
+        // GG-63: explicit port-collision regression cases.
+        let existing = vec![obj(vec![("id", J::Num(3.0)), ("remark", J::s("foreign")),
+            ("tag", J::s("inbound-foreign")), ("port", J::Num(443.0)),
+            ("protocol", J::s("vless")), ("settings", J::s("{}"))])];
+        // Same port+protocol under another name: treated as present
+        // (creating ours would clash on the port).
+        let same_port = obj(vec![("remark", J::s("Gak-Reality")), ("tag", J::s("inbound-reality")),
+            ("port", J::Num(443.0)), ("protocol", J::s("vless"))]);
+        assert_eq!(classify_inbound(&same_port, &existing), InboundMatch::Same);
+        // Same port, different protocol (UDP vs TCP can coexist in
+        // Xray): a new inbound, not a silent skip.
+        let udp_same_port = obj(vec![("remark", J::s("Gak-Hysteria2")), ("tag", J::s("inbound-hysteria2")),
+            ("port", J::Num(443.0)), ("protocol", J::s("hysteria"))]);
+        assert_eq!(classify_inbound(&udp_same_port, &existing), InboundMatch::New);
+        // Our identity on a different port: conflict, never skipped.
+        let moved = obj(vec![("remark", J::s("foreign")), ("tag", J::s("inbound-foreign")),
+            ("port", J::Num(8443.0)), ("protocol", J::s("vless"))]);
+        assert!(matches!(classify_inbound(&moved, &existing), InboundMatch::Conflict(_)));
+    }
+    #[test] fn env_num_warn_rejects_garbage() {
+        assert_eq!(env_num_warn("GAK_USER_GB", "10"), Some(10.0));
+        assert_eq!(env_num_warn("GAK_USER_GB", "abc"), None);
+        assert_eq!(env_num_warn("GAK_USER_GB", "-5"), None);
+        assert_eq!(env_num_warn("GAK_USER_GB", "NaN"), None);
     }
     #[test] fn json_fuzz_no_panic() {
         for bad in ["", "{", "[[[[", "{\"a\":}", "\"\\uZZZZ\"", "{\"a\":1,}",

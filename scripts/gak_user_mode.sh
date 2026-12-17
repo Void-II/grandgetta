@@ -98,11 +98,22 @@ is_elf() { [ "$(head -c 3 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f45
 # with GAK_NO_RUSTUP=1). Only fails after every route is exhausted.
 fetch_grandgetta() { # src
   local src="$1" arch ver url tmp
-  if [ -x "$src/rust/target/release/grandgetta" ]; then
-    cp "$src/rust/target/release/grandgetta" "$BASE/bin/grandgetta"; return 0
+  local want_ver; want_ver="$(cat "$src/VERSION" 2>/dev/null || echo '')"
+  # A stale local/PATH binary must not silently install as the new
+  # version: only reuse it when its reported version matches VERSION.
+  if [ -x "$src/rust/target/release/grandgetta" ] \
+     && { [ -z "$want_ver" ] || "$src/rust/target/release/grandgetta" version 2>/dev/null | grep -q "grandgetta ${want_ver} "; }; then
+    cp "$src/rust/target/release/grandgetta" "$BASE/bin/.grandgetta.new.$$" \
+      && chmod +x "$BASE/bin/.grandgetta.new.$$" \
+      && mv "$BASE/bin/.grandgetta.new.$$" "$BASE/bin/grandgetta" && return 0
+  elif [ -x "$src/rust/target/release/grandgetta" ]; then
+    echo "local grandgetta binary is stale (want ${want_ver}) — not reusing it" >&2
   fi
-  if command -v grandgetta >/dev/null 2>&1; then
-    cp "$(command -v grandgetta)" "$BASE/bin/grandgetta"; return 0
+  if command -v grandgetta >/dev/null 2>&1 \
+     && { [ -z "$want_ver" ] || grandgetta version 2>/dev/null | grep -q "grandgetta ${want_ver} "; }; then
+    cp "$(command -v grandgetta)" "$BASE/bin/.grandgetta.new.$$" \
+      && chmod +x "$BASE/bin/.grandgetta.new.$$" \
+      && mv "$BASE/bin/.grandgetta.new.$$" "$BASE/bin/grandgetta" && return 0
   fi
   arch="$(grandgetta_arch)"; ver="$(cat "$src/VERSION" 2>/dev/null || echo '')"
   if [ -n "$arch" ] && [ "${GAK_NO_DOWNLOAD:-0}" != 1 ]; then
@@ -145,8 +156,8 @@ EOF_ASSETS
   if [ -f "$src/rust/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
     (cd "$src/rust" && cargo build --release && cp target/release/grandgetta "$BASE/bin/grandgetta") && return 0
   fi
-  if [ -f "$src/go/go.mod" ] && command -v go >/dev/null 2>&1; then
-    echo "WARNING: building the Go core (no cargo found) — it is PANEL-ONLY: serve/toggles/version with token+session auth parity, but NO backup/bootstrap/checker/agent helpers. Install the Rust core for the full feature set." >&2
+  if [ "${GAK_ALLOW_GO_CORE:-0}" = 1 ] && [ -f "$src/go/go.mod" ] && command -v go >/dev/null 2>&1; then
+    echo "WARNING: building the EXPERIMENTAL Go core (GAK_ALLOW_GO_CORE=1, no cargo found) — it is PANEL-ONLY: no user management, traffic accounting, backup/bootstrap/checker/agent helpers, and not a security equivalent of the Rust core. Install the Rust core for production." >&2
     (cd "$src/go" && CGO_ENABLED=0 go build -o "$BASE/bin/grandgetta" .) && return 0
   fi
   if [ "${GAK_NO_RUSTUP:-0}" != 1 ] && [ -f "$src/rust/Cargo.toml" ]; then
@@ -168,7 +179,7 @@ EOF_ASSETS
 
 remove_service() { # name — drop one services.conf line if present
   [ -f "$CONF" ] || return 0
-  local tmp="$CONF.tmp"
+  local tmp="$CONF.tmp.$$"
   grep -v "^$1|" "$CONF" > "$tmp" 2>/dev/null || true
   mv "$tmp" "$CONF"; chmod 600 "$CONF"
 }
@@ -185,16 +196,21 @@ setup_singbox_inner() {
   if [ ! -x "$sb" ]; then
     arch="$(arch_name)"
     [ -n "$arch" ] || { echo "sing-box: unsupported arch $(uname -m) — panel only" >&2; remove_service singbox; return 0; }
-    ver="${GAK_SINGBOX_VERSION:-}"
-    if [ -z "$ver" ] && command -v curl >/dev/null 2>&1; then
-      ver="$(curl -fsSL --max-time 20 https://api.github.com/repos/SagerNet/sing-box/releases/latest 2>/dev/null \
-             | grep -m1 '"tag_name"' | sed 's/.*"v\([^"]*\)".*/\1/')"
-    fi
-    [ -n "$ver" ] || ver="1.14.9"
+    # Pinned by default (never silently "latest"): upgrades are an
+    # explicit operator choice via GAK_SINGBOX_VERSION.
+    ver="${GAK_SINGBOX_VERSION:-1.14.9}"
     url="https://github.com/SagerNet/sing-box/releases/download/v${ver}/sing-box-${ver}-linux-${arch}.tar.gz"
     tmp="$(mktemp -d)"
     echo "Downloading sing-box v${ver} (${arch}, user-space)…"
-    if dl "$url" "$tmp/sb.tgz" && tar -xzf "$tmp/sb.tgz" -C "$tmp" 2>/dev/null; then
+    if dl "$url" "$tmp/sb.tgz"; then
+      if [ -n "${GAK_SINGBOX_SHA256:-}" ]; then
+        echo "${GAK_SINGBOX_SHA256}  $tmp/sb.tgz" | sha256sum -c - >/dev/null 2>&1 \
+          || { echo "sing-box sha256 mismatch — refusing unverified core" >&2; rm -rf "$tmp"; remove_service singbox; return 0; }
+      else
+        echo "WARNING: sing-box v${ver} downloaded WITHOUT a pinned sha256 (set GAK_SINGBOX_SHA256 to enforce); TLS to GitHub is the only integrity check" >&2
+      fi
+    fi
+    if [ -f "$tmp/sb.tgz" ] && tar -xzf "$tmp/sb.tgz" -C "$tmp" 2>/dev/null; then
       local found; found="$(find "$tmp" -name sing-box -type f | head -1)"
       [ -n "$found" ] && cp "$found" "$sb" && chmod +x "$sb"
     fi
@@ -249,7 +265,7 @@ EOF
 }
 
 set_service() { # name command — replace or add one services.conf line
-  local name="$1" cmd="$2" tmp="$CONF.tmp"
+  local name="$1" cmd="$2" tmp="$CONF.tmp.$$"
   grep -v "^${name}|" "$CONF" 2>/dev/null > "$tmp" || true
   echo "${name}|${cmd}" >> "$tmp"
   mv "$tmp" "$CONF"; chmod 600 "$CONF"
@@ -377,6 +393,16 @@ pid_alive() { # pidfile -> 0 only if that exact process is still alive
 }
 
 start_one() {
+  # Serialize start/stop per service: keepalive cron + supervisor
+  # racing both saw "not running" and spawned duplicates.
+  if command -v flock >/dev/null 2>&1; then
+    ( flock -w 15 9 || { echo "$1: start lock busy" >&2; exit 1; }
+      start_one_locked "$@" ) 9>"$BASE/run/.$1.lock"
+    return $?
+  fi
+  start_one_locked "$@"
+}
+start_one_locked() {
   local name="$1" cmd="$2" pidf="$BASE/run/$1.pid"
   if pid_alive "$pidf"; then
     echo "$name: already running (pid $(pid_of "$pidf"))"; return 0
@@ -390,6 +416,14 @@ start_one() {
 }
 
 stop_one() {
+  if command -v flock >/dev/null 2>&1; then
+    ( flock -w 15 9 || { echo "$1: stop lock busy" >&2; exit 1; }
+      stop_one_locked "$@" ) 9>"$BASE/run/.$1.lock"
+    return $?
+  fi
+  stop_one_locked "$@"
+}
+stop_one_locked() {
   local pidf="$BASE/run/$1.pid" pid
   if pid_alive "$pidf"; then
     pid="$(pid_of "$pidf")"

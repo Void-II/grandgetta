@@ -50,7 +50,7 @@ jobs:
         run: timeout 10 ./rust/target/release/grandgetta version
 
       - name: Run shell test suite
-        run: bash tests/run-tests.sh
+        run: GG_STRICT=1 bash tests/run-tests.sh
 
       - name: Vet Go helper (if present)
         run: |

@@ -167,9 +167,13 @@ pub fn singbox_config_with_stats(users: &[J], now: u64, listen: &str, port: u16,
 
 /// Parse `xray api statsquery` JSON: stat[] {name:
 /// "user>>>NAME>>>traffic>>>uplink|downlink", value: "123"}.
-pub fn parse_stats(text: &str) -> Result<BTreeMap<String, (u64, u64)>, String> {
+/// Per-user counters; each direction is None when absent/malformed
+/// in the engine response (never read as zero).
+pub type StatsMap = BTreeMap<String, (Option<u64>, Option<u64>)>;
+
+pub fn parse_stats(text: &str) -> Result<StatsMap, String> {
     let j = parse_json(text)?;
-    let mut out: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let mut out: StatsMap = BTreeMap::new();
     for st in j.get("stat").map(|v| v.as_arr()).unwrap_or(&[]) {
         let name = st.get("name").map(|v| v.as_str()).unwrap_or("");
         let parts: Vec<&str> = name.split(">>>").collect();
@@ -178,15 +182,21 @@ pub fn parse_stats(text: &str) -> Result<BTreeMap<String, (u64, u64)>, String> {
         // 0: zeroing the baseline would make the next sync recount
         // the user's whole history (double-count after one bad poll).
         let value: u64 = match st.get("value") {
-            Some(J::Num(n)) if n.is_finite() && *n >= 0.0 => *n as u64,
+            Some(J::Num(n)) if n.is_finite() && *n >= 0.0 && *n <= 9.0e15 => *n as u64,
             Some(J::Str(v)) => match v.trim().parse::<u64>() {
                 Ok(n) => n,
                 Err(_) => continue,
             },
             _ => continue,
         };
-        let e = out.entry(parts[1].to_string()).or_insert((0, 0));
-        match parts[3] { "uplink" => e.0 = value, "downlink" => e.1 = value, _ => {} }
+        // Only a direction actually present and valid is recorded;
+        // an absent/malformed direction stays None so its baseline
+        // is never zeroed (which would recount its whole history).
+        match parts[3] {
+            "uplink" => out.entry(parts[1].to_string()).or_insert((None, None)).0 = Some(value),
+            "downlink" => out.entry(parts[1].to_string()).or_insert((None, None)).1 = Some(value),
+            _ => {}
+        }
     }
     Ok(out)
 }
@@ -199,30 +209,33 @@ fn delta(current: u64, baseline: u64) -> u64 {
 /// Fold engine counters into users; enforce cap/expiry. Returns names
 /// newly revoked (cap/expiry) plus already-disabled/expired names that
 /// must be removed from the live engine.
-pub fn apply_stats(users: &mut [J], stats: &BTreeMap<String, (u64, u64)>, now: u64)
+pub fn apply_stats(users: &mut [J], stats: &StatsMap, now: u64)
     -> Vec<String> { apply_stats_prefixed(users, stats, now, "engine") }
 
 /// `prefix` selects the per-engine counter baselines ("engine" for
 /// Xray, "sb_engine" for sing-box) so both engines can be folded into
 /// the same users file without baseline flip-flop double counting.
-pub fn apply_stats_prefixed(users: &mut [J], stats: &BTreeMap<String, (u64, u64)>,
+pub fn apply_stats_prefixed(users: &mut [J], stats: &StatsMap,
     now: u64, prefix: &str) -> Vec<String> {
     let mut revoked = Vec::new();
     for u in users.iter_mut() {
         let name = u.get("name").map(|v| v.as_str().to_string()).unwrap_or_default();
         if let Some(&(up, down)) = stats.get(&name) {
-            let base_up = u.get(&format!("{prefix}_up")).map(|v| v.as_f64() as u64).unwrap_or(0);
-            let base_down = u.get(&format!("{prefix}_down")).map(|v| v.as_f64() as u64).unwrap_or(0);
-            let (du, dd) = (delta(up, base_up), delta(down, base_down));
-            let total_up = u.get("up_bytes").map(|v| v.as_f64() as u64).unwrap_or(0)
-                .saturating_add(du);
-            let total_down = u.get("down_bytes").map(|v| v.as_f64() as u64).unwrap_or(0)
-                .saturating_add(dd);
+            let mut total_up = u.get("up_bytes").map(|v| v.as_f64() as u64).unwrap_or(0);
+            let mut total_down = u.get("down_bytes").map(|v| v.as_f64() as u64).unwrap_or(0);
+            if let Some(up) = up {
+                let base = u.get(&format!("{prefix}_up")).map(|v| v.as_f64() as u64).unwrap_or(0);
+                total_up = total_up.saturating_add(delta(up, base));
+                u.set(&format!("{prefix}_up"), J::Num(up as f64));
+            }
+            if let Some(down) = down {
+                let base = u.get(&format!("{prefix}_down")).map(|v| v.as_f64() as u64).unwrap_or(0);
+                total_down = total_down.saturating_add(delta(down, base));
+                u.set(&format!("{prefix}_down"), J::Num(down as f64));
+            }
             u.set("up_bytes", J::Num(total_up as f64));
             u.set("down_bytes", J::Num(total_down as f64));
             u.set("used_bytes", J::Num(total_up.saturating_add(total_down) as f64));
-            u.set(&format!("{prefix}_up"), J::Num(up as f64));
-            u.set(&format!("{prefix}_down"), J::Num(down as f64));
         }
         let exp = u.get("expiry_unix").map(|v| v.as_f64() as u64).unwrap_or(0);
         let cap = u.get("volume_gb").map(|v| v.as_f64()).unwrap_or(0.0);
@@ -340,7 +353,7 @@ fn run_bounded(cmd: &mut std::process::Command, secs: u64)
     }
 }
 
-fn query_stats(xray_bin: &str, addr: &str) -> Result<BTreeMap<String, (u64, u64)>, String> {
+fn query_stats(xray_bin: &str, addr: &str) -> Result<StatsMap, String> {
     let out = run_bounded(std::process::Command::new(xray_bin)
         .args(["api", "statsquery", &format!("--server={addr}"), "-pattern", "user>>>"]), 10)
         .map_err(|e| format!("statsquery ({addr}): {e}"))?;
@@ -375,39 +388,56 @@ pub fn sync(opts: &SyncOpts) -> Result<J, String> {
         }
     }
     let sb_stats = matches!(sb_capability, Some(Ok(true)));
-    // Cross-process lock: the panel rewrites the same users file.
-    let _file_lock = lock_file_for(&opts.users_file)?;
-    let mut users = load_users_file(&opts.users_file)?;
+    // Slow external queries run WITHOUT the users lock so a hung
+    // engine API cannot block panel edits; folding happens under
+    // the lock against the freshest users file.
     let mut stats = BTreeMap::new();
     let mut queried = false;
+    let mut sync_errors: Vec<String> = Vec::new();
     if opts.query {
-        stats = query_stats(&opts.xray_bin, &opts.api_addr)?;
-        queried = true;
+        // A broken stats API must not fail quota/expiry enforcement
+        // open: record the error, keep enforcing from known state,
+        // regenerate configs, and report ok:false at the end.
+        match query_stats(&opts.xray_bin, &opts.api_addr) {
+            Ok(st) => { stats = st; queried = true; }
+            Err(e) => sync_errors.push(e),
+        }
     }
-    let now = now_s();
-    let mut revoked = apply_stats(&mut users, &stats, now);
-    // sing-box counters via its v2ray_api StatsService (same gRPC
-    // service Xray exposes; the Xray CLI is the client). Separate
-    // baselines, so Xray + sing-box folds never double-count.
+    let mut sb_counters = BTreeMap::new();
     let mut singbox_queried = false;
     if opts.query {
         if let Some(addr) = &opts.singbox_api {
-            let sb_stats = query_stats(&opts.xray_bin, addr)?;
-            singbox_queried = true;
-            for name in apply_stats_prefixed(&mut users, &sb_stats, now, "sb_engine") {
-                if !revoked.contains(&name) { revoked.push(name); }
+            match query_stats(&opts.xray_bin, addr) {
+                Ok(c) => { sb_counters = c; singbox_queried = true; }
+                Err(e) => sync_errors.push(e),
             }
         }
     }
-    store_users_file(&opts.users_file, &users)?;
-    if let Some(p) = &opts.xray_config {
-        write_secret_file(p, &xray_config(&users, now, &opts.listen, opts.port,
-            opts.api_port).render())?;
-    }
-    if let Some(p) = &opts.singbox_config {
-        write_secret_file(p, &singbox_config_with_stats(&users, now, &opts.listen,
-            opts.port, opts.api_port, sb_stats).render())?;
-    }
+    let now = now_s();
+    let (users, revoked, cut_pending) = {
+        let _file_lock = lock_file_for(&opts.users_file)?;
+        let mut users = load_users_file(&opts.users_file)?;
+        let mut revoked = apply_stats(&mut users, &stats, now);
+        if singbox_queried {
+            for name in apply_stats_prefixed(&mut users, &sb_counters, now, "sb_engine") {
+                if !revoked.contains(&name) { revoked.push(name); }
+            }
+        }
+        store_users_file(&opts.users_file, &users)?;
+        if let Some(p) = &opts.xray_config {
+            write_secret_file(p, &xray_config(&users, now, &opts.listen, opts.port,
+                opts.api_port).render())?;
+        }
+        if let Some(p) = &opts.singbox_config {
+            write_secret_file(p, &singbox_config_with_stats(&users, now, &opts.listen,
+                opts.port, opts.api_port, sb_stats).render())?;
+        }
+        let cut_pending: Vec<String> = users.iter()
+            .filter(|u| u.get("engine_cut_pending").map(|v| v.as_bool()).unwrap_or(false))
+            .map(|u| u.get("name").map(|v| v.as_str().to_string()).unwrap_or_default())
+            .collect();
+        (users, revoked, cut_pending)
+    };
     // Live revocation: remove revoked users from the running engine so
     // new connections are denied immediately, not only after restart.
     // Existing connections are not forcibly cut by Xray rmu; that limit
@@ -418,8 +448,12 @@ pub fn sync(opts: &SyncOpts) -> Result<J, String> {
         cmd.args(["api", "rmu", &format!("--server={}", opts.api_addr),
                   &format!("-tag={INBOUND_TAG}")]);
         cmd.args(&revoked);
-        if let Ok(out) = cmd.output() {
-            if out.status.success() { live_removed = revoked.clone(); }
+        match run_bounded(&mut cmd, 10) {
+            Ok(out) if out.status.success() => { live_removed = revoked.clone(); }
+            Ok(out) => sync_errors.push(format!(
+                "live removal (xray api rmu) failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim())),
+            Err(e) => sync_errors.push(format!("live removal (xray api rmu) failed: {e}")),
         }
     }
     // Cut existing connections of revoked users: Xray rmu only denies
@@ -430,10 +464,6 @@ pub fn sync(opts: &SyncOpts) -> Result<J, String> {
     // manually disabled user whose existing connections are not yet
     // cut). `revoked` also lists long-disabled users on every sync;
     // restarting for them would bounce every other user forever.
-    let cut_pending: Vec<String> = users.iter()
-        .filter(|u| u.get("engine_cut_pending").map(|v| v.as_bool()).unwrap_or(false))
-        .map(|u| u.get("name").map(|v| v.as_str().to_string()).unwrap_or_default())
-        .collect();
     let mut engine_restarted = false;
     if !cut_pending.is_empty() {
         if let Some(cmd) = &opts.restart_cmd {
@@ -444,10 +474,15 @@ pub fn sync(opts: &SyncOpts) -> Result<J, String> {
                     .map(|out| out.status.success()).unwrap_or(false);
             }
             if engine_restarted {
-                for u in users.iter_mut() {
-                    u.set("engine_cut_pending", J::Bool(false));
+                let _file_lock = lock_file_for(&opts.users_file)?;
+                let mut fresh = load_users_file(&opts.users_file)?;
+                for u in fresh.iter_mut() {
+                    let name = u.get("name").map(|v| v.as_str().to_string()).unwrap_or_default();
+                    if cut_pending.contains(&name) {
+                        u.set("engine_cut_pending", J::Bool(false));
+                    }
                 }
-                store_users_file(&opts.users_file, &users)?;
+                store_users_file(&opts.users_file, &fresh)?;
             }
         }
     }
@@ -460,7 +495,8 @@ pub fn sync(opts: &SyncOpts) -> Result<J, String> {
         ("disabled_reason", u.get("disabled_reason").cloned().unwrap_or(J::Null)),
     ])).collect();
     Ok(obj(vec![
-        ("ok", J::Bool(true)),
+        ("ok", J::Bool(sync_errors.is_empty())),
+        ("errors", J::Arr(sync_errors.iter().map(|e| J::s(e)).collect())),
         ("engine_queried", J::Bool(queried)),
         ("singbox_v2ray_api", J::Str(match &sb_capability {
             Some(Ok(true)) => "present (with_v2ray_api); stats block generated".to_string(),
@@ -482,10 +518,10 @@ pub fn sync(opts: &SyncOpts) -> Result<J, String> {
 
 /// Panel hook: after a user mutation, regenerate engine configs when
 /// GAK_ENGINE_CONFIG (xray) / GAK_ENGINE_SINGBOX_CONFIG are set.
-pub fn regen_from_env(users_file: &Path) {
+pub fn regen_from_env(users_file: &Path) -> Result<bool, String> {
     let xray = std::env::var("GAK_ENGINE_CONFIG").ok().filter(|s| !s.is_empty());
     let sing = std::env::var("GAK_ENGINE_SINGBOX_CONFIG").ok().filter(|s| !s.is_empty());
-    if xray.is_none() && sing.is_none() { return; }
+    if xray.is_none() && sing.is_none() { return Ok(false); }
     let opts = SyncOpts {
         users_file: users_file.to_path_buf(),
         xray_config: xray.map(PathBuf::from),
@@ -506,9 +542,25 @@ pub fn regen_from_env(users_file: &Path) {
         // periodic engine-sync performs pending cuts.
         restart_cmd: None,
     };
-    if let Err(e) = sync(&opts) { eprintln!("engine config regen: {e}"); }
+    match sync(&opts) {
+        Ok(report) => regen_result(&report),
+        Err(e) => { eprintln!("engine config regen: {e}"); Err(e) }
+    }
 }
 
+/// GG-54/64: sync() reports partial failures inside an Ok report
+/// (ok:false + errors). Treating any Ok as "config applied" hid
+/// live-revocation/accounting failures behind a success response.
+pub fn regen_result(report: &J) -> Result<bool, String> {
+    if report.get("ok").map(|v| v.as_bool()).unwrap_or(false) {
+        Ok(true)
+    } else {
+        let errs: Vec<String> = report.get("errors").map(|e| e.as_arr().iter()
+            .map(|x| x.as_str().to_string()).collect()).unwrap_or_default();
+        Err(if errs.is_empty() { "engine sync reported failure".to_string() }
+            else { errs.join("; ") })
+    }
+}
 fn arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].as_str())
 }
@@ -632,6 +684,22 @@ mod tests {
         apply_stats(&mut users, &good, 1002);
         assert_eq!(users[0].get("used_bytes").unwrap().as_f64(), 1000.0);
     }
+    #[test] fn partial_counter_does_not_zero_other_baseline() {
+        // Only downlink valid, uplink malformed: the uplink baseline
+        // must survive, or the next good poll recounts all uplink.
+        let mut users = vec![user("ali", 0.0, 0)];
+        let good = parse_stats(r#"{"stat":[
+            {"name":"user>>>ali>>>traffic>>>downlink","value":"1000"},
+            {"name":"user>>>ali>>>traffic>>>uplink","value":"500"}]}"#).unwrap();
+        apply_stats(&mut users, &good, 1000);
+        assert_eq!(users[0].get("used_bytes").unwrap().as_f64(), 1500.0);
+        let partial = parse_stats(r#"{"stat":[
+            {"name":"user>>>ali>>>traffic>>>downlink","value":"1000"},
+            {"name":"user>>>ali>>>traffic>>>uplink","value":"garbage"}]}"#).unwrap();
+        apply_stats(&mut users, &partial, 1001);
+        apply_stats(&mut users, &good, 1002);
+        assert_eq!(users[0].get("used_bytes").unwrap().as_f64(), 1500.0);
+    }
     #[test] fn run_bounded_drains_large_output_without_deadlock() {
         // >64 KiB of stdout: reading only after exit would deadlock
         // on the pipe buffer until the timeout.
@@ -639,6 +707,14 @@ mod tests {
             .args(["-c", "head -c 300000 /dev/zero | tr '\\0' 'x'"]), 10).unwrap();
         assert!(out.status.success());
         assert_eq!(out.stdout.len(), 300000);
+    }
+    #[test] fn regen_result_never_hides_sync_failure() {
+        let ok = obj(vec![("ok", J::Bool(true)), ("errors", J::Arr(vec![]))]);
+        assert_eq!(regen_result(&ok), Ok(true));
+        let bad = obj(vec![("ok", J::Bool(false)),
+            ("errors", J::Arr(vec![J::s("live removal failed")]))]);
+        assert!(regen_result(&bad).unwrap_err().contains("live removal"));
+        assert!(regen_result(&obj(vec![])).is_err(), "missing ok is not success");
     }
     #[test] fn cut_pending_set_once_not_on_every_sync() {
         let mut users = vec![user("ali", 0.000001, 0), user("sara", 0.0, 0)];

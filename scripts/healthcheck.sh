@@ -9,6 +9,7 @@ if [ "${1:-}" = "--heal" ]; then
   bash "$(cd "$(dirname "$0")" && pwd)/autoheal.sh" || true
 fi
 FAIL=0
+INSTALLED=0
 pass() { printf 'PASS  %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*"; FAIL=$((FAIL + 1)); }
 skip() { printf 'SKIP  %s\n' "$*"; }
@@ -17,6 +18,7 @@ skip() { printf 'SKIP  %s\n' "$*"; }
 for s in x-ui sing-box xray grandgetta tor gak-mtproto gak-dns haproxy nginx; do
   if systemctl list-unit-files "$s.service" >/dev/null 2>&1 && \
      systemctl list-unit-files "$s.service" 2>/dev/null | grep -q "$s"; then
+    INSTALLED=$((INSTALLED + 1))
     systemctl is-active --quiet "$s" && pass "service $s active" || fail "service $s NOT active"
   else
     skip "service $s not installed"
@@ -61,6 +63,7 @@ if [ -f "$BASE/services.conf" ]; then
   while IFS='|' read -r name _command; do
     [ -z "$name" ] && continue
     case "$name" in \#*) continue ;; esac
+    INSTALLED=$((INSTALLED + 1))
     pidf="$BASE/run/$name.pid"; alive=0
     if [ -f "$pidf" ]; then
       read -r pid start < "$pidf" 2>/dev/null || pid=""
@@ -91,8 +94,16 @@ if ls "$BACKUP_DIR"/*.tar.gz.enc >/dev/null 2>&1; then
   NEWEST="$(ls -t "$BACKUP_DIR"/*.tar.gz.enc | head -1)"
   AGE_D=$(( ( $(date +%s) - $(stat -c %Y "$NEWEST") ) / 86400 ))
   [ "$AGE_D" -le 8 ] && pass "encrypted panel backup ${AGE_D}d old" || fail "encrypted panel backup ${AGE_D}d old — backup cron broken or passphrase missing in /etc/gak-panel/backup.env?"
+elif [ "$INSTALLED" -gt 0 ]; then
+  fail "no encrypted panel backup yet (set passphrase in /etc/gak-panel/backup.env mode 0600, run: gakctl.sh backup)"
 else
   skip "no encrypted panel backup yet (set passphrase in /etc/gak-panel/backup.env mode 0600, run: gakctl.sh backup)"
+fi
+
+# Nothing installed at all is NOT "all checks passed": a bare host
+# with sane clock/disk/RAM has no Grandgetta service to be healthy.
+if [ "$INSTALLED" -eq 0 ]; then
+  fail "no Grandgetta service installed (no system unit, no no-root services.conf entries) — nothing to call healthy"
 fi
 
 echo "----"

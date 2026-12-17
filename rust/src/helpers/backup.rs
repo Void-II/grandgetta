@@ -2,20 +2,26 @@
 //! encrypt-then-MAC). Split out of helpers.rs; behavior unchanged.
 use super::*;
 /// GG-03/GG-12: backup dirs 0700, archives 0600 regardless of umask.
-fn chmod_path(path: &Path, mode: u32) {
+/// GG-58: a chmod failure is an ERROR the caller must surface —
+/// backups hold secrets, so "archive written but world-readable"
+/// must never pass silently.
+fn chmod_path(path: &Path, mode: u32) -> Result<(), String> {
     #[cfg(unix)]
     { use std::os::unix::fs::PermissionsExt;
-      let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)); }
-    #[cfg(not(unix))] { let _ = (path, mode); }
+      std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+          .map_err(|e| format!("chmod {mode:o} {}: {e}", path.display())) }
+    #[cfg(not(unix))] { let _ = (path, mode); Ok(()) }
 }
 
 // ---------- gak_backup (tar.gz via system tar; sha256 native) ----------
 /// GG-13: enumeration errors are fatal, never silently skipped — a
 /// backup that quietly omitted an unreadable users.json or key file
 /// is worse than no backup, because it looks healthy.
-fn collect_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+fn collect_files(paths: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
     let mut out = Vec::new();
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut skipped_symlinks = Vec::new();
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>,
+            skipped: &mut Vec<PathBuf>) -> Result<(), String> {
         let rd = std::fs::read_dir(dir)
             .map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
         for e in rd {
@@ -24,8 +30,10 @@ fn collect_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
             let name = e.file_name().to_string_lossy().into_owned();
             // Never follow symlinks: a link inside a backed-up tree
             // must not pull files from outside it into the archive.
-            if p.is_symlink() { continue; }
-            if p.is_dir() && name != "__pycache__" && name != ".git" { walk(&p, out)?; }
+            // But skipping one SILENTLY makes an incomplete backup
+            // look complete — record it in the manifest + warn.
+            if p.is_symlink() { skipped.push(p); continue; }
+            if p.is_dir() && name != "__pycache__" && name != ".git" { walk(&p, out, skipped)?; }
             else if p.is_file() { out.push(p); }
         }
         Ok(())
@@ -35,10 +43,12 @@ fn collect_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
             return Err(format!("refusing to back up symlink {}", p.display()));
         }
         if p.is_file() { out.push(p.clone()); }
-        else if p.is_dir() { walk(p, &mut out)?; }
+        else if p.is_dir() { walk(p, &mut out, &mut skipped_symlinks)?; }
         else { return Err(format!("backup path does not exist: {}", p.display())); }
     }
-    out.sort(); out.dedup(); Ok(out)
+    out.sort(); out.dedup();
+    skipped_symlinks.sort(); skipped_symlinks.dedup();
+    Ok((out, skipped_symlinks))
 }
 fn stamp() -> String {
     // UTC stamp without chrono: days->date conversion
@@ -296,7 +306,7 @@ pub fn backup_run(args: &[String]) -> i32 {
                     _ => { eprintln!("--keep must be >= 1 (got {v}); nothing created"); return 2; }
                 },
             };
-            let files = match collect_files(&paths) {
+            let (files, skipped_symlinks) = match collect_files(&paths) {
                 Ok(f) => f,
                 Err(e) => { eprintln!("backup: {e} — aborting, no archive written"); return 1; }
             };
@@ -307,11 +317,19 @@ pub fn backup_run(args: &[String]) -> i32 {
             let out_arg = arg(args, "--out");
             let archive = match out_arg {
                 Some(o) if o.ends_with(".tar.gz") || o.ends_with(".tgz") => PathBuf::from(o),
-                Some(o) => { let _ = std::fs::create_dir_all(o); chmod_path(Path::new(o), 0o700);
-                    PathBuf::from(o).join(format!("gak-backup-{}.tar.gz", stamp())) }
+                Some(o) => { let _ = std::fs::create_dir_all(o);
+                    if let Err(e) = chmod_path(Path::new(o), 0o700) {
+                        eprintln!("backup: {e} — aborting, no archive written"); return 1;
+                    }
+                    PathBuf::from(o).join(format!("gak-backup-{}-{}-{}.tar.gz",
+                        stamp(), std::process::id(), token_urlsafe(6))) }
                 None => { let d = expand_home("~/gak-backups");
-                    let _ = std::fs::create_dir_all(&d); chmod_path(&d, 0o700);
-                    d.join(format!("gak-backup-{}.tar.gz", stamp())) }
+                    let _ = std::fs::create_dir_all(&d);
+                    if let Err(e) = chmod_path(&d, 0o700) {
+                        eprintln!("backup: {e} — aborting, no archive written"); return 1;
+                    }
+                    d.join(format!("gak-backup-{}-{}-{}.tar.gz",
+                        stamp(), std::process::id(), token_urlsafe(6))) }
             };
             // Stage in a private dir; any copy failure aborts the whole
             // backup instead of silently producing an incomplete archive.
@@ -352,9 +370,17 @@ pub fn backup_run(args: &[String]) -> i32 {
                     ("sha256", J::s(&digest)), ("size", J::Num(size as f64)),
                     ("mode", J::Num(mode as f64))]));
             }
+            if !skipped_symlinks.is_empty() {
+                eprintln!("backup: WARNING {} symlink(s) NOT followed and NOT in the archive (recorded in manifest skipped_symlinks): {}",
+                    skipped_symlinks.len(),
+                    skipped_symlinks.iter().map(|p| p.display().to_string())
+                        .collect::<Vec<_>>().join(", "));
+            }
             let manifest = obj(vec![("created", J::s(&stamp())),
                 ("host", J::s(std::fs::read_to_string("/etc/hostname").unwrap_or_default().trim())),
-                ("tool", J::s("grandgetta backup (rust)")), ("files", J::Arr(man_files))]);
+                ("tool", J::s("grandgetta backup (rust)")), ("files", J::Arr(man_files)),
+                ("skipped_symlinks", J::Arr(skipped_symlinks.iter()
+                    .map(|p| J::s(&p.to_string_lossy())).collect()))]);
             if let Err(e) = std::fs::write(stage.join("gak-manifest.json"), manifest.render()) {
                 eprintln!("backup: manifest write failed: {e}");
                 let _ = std::fs::remove_dir_all(&stage);
@@ -381,11 +407,18 @@ pub fn backup_run(args: &[String]) -> i32 {
                 { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
                 opts.open(path).is_ok()
             };
-            if !precreate_private(&archive) {
+            let work_name = format!(".tmp-{}-{}-{}", std::process::id(), token_urlsafe(9),
+                archive.file_name().map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "backup.tar.gz".into()));
+            let work_archive = archive.parent()
+                .map(|d| d.join(&work_name)).unwrap_or_else(|| PathBuf::from(&work_name));
+            if !precreate_private(&work_archive) {
                 let _ = std::fs::remove_dir_all(&stage);
-                eprintln!("backup: cannot create {} privately", archive.display());
+                eprintln!("backup: cannot create {} privately", work_archive.display());
                 return 1;
             }
+            let dest_archive = archive.clone();
+            let archive = work_archive;
             let tar_ok = std::process::Command::new("tar").args(["-czf"]).arg(&archive)
                 .arg("-C").arg(&stage).arg(".")
                 .status().map(|s| s.success()).unwrap_or(false);
@@ -394,8 +427,10 @@ pub fn backup_run(args: &[String]) -> i32 {
                 let _ = std::fs::remove_file(&archive);
                 eprintln!("tar create failed"); return 1;
             }
-            chmod_path(&archive, 0o600);
-            if let Some(parent) = archive.parent() { chmod_path(parent, 0o700); }
+            if let Err(e) = chmod_path(&archive, 0o600) {
+                let _ = std::fs::remove_file(&archive);
+                eprintln!("backup: {e} — archive removed"); return 1;
+            }
             let mut final_path = archive.clone();
             if let Some(pass) = &encrypt_pass {
                 let enc = PathBuf::from(format!("{}.enc", archive.display()));
@@ -441,7 +476,10 @@ pub fn backup_run(args: &[String]) -> i32 {
                     eprintln!("backup MAC failed; archive removed"); return 1;
                 }
                 let _ = std::fs::remove_file(&archive);
-                chmod_path(&enc, 0o600);
+                if let Err(e) = chmod_path(&enc, 0o600) {
+                    let _ = std::fs::remove_file(&enc);
+                    eprintln!("backup: {e} — archive removed"); return 1;
+                }
                 final_path = enc;
             }
             // GG-12: verify the NEW archive before pruning anything —
@@ -450,6 +488,19 @@ pub fn backup_run(args: &[String]) -> i32 {
             if backup_verify(&final_path, true) != 0 {
                 eprintln!("backup: new archive failed verification; old backups kept, new archive left at {} for inspection", final_path.display());
                 return 1;
+            }
+            // Publish atomically now that the archive is verified.
+            let dest_final = if encrypt_pass.is_some() {
+                PathBuf::from(format!("{}.enc", dest_archive.display()))
+            } else {
+                dest_archive.clone()
+            };
+            if dest_final != final_path {
+                if let Err(e) = std::fs::rename(&final_path, &dest_final) {
+                    eprintln!("backup: cannot publish {} -> {}: {e}", final_path.display(), dest_final.display());
+                    return 1;
+                }
+                final_path = dest_final;
             }
             println!("backup: {} ({} files)", final_path.display(), files.len());
             if let Some(dir) = final_path.parent() {
@@ -474,6 +525,12 @@ pub fn backup_run(args: &[String]) -> i32 {
         Some("restore") => {
             let archive = match args.get(2) { Some(a) => PathBuf::from(a),
                 None => { eprintln!("usage: grandgetta backup restore ARCHIVE [--target-prefix DIR] [--dry-run] [--yes]"); return 2; } };
+            // Serialize restores (same archive): two concurrent
+            // applies would interleave file replaces.
+            let _restore_lock = match lock_file_for(&archive) {
+                Ok(l) => l,
+                Err(e) => { eprintln!("restore: {e}"); return 1; }
+            };
             if backup_verify(&archive, true) != 0 {
                 eprintln!("refusing to restore an unverified archive"); return 1;
             }
@@ -513,7 +570,7 @@ pub fn backup_run(args: &[String]) -> i32 {
                     let snap = expand_home(&format!("~/gak-backups/pre-restore-{}.tar.gz", stamp()));
                     if let Some(p) = snap.parent() {
                         std::fs::create_dir_all(p).map_err(|e| format!("pre-restore backup dir: {e}"))?;
-                        chmod_path(p, 0o700);
+                        chmod_path(p, 0o700)?;
                     }
                     // Pre-create 0600: the snapshot holds the same
                     // secrets as the files it protects.
@@ -536,7 +593,7 @@ pub fn backup_run(args: &[String]) -> i32 {
                         let _ = std::fs::remove_file(&snap);
                         return Err("pre-restore safety backup FAILED — restore aborted, nothing overwritten".into());
                     }
-                    chmod_path(&snap, 0o600);
+                    chmod_path(&snap, 0o600)?;
                     println!("safety snapshot: {}", snap.display());
                     snap_path = Some(snap);
                 }
@@ -564,7 +621,29 @@ pub fn backup_run(args: &[String]) -> i32 {
                         #[cfg(not(unix))]
                         let _ = mode;
                         touched.push((dest.clone(), *existed));
-                        std::fs::copy(tmp.join(arc), dest).map_err(|e| e.to_string())?;
+                        // Atomic per-file replace: copying in place
+                        // truncates the live file first, so a kill
+                        // mid-copy leaves a torn DB/config. Stage in
+                        // the same directory, fsync, rename.
+                        {
+                            let parent = dest.parent().map(|p| p.to_path_buf())
+                                .unwrap_or_else(|| PathBuf::from("."));
+                            let tmp_dest = parent.join(format!(".restore-{}-{}",
+                                std::process::id(), token_urlsafe(9)));
+                            let staged = (|| -> Result<(), String> {
+                                std::fs::copy(tmp.join(arc), &tmp_dest)
+                                    .map_err(|e| e.to_string())?;
+                                let f = std::fs::File::open(&tmp_dest)
+                                    .map_err(|e| e.to_string())?;
+                                f.sync_all().map_err(|e| e.to_string())?;
+                                drop(f);
+                                std::fs::rename(&tmp_dest, dest).map_err(|e| e.to_string())
+                            })();
+                            if let Err(e) = staged {
+                                let _ = std::fs::remove_file(&tmp_dest);
+                                return Err(e);
+                            }
+                        }
                         #[cfg(unix)]
                         {
                             use std::os::unix::fs::PermissionsExt;
@@ -575,8 +654,12 @@ pub fn backup_run(args: &[String]) -> i32 {
                                 .any(|k| dest.to_string_lossy().contains(k));
                             let fallback = if sensitive { 0o600 }
                                 else if arc.ends_with(".sh") { 0o755 } else { 0o644 };
-                            let _ = std::fs::set_permissions(dest,
-                                std::fs::Permissions::from_mode(mode.unwrap_or(fallback)));
+                            // GG-58: failing to restore a restrictive
+                            // mode must fail the restore (rollback),
+                            // not leave a secret file world-readable.
+                            std::fs::set_permissions(dest,
+                                std::fs::Permissions::from_mode(mode.unwrap_or(fallback)))
+                                .map_err(|e| format!("chmod {}: {e}", dest.display()))?;
                         }
                     }
                     Ok(())
@@ -638,3 +721,23 @@ pub fn backup_run(args: &[String]) -> i32 {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn chmod_failure_is_an_error_not_silence() {
+        // GG-58: chmod on a missing path must surface as Err so
+        // callers abort instead of leaving secrets world-readable.
+        assert!(chmod_path(Path::new("/nonexistent-gg-dir/x"), 0o600).is_err());
+        let dir = std::env::temp_dir().join(format!("gg-chmod-{}-{}",
+            std::process::id(), token_urlsafe(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(chmod_path(&dir, 0o700).is_ok());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

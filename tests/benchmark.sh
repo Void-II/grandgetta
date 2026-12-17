@@ -289,7 +289,7 @@ core_row() { # label, finder-names..., measure-function
 mem_total_kib="$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null)"
 cpu_count="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo unknown)"
 echo "Grandgetta benchmark, measured $(date -u +%FT%TZ) on $(uname -srm), ${cpu_count} CPU(s), MemTotal ${mem_total_kib:-unknown} KiB."
-echo "Idle RSS is VmRSS from /proc after 1s idle on loopback. Loopback health timing is not proxy throughput."
+echo "Idle RSS is VmRSS from /proc after 1s idle on loopback. Loopback panel-http health timing is not proxy throughput and not tunnel-traffic."
 echo
 echo "| Component | Binary size | Idle RSS | Startup | Notes |"
 echo "|---|---|---|---|---|"

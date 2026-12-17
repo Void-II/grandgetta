@@ -142,7 +142,9 @@ $ok = $false
 foreach ($i in 1..15) {
     try {
         $h = Invoke-RestMethod "http://127.0.0.1:$Port/api/health" -TimeoutSec 2
-        if ($h.ok) { $ok = $true; break }
+        # Panel liveness, not VPN health (detail ok is honest:
+        # false until an engine+config actually pass).
+        if ($h.ok -or $h.panel -eq "running") { $ok = $true; break }
     } catch { Start-Sleep -Milliseconds 700 }
 }
 if ($ok) { Write-Host "Health check OK: http://127.0.0.1:$Port/api/health" }
