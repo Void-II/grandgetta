@@ -84,10 +84,17 @@ jobs:
           cat > /tmp/release-notes.md <<EOF
           Grandgetta ${tag} — fully free, smart, multilayer proxy/VPN panel by Gak. GPL-3.0-or-later, fully free personal and commercial. Install: see README; installer verifies SHA256SUMS.txt and refuses unverified downloads. Verify: sha256sum -c SHA256SUMS.txt and gh attestation verify grandgetta-${ver}-linux-x86_64 --repo tastk90/grandgetta. Full changelog: CHANGELOG.md.
           EOF
-          # Never silently replace published assets: if the release
-          # already exists, fail loudly instead of clobbering it.
+          # Never replace published assets. Recovery path: if the
+          # release exists but has zero assets (manual release created
+          # before the workflow ran), upload the attested assets to it.
           if gh release view "$tag" >/dev/null 2>&1; then
-            echo "release $tag already exists — refusing to replace published assets"
-            exit 1
+            count="$(gh release view "$tag" --json assets --jq '.assets | length')"
+            if [ "$count" != "0" ]; then
+              echo "release $tag already has $count assets — refusing to replace published assets"
+              exit 1
+            fi
+            echo "release $tag exists with no assets — uploading attested assets"
+            gh release upload "$tag" dist/*
+            exit 0
           fi
           gh release create "$tag" dist/* --title "Grandgetta $tag — The Stabilization Release" --notes-file /tmp/release-notes.md
