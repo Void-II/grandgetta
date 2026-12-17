@@ -680,6 +680,7 @@ fn tcp_check(target: &str) -> String {
 }
 
 // ---------- panel HTTP server (std only, fixed pool + static cache) ----------
+type CachedAsset = (Arc<Vec<u8>>, Option<Arc<Vec<u8>>>, String);
 type Cache = Arc<Mutex<HashMap<String, (std::time::SystemTime, Arc<Vec<u8>>, Option<Arc<Vec<u8>>>, String)>>>;
 // --- gzip (DEFLATE fixed-Huffman, std only): static UI is font-heavy;
 // compressing once and caching the Arc cuts wire bytes ~30-70% with
@@ -746,18 +747,17 @@ fn gzip(data: &[u8]) -> Vec<u8> {
     };
     let mut i = 0;
     while i < data.len() {
-        let (mut best_len, mut best_dist) = find(&table, &prev, i);
+        let (mut best_len, best_dist) = find(&table, &prev, i);
         if i + 3 <= data.len() {
             let h = hash(data, i);
             prev[i] = table[h];
             table[h] = i;
         }
         // Lazy: a longer match starting one byte later wins.
-        if best_len >= 3 && best_len < 258 && i + 1 < data.len() {
+        if (3..258).contains(&best_len) && i + 1 < data.len() {
             let (next_len, _) = find(&table, &prev, i + 1);
             if next_len > best_len { best_len = 0; }
         }
-        let _ = &mut best_dist;
         if best_len >= 3 {
             let li = (0..29).rev().find(|&k| LEN_BASE[k] as usize <= best_len).unwrap();
             w.lit(257 + li as u16);
@@ -1320,7 +1320,7 @@ fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
     Ok(())
 }
 fn cached(cache: &Cache, key: &str, path: &Path)
-    -> Option<(Arc<Vec<u8>>, Option<Arc<Vec<u8>>>, String)> {
+    -> Option<CachedAsset> {
     // Revalidate by mtime so a UI update is served without a panel restart.
     let meta = std::fs::metadata(path).ok()?;
     let mtime = meta.modified().ok()?;
