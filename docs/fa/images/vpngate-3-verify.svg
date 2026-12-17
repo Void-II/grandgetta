@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="760" viewBox="0 0 1400 760" font-family="Vazirmatn,Tahoma,sans-serif">
+<rect width="1400" height="760" fill="#F3F5EF"/>
+<rect x="40" y="36" width="1320" height="114" rx="28" fill="#173F3B"/>
+<text x="700" y="92" font-size="44" font-weight="bold" fill="#D6E66A" text-anchor="middle">قبل از گفتن «خانگی» چک کن</text>
+<text x="700" y="132" font-size="25" fill="#fff" text-anchor="middle">هر سه مورد باید درست باشد</text>
+<rect x="954" y="300" width="406" height="240" rx="26" fill="#FFFFFF" stroke="#C8D2C8" stroke-width="3"/>
+<text x="1157" y="358" font-size="34" font-weight="bold" fill="#202A27" text-anchor="middle">آی‌پی خروجی ✓</text>
+<text x="1157" y="418" font-size="26" fill="#5A6963" text-anchor="middle">کشورش همان است که</text>
+<text x="1157" y="462" font-size="26" fill="#5A6963" text-anchor="middle">روی کانفیگ نوشته‌ای؟</text>
+<path d="M 946 420 L 912 420" stroke="#173F3B" stroke-width="8"/><path d="M 904 420 l 28 -17 v 34 z" fill="#173F3B"/>
+<rect x="498" y="300" width="406" height="240" rx="26" fill="#E8F2DC" stroke="#C8D2C8" stroke-width="3"/>
+<text x="701" y="358" font-size="34" font-weight="bold" fill="#202A27" text-anchor="middle">اینترنت خانگی ✓</text>
+<text x="701" y="418" font-size="26" fill="#5A6963" text-anchor="middle">ISP خانگی و</text>
+<text x="701" y="462" font-size="26" fill="#5A6963" text-anchor="middle">hosting=false ؟</text>
+<path d="M 490 420 L 456 420" stroke="#173F3B" stroke-width="8"/><path d="M 448 420 l 28 -17 v 34 z" fill="#173F3B"/>
+<rect x="42" y="300" width="406" height="240" rx="26" fill="#FFFFFF" stroke="#C8D2C8" stroke-width="3"/>
+<text x="245" y="358" font-size="34" font-weight="bold" fill="#202A27" text-anchor="middle">ترافیک واقعی ✓</text>
+<text x="245" y="418" font-size="26" fill="#5A6963" text-anchor="middle">سایت مقصد واقعاً</text>
+<text x="245" y="462" font-size="26" fill="#5A6963" text-anchor="middle">از تونل باز می‌شود؟</text>
+<rect x="180" y="600" width="1040" height="90" rx="22" fill="#FFFFFF" stroke="#D99A47" stroke-width="3"/>
+<text x="700" y="657" font-size="29" fill="#202A27" text-anchor="middle">یکی غلط بود؟ برچسب «خانگی» نزن؛ داوطلب دیگری انتخاب کن.</text></svg>

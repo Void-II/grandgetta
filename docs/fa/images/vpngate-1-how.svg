@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="760" viewBox="0 0 1400 760" font-family="Vazirmatn,Tahoma,sans-serif">
+<rect width="1400" height="760" fill="#F3F5EF"/>
+<rect x="40" y="36" width="1320" height="114" rx="28" fill="#173F3B"/>
+<text x="700" y="92" font-size="44" font-weight="bold" fill="#D6E66A" text-anchor="middle">VPNGate چطور کار می‌کند؟</text>
+<text x="700" y="132" font-size="25" fill="#fff" text-anchor="middle">ترافیک از خانهٔ یک داوطلب واقعی رد می‌شود</text>
+<rect x="1068" y="300" width="292" height="240" rx="26" fill="#FFFFFF" stroke="#C8D2C8" stroke-width="3"/>
+<text x="1214" y="358" font-size="34" font-weight="bold" fill="#202A27" text-anchor="middle">تو</text>
+<text x="1214" y="418" font-size="26" fill="#5A6963" text-anchor="middle">با کانفیگ Grandgetta</text>
+<text x="1214" y="462" font-size="26" fill="#5A6963" text-anchor="middle">وصل می‌شوی</text>
+<path d="M 1060 420 L 1026 420" stroke="#173F3B" stroke-width="8"/><path d="M 1018 420 l 28 -17 v 34 z" fill="#173F3B"/>
+<rect x="726" y="300" width="292" height="240" rx="26" fill="#FFFFFF" stroke="#C8D2C8" stroke-width="3"/>
+<text x="872" y="358" font-size="34" font-weight="bold" fill="#202A27" text-anchor="middle">سرور Grandgetta</text>
+<text x="872" y="418" font-size="26" fill="#5A6963" text-anchor="middle">ترافیک را می‌گیرد</text>
+<text x="872" y="462" font-size="26" fill="#5A6963" text-anchor="middle">و جلو می‌فرستد</text>
+<path d="M 718 420 L 684 420" stroke="#173F3B" stroke-width="8"/><path d="M 676 420 l 28 -17 v 34 z" fill="#173F3B"/>
+<rect x="384" y="300" width="292" height="240" rx="26" fill="#E8F2DC" stroke="#C8D2C8" stroke-width="3"/>
+<text x="530" y="358" font-size="34" font-weight="bold" fill="#202A27" text-anchor="middle">خانهٔ داوطلب</text>
+<text x="530" y="418" font-size="26" fill="#5A6963" text-anchor="middle">کامپیوتر روشن در ژاپن</text>
+<text x="530" y="462" font-size="26" fill="#5A6963" text-anchor="middle">کره، کانادا یا…</text>
+<path d="M 376 420 L 342 420" stroke="#173F3B" stroke-width="8"/><path d="M 334 420 l 28 -17 v 34 z" fill="#173F3B"/>
+<rect x="42" y="300" width="292" height="240" rx="26" fill="#173F3B" stroke="#C8D2C8" stroke-width="3"/>
+<text x="188" y="358" font-size="34" font-weight="bold" fill="#D6E66A" text-anchor="middle">سایت مقصد</text>
+<text x="188" y="418" font-size="26" fill="#D6E66A" text-anchor="middle">آی‌پی خانهٔ داوطلب</text>
+<text x="188" y="462" font-size="26" fill="#D6E66A" text-anchor="middle">را می‌بیند</text>
+<rect x="180" y="600" width="1040" height="90" rx="22" fill="#FFFFFF" stroke="#D99A47" stroke-width="3"/>
+<text x="700" y="657" font-size="29" fill="#202A27" text-anchor="middle">سایت فکر می‌کند از یک خانه وصل شده‌ای، نه از دیتاسنتر.</text></svg>
