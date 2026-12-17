@@ -12,7 +12,11 @@
 //! they never fall back to a direct exit.
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// Serializes enable/test/disable/remove (audit: races).
+static OP_LOCK: Mutex<()> = Mutex::new(());
 
 use crate::helpers::{obj, parse_json, J};
 
@@ -120,14 +124,19 @@ fn which(name: &str) -> Option<PathBuf> {
 fn dir(root: &Path) -> PathBuf { root.join("proxy") }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::write(path, bytes)?;
+    // Permissions BEFORE any secret byte is written.
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
+    let mut f = opts.open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path,
-            std::fs::Permissions::from_mode(0o600));
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    Ok(())
+    f.write_all(bytes)
 }
 
 fn save_state(root: &Path, state: &J) {
@@ -178,24 +187,23 @@ fn test_exit(root: &Path, p: &Proxy) -> Result<J, String> {
     let out = Command::new(&curl)
         .args(["-fsS", "--max-time", "20", "-K",
                cfg_path.to_str().unwrap_or(""),
-               "http://ip-api.com/json/?fields=status,countryCode,isp,org,hosting,proxy,query"])
+               "https://api.ipapi.is/"])
         .output().map_err(|e| format!("curl failed: {e}"))?;
     let latency_ms = started.elapsed().as_millis() as f64;
     if !out.status.success() {
         return Err(format!("proxy test failed (curl exit {:?}): proxy unreachable, wrong credentials, or blocked",
             out.status.code()));
     }
-    let j = parse_json(&String::from_utf8_lossy(&out.stdout))
-        .map_err(|_| "exit check returned invalid data".to_string())?;
-    if j.get("status").map(|v| v.as_str()) != Some("success") {
-        return Err("exit check failed at ip-api".into());
-    }
+    // HTTPS only: plain HTTP let the proxy forge the exit answer.
+    let (exit_ip, isp, hosting, exit_country) =
+        crate::vpngate::parse_exit(&String::from_utf8_lossy(&out.stdout))
+            .ok_or("exit check returned invalid data")?;
     Ok(obj(vec![
-        ("exit_ip", J::s(j.get("query").map(|v| v.as_str()).unwrap_or(""))),
-        ("exit_country", J::s(j.get("countryCode").map(|v| v.as_str()).unwrap_or(""))),
-        ("isp", J::s(j.get("isp").map(|v| v.as_str()).unwrap_or(""))),
-        ("hosting", J::Bool(j.get("hosting").map(|v| v.as_bool()).unwrap_or(true))),
-        ("detected_proxy", J::Bool(j.get("proxy").map(|v| v.as_bool()).unwrap_or(false))),
+        ("exit_ip", J::s(&exit_ip)),
+        ("exit_country", J::s(&exit_country)),
+        ("isp", J::s(&isp)),
+        ("hosting", J::Bool(hosting)),
+        ("detected_proxy", J::Bool(false)),
         ("latency_ms", J::Num(latency_ms)),
     ]))
 }
@@ -255,10 +263,13 @@ fn enable(root: &Path, body: &str) -> Result<String, (u16, String)> {
         ("password", J::s(&p.password)),
         ("expected_country", J::s(&country)),
         ("ad_label", J::s(ad_label)),
-        ("kill_switch", J::Bool(true)),
-        ("scope", J::s("selected_configs_only")),
-        ("routing", J::s("proxy_only_never_direct")),
-        ("dns", J::s("through_proxy_only")),
+        // Honest: outbound template only, engine routing is not
+        // auto-wired, so no kill-switch claim is made.
+        ("kill_switch", J::Bool(false)),
+        ("kill_switch_proven", J::Bool(false)),
+        ("scope", J::s("outbound_template_not_routed")),
+        ("routing", J::s("not_routed_to_configs_yet")),
+        ("dns", J::s("socks5h_remote_dns_in_test")),
         ("residential", J::Bool(false)),
     ]);
     match test_exit(root, &p) {
@@ -293,6 +304,7 @@ fn enable(root: &Path, body: &str) -> Result<String, (u16, String)> {
 
 pub fn api(root: &Path, method: &str, path: &str, body: &str)
     -> Result<String, (u16, String)> {
+    let _guard = if method == "GET" { None } else { Some(OP_LOCK.lock().unwrap()) };
     match (method, path) {
         ("GET", "/api/proxy") => Ok(status_json(root)),
         ("POST", "/api/proxy/enable") => enable(root, body),
