@@ -102,3 +102,5 @@ Grandgetta is for.
   you have not verified yourself.
 
 > Also automatic inside the panel: [VPNGate guide and technical docs](vpngate.md) — ⭐ star Grandgetta on GitHub if it helps you.
+
+> Have a SOCKS5 or HTTP proxy? [Proxy guide](proxy.md) — tested and verified automatically inside the panel.

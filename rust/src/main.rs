@@ -25,6 +25,7 @@ mod service;
 mod update;
 mod traffic;
 mod vpngate;
+mod proxy;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -1345,12 +1346,17 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                 }
             }
         }
-    } else if path == "/api/vpngate" || path.starts_with("/api/vpngate/") {
+    } else if path == "/api/vpngate" || path.starts_with("/api/vpngate/")
+        || path == "/api/proxy" || path.starts_with("/api/proxy/") {
         if method == "POST" && !json_content_type(req) {
             ("415 Unsupported Media Type", "application/json",
              Arc::new(b"{\"error\":\"send Content-Type: application/json\"}".to_vec()), "no-store")
         } else {
-            match vpngate::api(root, method, path, body) {
+            match if path.starts_with("/api/proxy") {
+                proxy::api(root, method, path, body)
+            } else {
+                vpngate::api(root, method, path, body)
+            } {
                 Ok(j) => ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store"),
                 Err((code, e)) => {
                     let mut m = String::from("{\"error\":\"");
