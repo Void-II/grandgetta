@@ -1074,9 +1074,6 @@ fn users_path(root: &Path) -> PathBuf {
     if let Ok(p) = std::env::var("GAK_USERS_FILE") { return PathBuf::from(p); }
     root.parent().map(|d| d.join("users.json")).unwrap_or_else(|| root.join("users.json"))
 }
-fn load_users(root: &Path) -> Vec<helpers::J> {
-    load_users_checked(root).unwrap_or_default()
-}
 // Scale cache: parsing a 1M-user users.json on every token check /
 // list request is the bottleneck. Cache the parsed vec plus
 // token-hash and name indexes, keyed by (path, len, mtime); any
