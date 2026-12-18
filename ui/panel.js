@@ -706,6 +706,68 @@ function proxySection() {
 }
 proxySection();
 
+// --- GrandBridge: standard upstream exits (Firefox/Tor/WARP/SSH/
+// VPNGate/WebRTC/HTTP/SOCKS5), ultra-light, OFF by default ---
+function bridgeSection() {
+  if (!dashboard || byId("bridge")) return;
+  const box = element("section", "", "card");
+  box.id = "bridge";
+  const title = element("h2", "خروجی‌های بالادستی (GrandBridge)");
+  const hint = element("p", "هر منبع اتصال یک «خروجی استاندارد» می‌شود: Firefox VPN، Tor، WARP، SSH، VPNGate، WebRTC، HTTP یا SOCKS5. برای هر گروه کاربر خروجی جدا بگذار؛ انتخاب برای هر کاربر ثابت می‌ماند. محدودیت واقعی: Firefox فقط TCP و پورت‌های وب (۸۰/۴۴۳/۸۰۸۰/۸۴۴۳) است و UDP ندارد، Tor هم UDP ندارد؛ DNS فقط از بالادستی حل می‌شود و اگر خروجی سالم نباشد مسیر بسته می‌شود و مستقیم نمی‌رود. پیش‌فرض خاموش است و وقتی خاموش است هیچ رم و CPU اضافه‌ای مصرف نمی‌کند. مسیریابی کانفیگ‌های کاربران به این خروجی‌ها هنوز اثبات نشده است.");
+  const mk = (label, input) => { const w = element("div", "", "field");
+    w.append(element("label", label), input); return w; };
+  const enabled = document.createElement("input"); enabled.type = "checkbox"; enabled.id = "bridge-enabled";
+  const allowDirect = document.createElement("input"); allowDirect.type = "checkbox"; allowDirect.id = "bridge-allow-direct";
+  const kind = document.createElement("select"); kind.id = "bridge-kind";
+  [["firefox", "Firefox VPN (فقط وب، بدون UDP)"], ["tor", "Tor (بدون UDP)"],
+   ["warp", "WARP"], ["ssh", "SSH (بدون UDP)"], ["vpngate", "VPNGate"],
+   ["webrtc", "WebRTC (آزمایشی)"], ["http", "HTTP Proxy"], ["socks5", "SOCKS5"]]
+    .forEach(([v, n]) => { const o = element("option", n); o.value = v; kind.append(o); });
+  const label = document.createElement("input"); label.id = "bridge-label";
+  label.placeholder = "نام خروجی، مثل firefox-de";
+  const host = document.createElement("input"); host.id = "bridge-host";
+  host.placeholder = "127.0.0.1"; host.dir = "ltr";
+  const num = (id, val) => { const i = document.createElement("input");
+    i.type = "number"; i.id = id; i.value = val; i.min = "0"; return i; };
+  const port = num("bridge-port", 1080);
+  const group = num("bridge-group", 0);
+  const quota = num("bridge-quota", 50000);
+  const status = element("p", "وضعیت: —"); status.id = "bridge-status";
+  const btn = (text, fn) => { const b = element("button", text, "btn"); b.type = "button";
+    b.addEventListener("click", () => fn().then(show, poll)); return b; };
+  const save = btn("ذخیرهٔ ماژول", () => vpngatePost("/api/bridge/admin", {
+    enabled: enabled.checked, allow_direct: allowDirect.checked,
+  }));
+  const add = btn("افزودن و تست خروجی", () => vpngatePost("/api/bridge/exit", {
+    kind: kind.value, label: label.value.trim(), host: host.value.trim(),
+    port: Number(port.value), group: Number(group.value),
+    quota_mb: Number(quota.value),
+  }));
+  const probe = btn("تست سلامت همه", () => vpngatePost("/api/bridge/probe", {}));
+  const show = (data) => {
+    const v = data?.bridge || data;
+    if (!v || typeof v !== "object" || !("exits" in v)) { poll(); return; }
+    enabled.checked = !!v.enabled;
+    allowDirect.checked = !!v.allow_direct;
+    const rows = (v.exits || []).map((e) =>
+      `${e.label} (${e.kind}) گروه ${faNum(e.group)} — ${e.healthy ? "سالم ✅" : "ناسالم ❌"}${e.last_error ? " · " + e.last_error : ""}`);
+    status.textContent = "وضعیت: " + (v.enabled ? "روشن" : "خاموش")
+      + ` — ${faNum(v.healthy_count)} خروجی سالم از ${faNum((v.exits || []).length)}`
+      + (rows.length ? " · " + rows.join(" | ") : " · هنوز خروجی‌ای نیست");
+  };
+  const poll = () => request("/api/bridge").then(show, () => {});
+  const grid = element("div", "", "form-grid");
+  grid.append(mk("روشن", enabled), mk("اجازهٔ مستقیم هنگام خطا (خطرناک)", allowDirect),
+    mk("نوع منبع", kind), mk("نام خروجی", label), mk("میزبان آداپتر", host),
+    mk("پورت", port), mk("گروه (۰ = همه)", group), mk("سهمیه (مگابایت)", quota));
+  const actions = element("div", "", "row");
+  actions.append(save, add, probe);
+  box.append(title, hint, grid, actions, status);
+  document.getElementById("proxy-slot")?.append(box);
+  poll();
+}
+bridgeSection();
+
 // --- Charts & stats (real API data only) ---
 function chartsSection() {
   if (!dashboard || byId("charts")) return;
