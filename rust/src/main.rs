@@ -1916,7 +1916,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                  Arc::new(b"{\"error\":\"unauthorized\"}".to_vec()), "no-store")
             }
         }
-    } else if !matches!(path, "/api/health" | "/" | "/admin" | "/panel.js" | "/session.js" | "/panel.css" | "/panel-v27.css" | "/preview.html" | "/subscription.html" | "/note.js" | "/ads.js" | "/qr.js" | "/sub.css" | "/api/note" | "/api/note/click" | "/api/note/report" | "/api/ads" | "/api/ads/click" | "/api/ads/report")
+    } else if !matches!(path, "/api/health" | "/" | "/admin" | "/panel.js" | "/session.js" | "/panel.css" | "/panel-v27.css" | "/preview.html" | "/subscription.html" | "/note.js" | "/ads.js" | "/qr.js" | "/sub.css" | "/api/note" | "/api/note/click" | "/api/note/report" | "/api/note/pic" | "/api/ads" | "/api/ads/click" | "/api/ads/report" | "/api/ads/pic")
         && !authorized(req, token)
         && !(matches!(path, "/api/configs15" | "/api/me")
              && bearer_token(req).and_then(|t| user_by_token(root, &t)).is_some()) {
@@ -1976,6 +1976,20 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                     (if code == 404 { "404 Not Found" } else { "400 Bad Request" },
                      "application/json", Arc::new(m.into_bytes()), "no-store")
                 }
+            }
+        }
+    } else if path == "/api/note/pic" || path == "/api/ads/pic" {
+        // Sponsor image, locally hosted by default (ads::pic):
+        // visitors load it from this origin, never from the image
+        // host, unless the admin explicitly opted into external.
+        match ads::pic(root) {
+            Ok((bytes, kind)) => ("200 OK", kind, Arc::new(bytes),
+                "public, max-age=86400"),
+            Err((code, e)) => {
+                let mut m = String::from("{\"error\":\"");
+                esc_into(&mut m, &e); m.push_str("\"}");
+                (if code == 404 { "404 Not Found" } else { "502 Bad Gateway" },
+                 "application/json", Arc::new(m.into_bytes()), "no-store")
             }
         }
     } else if path == "/api/ads" || path.starts_with("/api/ads/")

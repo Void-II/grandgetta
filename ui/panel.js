@@ -488,11 +488,13 @@ function adsSection() {
   const starts = document.createElement("input"); starts.type = "datetime-local"; starts.id = "ad-starts";
   const ends = document.createElement("input"); ends.type = "datetime-local"; ends.id = "ad-ends";
   const sponsors = document.createElement("textarea"); sponsors.id = "note-sponsors"; sponsors.rows = 4;
-  sponsors.placeholder = "هر خط یک اسپانسر: نام | متن | لینک https (حداکثر ۱۰، چرخشی)";
+  sponsors.placeholder = "هر خط یک اسپانسر: نام | متن | لینک https | عکس https (حداکثر ۱۰، چرخشی)";
   const rotateH = document.createElement("input"); rotateH.type = "number"; rotateH.min = "1"; rotateH.max = "24"; rotateH.value = "1";
   const freeGb = document.createElement("input"); freeGb.type = "number"; freeGb.min = "0"; freeGb.placeholder = "۱۰۰";
   const freeDays = document.createElement("input"); freeDays.type = "number"; freeDays.min = "0"; freeDays.placeholder = "۳۰";
   const enabled = document.createElement("input"); enabled.type = "checkbox"; enabled.id = "ad-enabled";
+  const imageExternal = document.createElement("input");
+  imageExternal.type = "checkbox"; imageExternal.id = "ad-image-external";
   const switchRow = element("div", "", "set-row");
   const switchTx = element("div", "", "tx");
   switchTx.append(element("b", "تبلیغ روشن باشد"),
@@ -544,12 +546,13 @@ function adsSection() {
     const ad = data?.ad || {};
     enabled.checked = !!ad.enabled;
     text.value = ad.text || ""; link.value = ad.link || ""; image.value = ad.image || "";
+    imageExternal.checked = !!ad.image_external;
     template.value = ad.name_template || "{name} | {text}";
     label.value = ad.label || "تبلیغ";
     starts.value = toLocal(ad.starts_unix); ends.value = toLocal(ad.ends_unix);
     Object.keys(places).forEach((k) => { places[k].checked = !!ad.places?.[k]; });
     sponsors.value = (ad.sponsors || []).map((sp) =>
-      [sp.name, sp.text, sp.link].filter(Boolean).join(" | ")).join("\n");
+      [sp.name, sp.text, sp.link, sp.image].filter(Boolean).join(" | ")).join("\n");
     rotateH.value = Math.max(1, Math.round((ad.rotate_seconds || 3600) / 3600));
     freeGb.value = ad.free_quota_gb || ""; freeDays.value = ad.free_days || "";
     stats.replaceChildren(
@@ -564,11 +567,12 @@ function adsSection() {
   save.addEventListener("click", async () => {
     const payload = {
       enabled: enabled.checked, text: text.value, link: link.value, image: image.value,
+      image_external: imageExternal.checked,
       name_template: template.value, label: label.value,
       places: Object.fromEntries(Object.entries(places).map(([k, c]) => [k, c.checked])),
       sponsors: sponsors.value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
-        const [name, text2, link2] = l.split("|").map((x) => (x || "").trim());
-        return { name, text: text2 || "", link: link2 || "" };
+        const [name, text2, link2, image2] = l.split("|").map((x) => (x || "").trim());
+        return { name, text: text2 || "", link: link2 || "", image: image2 || "" };
       }),
       rotate_seconds: Math.min(24, Math.max(1, Number(rotateH.value) || 1)) * 3600,
       free_quota_gb: Number(freeGb.value) || 0,
@@ -621,7 +625,10 @@ function adsSection() {
     } catch { simOut.textContent = "خطا در شبیه‌ساز"; }
   });
   box.append(title, hint, switchRow, grid,
-    element("p", "⚠️ حریم خصوصی عکس: اگر عکس تبلیغ روی سرور دیگری باشد، مرورگر کاربر مستقیم از همان‌جا دانلودش می‌کند و میزبان عکس آی‌پی بازدیدکننده را می‌بیند. برای جلوگیری، عکس را روی دامنهٔ خودت بگذار.", "hint"),
+    (() => { const l = element("label", "", "check-chip");
+      l.append(imageExternal, element("span",
+        "بارگذاری مستقیم عکس از سرور خارجی (اختیاری — پیش‌فرض خاموش)")); return l; })(),
+    element("p", "⚠️ حریم خصوصی عکس: پیش‌فرض، عکس اسپانسر روی همین سرور میزبانی و کش می‌شود و بازدیدکننده فقط از همین دامنه دانلودش می‌کند؛ میزبان خارجی عکس آی‌پی بازدیدکننده را نمی‌بیند. فقط اگر گزینهٔ بالا را خودت روشن کنی، مرورگر کاربر عکس را مستقیم از سرور خارجی می‌گیرد و آن میزبان آی‌پی بازدیدکننده را می‌بیند.", "hint"),
     element("p", "کجاها نشان داده شود؟", "lbl"), placeRow,
     stats, actions, preview,
     element("p", "شبیه‌ساز درآمد", "lbl"), sim, simBtn, simOut);
