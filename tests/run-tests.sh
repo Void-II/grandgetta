@@ -344,7 +344,7 @@ grep -qF 'value > 0 && max > 0 ? Math.max(2' ui/panel.js \
   && pass "chart zero bar + stats reuse loaded state" || fail "chart zero/stats polling"
 grep -qF 'var(--surface,#fff)' ui/session.js && grep -qF 'var(--brand-primary,#173F3B)' ui/session.js \
   && pass "login dialog follows theme tokens" || fail "login theme tokens"
-grep -qF 'referrerPolicy = "no-referrer"' ui/ads.js \
+grep -qF 'referrerPolicy = "no-referrer"' ui/note.js \
   && grep -q 'حریم خصوصی عکس' ui/panel.js \
   && pass "ad image no-referrer + privacy warning" || fail "ad image privacy"
 ! grep -q 'fonts.googleapis' site/index.html site/fa/index.html \
@@ -361,6 +361,17 @@ grep -q 'id="gg-mark"' site/index.html && grep -q 'id="gg-mark"' ui/preview.html
   && ! grep -q '<span class="mark">G</span>' ui/subscription.html \
   && ! grep -q '⚠' ui/subscription.html \
   && pass "exact brand SVG mark + shared icons site/panel/subscription" || fail "brand SVG system"
+# GrandSponsor executable contract: real binary + HTTP formats,
+# rotation coherence, anti-fake counter cap, privacy fields, and
+# bounded RAM/CPU/disk writes under a public-read flood.
+if [ -n "$BIN" ] && command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  GG_BIN="$BIN" bash tests/sponsor-contract.sh \
+    && pass "GrandSponsor executable contract (formats/rotation/anti-fake/privacy/RAM/CPU)" \
+    || fail "GrandSponsor executable contract"
+else
+  gg_mandatory_skip "GrandSponsor executable contract" "binary/curl/python3 missing; sponsor HTTP contract NOT verified" || FAIL=$((FAIL + 1))
+  DEGRADED=1
+fi
 grep -q 'Sitemap: https://grandgetta.xmx.lat/sitemap.xml' site/robots.txt \
   && grep -q 'https://grandgetta.xmx.lat/fa/' site/sitemap.xml \
   && grep -q 'hreflang="fa"' site/index.html && grep -q 'application/ld+json' site/index.html \
@@ -423,8 +434,11 @@ grep -q "v$V_FILE" CHANGELOG.md \
 # assert settings while three concurrent prompt/login flows race.
 grep -q 'and settings_loaded(dom)' tests/browser-auth.sh \
   && grep -q 'def settings_loaded' tests/browser-auth.sh \
-  && pass "browser-auth waits for settings-loaded condition" \
-  || fail "browser-auth wait loop does not include settings-loaded condition"
+  && grep -q 'def write_frame' tests/browser-auth.sh \
+  && grep -q 'write_lock = threading.Lock()' tests/browser-auth.sh \
+  && grep -q 'evaluate transient' tests/browser-auth.sh \
+  && pass "browser-auth waits for settings-loaded condition + serialised CDP writes" \
+  || fail "browser-auth wait loop / CDP write serialisation missing"
 
 # Strict-mode negative test: a mandatory operational group that
 # cannot run must FAIL under GG_STRICT=1 and report DEGRADED (not

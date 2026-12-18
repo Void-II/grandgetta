@@ -139,6 +139,17 @@ signal.signal(signal.SIGTERM, lambda *_: (kill_chrome(), sys.exit(124)))
 wfile = os.fdopen(os.open(os.path.join(WORK, "in.fifo"), os.O_WRONLY), "wb")
 rfile = os.fdopen(os.open(os.path.join(WORK, "out.fifo"), os.O_RDONLY), "rb")
 lock = threading.Lock(); pending = {}; dialogs = [0]; _id = [0]
+# Every CDP frame goes through one write lock. The reader thread
+# answers dialogs while the main thread sends commands; unsynchronised
+# writes to the same pipe can interleave frame bytes, corrupt the
+# null-delimited stream, kill the reader, and surface only as a
+# 15s command timeout with no screenshot (the intermittent
+# acceptance failure on main).
+write_lock = threading.Lock()
+def write_frame(obj):
+    frame = json.dumps(obj).encode() + b"\0"
+    with write_lock:
+        wfile.write(frame); wfile.flush()
 
 def reader():
     # Dialog handling lives in the reader thread: a modal prompt() pauses
@@ -154,7 +165,12 @@ def reader():
             msg, buf = buf.split(b"\0", 1)
             if not msg.strip():
                 continue
-            obj = json.loads(msg)
+            try:
+                obj = json.loads(msg)
+            except Exception as e:
+                print("cdp reader: bad frame (%s): %r"
+                      % (type(e).__name__, msg[:200]), flush=True)
+                continue
             if "id" in obj:
                 with lock:
                     pending[obj["id"]] = obj
@@ -168,18 +184,18 @@ def reader():
                 m = {"id": mid, "method": "Page.handleJavaScriptDialog",
                      "params": {"accept": True, "promptText": TOKEN},
                      "sessionId": obj.get("sessionId")}
-                wfile.write(json.dumps(m).encode() + b"\0"); wfile.flush()
+                write_frame(m)
 
 threading.Thread(target=reader, daemon=True).start()
 
-def send(method, params=None, session=None, wait=15):
+def send(method, params=None, session=None, wait=30):
     with lock:
         _id[0] += 1
         mid = _id[0]
     m = {"id": mid, "method": method, "params": params or {}}
     if session:
         m["sessionId"] = session
-    wfile.write(json.dumps(m).encode() + b"\0"); wfile.flush()
+    write_frame(m)
     deadline = time.time() + wait
     while time.time() < deadline:
         with lock:
@@ -240,20 +256,34 @@ try:
     # condition wait with a hard cap, not a retry: one navigation,
     # one deadline, final state asserted exactly as before.
     dom = None
+    last_eval_error = None
     deadline = time.time() + 30
     while time.time() < deadline:
-        # Dedicated login dialog: fill + submit when it appears.
-        filled = evaluate(sid, "(()=>{const d=document.getElementById('gg-login');"
-            "if(d&&d.open&&!d.dataset.filled){d.dataset.filled='1';"
-            "document.getElementById('gg-login-token').value=%r;"
-            "document.getElementById('gg-login-ok').click();return 1}return 0})()" % TOKEN)
-        if filled:
-            dialogs[0] += 1
-        val = evaluate(sid, "JSON.stringify({"
-                       "health:document.getElementById('stat-health')?.textContent,"
-                       "settings:document.getElementById('settings-rows')"
-                       "?.textContent?.slice(0,60),"
-                       "session:!!sessionStorage.getItem('gg-session')})")
+        try:
+            # Dedicated login dialog: fill + submit when it appears.
+            # Clear the filled latch whenever the dialog is closed so
+            # a reopened dialog (failed/cancelled first attempt) is
+            # filled again instead of waiting out the deadline.
+            filled = evaluate(sid, "(()=>{const d=document.getElementById('gg-login');"
+                "if(!d)return 0;if(!d.open){delete d.dataset.filled;return 0}"
+                "if(!d.dataset.filled){d.dataset.filled='1';"
+                "document.getElementById('gg-login-token').value=%r;"
+                "document.getElementById('gg-login-ok').click();return 1}return 0})()" % TOKEN)
+            if filled:
+                dialogs[0] += 1
+            val = evaluate(sid, "JSON.stringify({"
+                           "health:document.getElementById('stat-health')?.textContent,"
+                           "settings:document.getElementById('settings-rows')"
+                           "?.textContent?.slice(0,60),"
+                           "session:!!sessionStorage.getItem('gg-session')})")
+        except Exception as e:
+            # One slow/busy evaluate on a loaded CI runner is not the
+            # verdict; the 30s condition deadline is. Keep polling
+            # and surface the last error if the deadline expires.
+            last_eval_error = "%s: %s" % (type(e).__name__, e)
+            print("evaluate transient: %s" % last_eval_error, flush=True)
+            time.sleep(0.5)
+            continue
         if val:
             dom = json.loads(val)
             print("dom: %s" % dom, flush=True)
@@ -263,7 +293,8 @@ try:
         time.sleep(0.5)
     if not dom or not dom.get("session"):
         raise AssertionError("no browser session after prompt login; "
-                             "dialogs=%d dom=%r" % (dialogs[0], dom))
+                             "dialogs=%d dom=%r last_eval_error=%r"
+                             % (dialogs[0], dom, last_eval_error))
     if dom.get("health") != expected_health:
         raise AssertionError(
             "DOM health %r does not match /api/health ok=%r "
