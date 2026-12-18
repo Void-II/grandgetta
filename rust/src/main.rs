@@ -2042,8 +2042,8 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
         } else {
             let ts = header(req, "x-gg-rescue-ts")
                 .and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-            let nonce = header(req, "x-gg-rescue-nonce").unwrap_or("");
-            let sig = header(req, "x-gg-rescue-sig").unwrap_or("");
+            let nonce = header(req, "x-gg-rescue-nonce");
+            let sig = header(req, "x-gg-rescue-sig");
             match rescue::api(root, method, path, body,
                               authorized(req, token), ts, nonce, sig) {
                 Ok(j) => ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store"),

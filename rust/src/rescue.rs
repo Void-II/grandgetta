@@ -372,10 +372,10 @@ pub fn background(root: PathBuf) {
         let st = load(&root);
         if !flag(&st, "enabled") || !flag(&st, "paired") { continue; }
         if s(&st, "role") == "backup" {
-            let _ = api(&root, "POST", "/api/rescue/check-now", "", true, 0, "", "");
+            let _ = api(&root, "POST", "/api/rescue/check-now", "", true, 0, None, None);
         } else if now().saturating_sub(last_sync) >= 900 {
             last_sync = now();
-            let _ = api(&root, "POST", "/api/rescue/sync-now", "", true, 0, "", "");
+            let _ = api(&root, "POST", "/api/rescue/sync-now", "", true, 0, None, None);
         }
     }
 }
@@ -384,8 +384,12 @@ pub fn background(root: PathBuf) {
 /// signature headers (ts/nonce/sig) instead. Public callers get nothing.
 #[allow(clippy::too_many_arguments)]
 pub fn api(root: &Path, method: &str, path: &str, body: &str, admin: bool,
-           ts: u64, nonce: &str, sig: &str) -> Result<String, (u16, String)>
+           ts: u64, nonce: Option<&str>, sig: Option<&str>)
+    -> Result<String, (u16, String)>
 {
+    // Peer endpoints require both; admin/internal calls pass None
+    // and never reach verify(). No placeholder nonce exists.
+    let peer_auth = nonce.zip(sig);
     let _guard = RESCUE_LOCK.lock().unwrap();
     let _file_lock = helpers::lock_file_for(&state_path(root))
         .map_err(|e| (503u16, e))?;
@@ -527,13 +531,15 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str, admin: bool,
             ]).render())
         }
         ("POST", "/api/rescue/revoke-peer") => {
-            verify(&mut st, ts, nonce, sig, body)?;
+            { let (n, g) = peer_auth.ok_or_else(|| err(401, "missing rescue signature"))?;
+              verify(&mut st, ts, n, g, body)?; }
             revoke_local(&mut st);
             store(root, &st).map_err(|e| err(500, &e))?;
             Ok("{\"ok\":true}".into())
         }
         ("GET", "/api/rescue/ping") => {
-            verify(&mut st, ts, nonce, sig, body)?;
+            { let (n, g) = peer_auth.ok_or_else(|| err(401, "missing rescue signature"))?;
+              verify(&mut st, ts, n, g, body)?; }
             store(root, &st).map_err(|e| err(500, &e))?; // persist nonce
             Ok(helpers::obj(vec![
                 ("ok", J::Bool(true)),
@@ -541,7 +547,8 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str, admin: bool,
             ]).render())
         }
         ("POST", "/api/rescue/sync") => {
-            verify(&mut st, ts, nonce, sig, body)?;
+            { let (n, g) = peer_auth.ok_or_else(|| err(401, "missing rescue signature"))?;
+              verify(&mut st, ts, n, g, body)?; }
             if s(&st, "role") != "backup" {
                 return Err(err(403, "this server is not a rescue backup"));
             }
@@ -688,7 +695,7 @@ mod tests {
         ui
     }
     fn admin(root: &Path, path: &str, body: &str) -> Result<String, (u16, String)> {
-        api(root, "POST", path, body, true, 0, "", "")
+        api(root, "POST", path, body, true, 0, None, None)
     }
     /// Pair A(primary)<->B(backup) through the real invite flow,
     /// minus only the curl transport (direct handler call).
@@ -704,7 +711,7 @@ mod tests {
             .get("invite_code").unwrap().as_str().to_string();
         let pair_body = format!("{{\"invite_code\":\"{code}\"}}");
         let resp = api(&a, "POST", "/api/rescue/pair", &pair_body,
-            false, 0, "", "").unwrap();
+            false, 0, None, None).unwrap();
         let secret = helpers::parse_json(&resp).unwrap()
             .get("secret").unwrap().as_str().to_string();
         // B stores what accept() would store after the HTTPS call.
@@ -719,20 +726,20 @@ mod tests {
     {
         let ts = now();
         let sig = sign(secret, ts, nonce, body);
-        api(root, "POST", path, body, false, ts, nonce, &sig)
+        api(root, "POST", path, body, false, ts, Some(nonce), Some(&sig))
     }
 
     #[test]
     fn off_by_default_and_mutual_consent_required() {
         let a = tmp_root("off");
-        let st = api(&a, "GET", "/api/rescue/admin", "", true, 0, "", "").unwrap();
+        let st = api(&a, "GET", "/api/rescue/admin", "", true, 0, None, None).unwrap();
         assert!(st.contains("\"enabled\":false") && st.contains("\"paired\":false"), "{st}");
         // No invite before enabling; no pair without a live invite.
         assert!(admin(&a, "/api/rescue/invite", "{}").is_err());
         assert!(api(&a, "POST", "/api/rescue/pair",
-            "{\"invite_code\":\"x\"}", false, 0, "", "").is_err());
+            "{\"invite_code\":\"x\"}", false, 0, None, None).is_err());
         // Public callers cannot touch admin endpoints.
-        assert!(api(&a, "GET", "/api/rescue/admin", "", false, 0, "", "").is_err());
+        assert!(api(&a, "GET", "/api/rescue/admin", "", false, 0, None, None).is_err());
         // http peer (non-loopback) and private-IP peer are refused.
         assert!(admin(&a, "/api/rescue/admin",
             "{\"enabled\":true,\"role\":\"backup\",\"peer_url\":\"http://a.example.com\"}").is_err());
@@ -749,10 +756,11 @@ mod tests {
         let hash = crypto::sha256_hex(b"user-token-1");
         let body = format!(
             "{{\"snapshot_id\":\"s1\",\"chunk\":0,\"chunks\":1,\"users\":[{{\"token_sha256\":\"{hash}\",\"name\":\"ali\",\"volume_gb\":50,\"used_bytes\":0,\"expiry_unix\":0,\"disabled\":false}}]}}");
-        let r = signed(&b, &secret, "/api/rescue/sync", &body, "n-sync-1").unwrap();
+        let replay_nonce = crypto::token_urlsafe(12);
+        let r = signed(&b, &secret, "/api/rescue/sync", &body, &replay_nonce).unwrap();
         assert!(r.contains("\"complete\":true"), "{r}");
         // Replay of the same nonce is rejected.
-        assert!(signed(&b, &secret, "/api/rescue/sync", &body, "n-sync-1").is_err());
+        assert!(signed(&b, &secret, "/api/rescue/sync", &body, &replay_nonce).is_err());
         // Not active yet: rescued user cannot authenticate.
         assert!(rescued_user(&b, "user-token-1").is_none());
         // SIMULATE DOWN: drill on, three failed checks -> failover.
@@ -786,12 +794,12 @@ mod tests {
     fn revoke_is_instant_and_peer_refused_after() {
         let (_a, b, secret) = paired_pair();
         admin(&b, "/api/rescue/revoke", "{}").unwrap();
-        let st = api(&b, "GET", "/api/rescue/admin", "", true, 0, "", "").unwrap();
+        let st = api(&b, "GET", "/api/rescue/admin", "", true, 0, None, None).unwrap();
         assert!(st.contains("\"enabled\":false") && st.contains("\"paired\":false"), "{st}");
         assert!(!st.contains(&secret), "secret must never be exposed");
         // Old peer's correctly-signed sync is now refused.
         let body = "{\"snapshot_id\":\"s2\",\"chunk\":0,\"chunks\":1,\"users\":[]}";
-        assert!(signed(&b, &secret, "/api/rescue/sync", body, "n-after-revoke").is_err());
+        assert!(signed(&b, &secret, "/api/rescue/sync", body, &crypto::token_urlsafe(12)).is_err());
     }
 
     #[test]
@@ -806,12 +814,13 @@ mod tests {
         users.pop();
         let body = format!(
             "{{\"snapshot_id\":\"big\",\"chunk\":0,\"chunks\":1,\"users\":[{users}]}}");
-        assert!(signed(&b, &secret, "/api/rescue/sync", &body, "n-big").is_err(),
+        assert!(signed(&b, &secret, "/api/rescue/sync", &body, &crypto::token_urlsafe(12)).is_err(),
             "snapshot over backup cap must be refused");
         let bad = "{\"snapshot_id\":\"bad\",\"chunk\":0,\"chunks\":1,\"users\":[{\"token_sha256\":\"raw-token\",\"name\":\"x\"}]}";
-        assert!(signed(&b, &secret, "/api/rescue/sync", bad, "n-bad").is_err());
+        assert!(signed(&b, &secret, "/api/rescue/sync", bad, &crypto::token_urlsafe(12)).is_err());
         // Wrong signature refused.
         let ts = now();
-        assert!(api(&b, "POST", "/api/rescue/sync", bad, false, ts, "n-x", "00").is_err());
+        assert!(api(&b, "POST", "/api/rescue/sync", bad, false, ts,
+            Some(&crypto::token_urlsafe(12)), Some(&crypto::token_urlsafe(32))).is_err());
     }
 }
