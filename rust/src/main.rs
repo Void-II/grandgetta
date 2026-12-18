@@ -27,6 +27,7 @@ mod traffic;
 mod vpngate;
 mod proxy;
 mod ads;
+mod rescue;
 mod metrics;
 mod storage;
 use std::collections::HashMap;
@@ -1416,7 +1417,7 @@ fn store_users(root: &Path, users: &[helpers::J]) -> Result<(), String> {
     Ok(())
 }
 fn user_public(u: &helpers::J) -> helpers::J {
-    helpers::obj(vec![
+    let mut out = helpers::obj(vec![
         ("name", u.get("name").cloned().unwrap_or(helpers::J::Null)),
         ("volume_gb", u.get("volume_gb").cloned().unwrap_or(helpers::J::Num(0.0))),
         ("used_bytes", u.get("used_bytes").cloned().unwrap_or(helpers::J::Num(0.0))),
@@ -1424,7 +1425,15 @@ fn user_public(u: &helpers::J) -> helpers::J {
         ("down_bytes", u.get("down_bytes").cloned().unwrap_or(helpers::J::Num(0.0))),
         ("expiry_unix", u.get("expiry_unix").cloned().unwrap_or(helpers::J::Num(0.0))),
         ("disabled", u.get("disabled").cloned().unwrap_or(helpers::J::Bool(false))),
-    ])
+    ]);
+    // GrandRescue: a rescued user sees honestly that they are on the
+    // backup server (and which primary they came from).
+    if u.get("rescued").map(|v| v.as_bool()).unwrap_or(false) {
+        out.set("rescued", helpers::J::Bool(true));
+        out.set("rescue_from",
+            u.get("rescue_from").cloned().unwrap_or(helpers::J::s("")));
+    }
+    out
 }
 fn user_expired(u: &helpers::J) -> bool {
     let exp = u.get("expiry_unix").map(|v| v.as_f64() as u64).unwrap_or(0);
@@ -1432,6 +1441,11 @@ fn user_expired(u: &helpers::J) -> bool {
         .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 fn user_by_token(root: &Path, tok: &str) -> Option<helpers::J> {
+    // Local users first; GrandRescue rescued users only while the
+    // backup's failover is active (rescue.rs enforces caps/consent).
+    local_user_by_token(root, tok).or_else(|| rescue::rescued_user(root, tok))
+}
+fn local_user_by_token(root: &Path, tok: &str) -> Option<helpers::J> {
     if tok.is_empty() { return None; }
     let hash = crypto::sha256_hex(tok.as_bytes());
     if storage::mode(&users_path(root)) == storage::Mode::Sqlite {
@@ -1764,6 +1778,10 @@ fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
     let token = Arc::new(token);
     let root = Arc::new(root);
     let cache: Cache = Arc::new(Mutex::new(HashMap::new()));
+    {   // GrandRescue health/sync loop; idle-cheap while off.
+        let root = root.clone();
+        std::thread::spawn(move || rescue::background((*root).clone()));
+    }
     // Bounded queue + profile-sized pool: weak servers stay alive under load.
     let workers = std::env::var("GAK_WORKERS").ok().and_then(|v| v.parse::<usize>().ok())
         .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get().min(4)).unwrap_or(2))
@@ -1916,7 +1934,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                  Arc::new(b"{\"error\":\"unauthorized\"}".to_vec()), "no-store")
             }
         }
-    } else if !matches!(path, "/api/health" | "/" | "/admin" | "/panel.js" | "/session.js" | "/panel.css" | "/panel-v27.css" | "/preview.html" | "/subscription.html" | "/note.js" | "/ads.js" | "/qr.js" | "/sub.css" | "/api/note" | "/api/note/click" | "/api/note/report" | "/api/note/pic" | "/api/ads" | "/api/ads/click" | "/api/ads/report" | "/api/ads/pic")
+    } else if !matches!(path, "/api/health" | "/" | "/admin" | "/panel.js" | "/session.js" | "/panel.css" | "/panel-v27.css" | "/preview.html" | "/subscription.html" | "/note.js" | "/ads.js" | "/qr.js" | "/sub.css" | "/api/note" | "/api/note/click" | "/api/note/report" | "/api/note/pic" | "/api/ads" | "/api/ads/click" | "/api/ads/report" | "/api/ads/pic" | "/api/rescue/pair" | "/api/rescue/sync" | "/api/rescue/ping" | "/api/rescue/revoke-peer")
         && !authorized(req, token)
         && !(matches!(path, "/api/configs15" | "/api/me")
              && bearer_token(req).and_then(|t| user_by_token(root, &t)).is_some()) {
@@ -2013,6 +2031,32 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                     (if code == 404 { "404 Not Found" } else if code == 503 {
                         "503 Service Unavailable" } else if code == 500 {
                         "500 Internal Server Error" } else { "400 Bad Request" },
+                     "application/json", Arc::new(m.into_bytes()), "no-store")
+                }
+            }
+        }
+    } else if path == "/api/rescue" || path.starts_with("/api/rescue/") {
+        if method == "POST" && !json_content_type(req) {
+            ("415 Unsupported Media Type", "application/json",
+             Arc::new(b"{\"error\":\"send Content-Type: application/json\"}".to_vec()), "no-store")
+        } else {
+            let ts = header(req, "x-gg-rescue-ts")
+                .and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            let nonce = header(req, "x-gg-rescue-nonce").unwrap_or("");
+            let sig = header(req, "x-gg-rescue-sig").unwrap_or("");
+            match rescue::api(root, method, path, body,
+                              authorized(req, token), ts, nonce, sig) {
+                Ok(j) => ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store"),
+                Err((code, e)) => {
+                    let mut m = String::from("{\"error\":\"");
+                    esc_into(&mut m, &e); m.push_str("\"}");
+                    (if code == 404 { "404 Not Found" }
+                     else if code == 401 { "401 Unauthorized" }
+                     else if code == 403 { "403 Forbidden" }
+                     else if code == 502 { "502 Bad Gateway" }
+                     else if code == 503 { "503 Service Unavailable" }
+                     else if code == 500 { "500 Internal Server Error" }
+                     else { "400 Bad Request" },
                      "application/json", Arc::new(m.into_bytes()), "no-store")
                 }
             }
