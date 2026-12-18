@@ -138,18 +138,42 @@ function initGoal() {
     seller: "اشتراک می‌فروشم؛ اسپانسر و درآمد کامل",
     reseller: "چند سرور و کاربر زیاد؛ کامل",
     pro: "همهٔ ماژول‌ها و تنظیمات فنی" };
+  const goalDetail = (g) => {
+    const full = GOALS[g].preset === "full";
+    const items = [
+      full ? "چیدمان کامل: همهٔ بخش‌ها و تنظیمات فنی دیده می‌شوند"
+           : "چیدمان ساده: خلوت‌تر، دکمه‌های بزرگ‌تر",
+      full ? "بخش فروش، تبلیغات/اسپانسر و نمودارها فعال و قابل تنظیم‌اند"
+           : "بخش فروش و تبلیغات و نمودارها پنهان‌اند؛ حذف نمی‌شوند",
+      "سقف تقریبی این هدف: " + GOALS[g].scales[GOALS[g].scales.length - 1],
+      "هدف هر وقت از تنظیمات قابل تغییر است؛ داده‌ای پاک نمی‌شود",
+    ];
+    return '<ul class="goal-detail" hidden>' +
+      items.map((t) => "<li>" + esc(t) + "</li>").join("") + "</ul>";
+  };
   overlay.innerHTML = '<div class="goal-box card"><div id="goal-step-goal">' +
     "<h2>هدف تو از این پنل چیست؟</h2>" +
     '<p class="card-sub">همین یک سؤال؛ پنل خودش را با هدفت تنظیم می‌کند و بعداً از تنظیمات قابل تغییر است.</p>' +
     '<div class="goal-grid" id="goal-grid">' +
-    Object.keys(GOALS).map((g) => '<button class="goal-card" data-goal="' + g + '"><b>' +
-      GOALS[g].label + "</b><span>" + GOAL_DESC[g] + "</span></button>").join("") +
+    Object.keys(GOALS).map((g) => '<div class="goal-card"><button class="goal-pick" data-goal="' + g + '"><b>' +
+      GOALS[g].label + "</b><span>" + GOAL_DESC[g] + "</span></button>" +
+      '<button class="goal-detail-btn" type="button" aria-expanded="false">جزئیات دقیق</button>' +
+      goalDetail(g) + "</div>").join("") +
     '</div></div><div id="goal-step-scale" hidden><h2>تقریباً چند کاربر؟</h2>' +
     '<p class="card-sub">فقط برای تنظیم پیشنهادها؛ عدد دقیق لازم نیست.</p>' +
     '<div class="goal-grid" id="scale-grid"></div>' +
     '<button class="btn btn-ghost" id="scale-skip" type="button">رد کن؛ برو سراغ پنل</button></div></div>';
   document.body.append(overlay);
   $("#goal-grid").addEventListener("click", (e) => {
+    const detailBtn = e.target.closest(".goal-detail-btn");
+    if (detailBtn) {
+      const list = detailBtn.parentElement.querySelector(".goal-detail");
+      const open = list.hidden;
+      list.hidden = !open;
+      detailBtn.setAttribute("aria-expanded", String(open));
+      detailBtn.textContent = open ? "بستن جزئیات" : "جزئیات دقیق";
+      return;
+    }
     const btn = e.target.closest("[data-goal]");
     if (!btn) return;
     applyGoal(btn.dataset.goal);
