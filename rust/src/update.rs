@@ -186,7 +186,7 @@ pub fn resolve_dir(args: &[String]) -> PathBuf {
 /// Current version is the *binary's* version. A newer VERSION file with
 /// an old binary is a broken half-update, not "up to date" — it must
 /// re-apply (and now downloads the release binary, see below).
-fn current_version(_dir: &Path) -> String { env!("CARGO_PKG_VERSION").to_string() }
+fn current_version(_dir: &Path) -> String { crate::VERSION.to_string() }
 fn tree_version(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("VERSION")).ok()
         .map(|v| v.trim().trim_start_matches('v').to_string())
@@ -459,7 +459,7 @@ fn check(args: &[String]) -> i32 {
         Ok((latest, repo, refr)) => {
             let available = version_gt(&latest, &current);
             println!("{{\"ok\":true,\"current\":\"{}\",\"binary_version\":\"{}\",\"tree_version\":\"{}\",\"latest\":\"{}\",\"update_available\":{},\"repo\":\"{}\",\"ref\":\"{}\",\"dir\":\"{}\",\"apply\":\"grandgetta update apply\",\"auto\":\"grandgetta update auto on\"}}",
-                esc(&current), env!("CARGO_PKG_VERSION"), esc(&tree_version(&dir)), esc(&latest), available, esc(&repo), esc(&refr),
+                esc(&current), crate::VERSION, esc(&tree_version(&dir)), esc(&latest), available, esc(&repo), esc(&refr),
                 esc(&dir.display().to_string()));
             if available { 10 } else { 0 }
         }
@@ -718,7 +718,7 @@ fn apply_inner(args: &[String]) -> Result<String, String> {
     let (latest, repo, refr) = latest_version(args)?;
     if !version_gt(&latest, &current) && !force {
         return Ok(format!("{{\"ok\":true,\"updated\":false,\"current\":\"{}\",\"binary_version\":\"{}\",\"latest\":\"{}\",\"note\":\"already up to date\"}}",
-            esc(&current), env!("CARGO_PKG_VERSION"), esc(&latest)));
+            esc(&current), crate::VERSION, esc(&latest)));
     }
     // Update lock: concurrent updates must not corrupt the install.
     // Heartbeat + stale-reclaim rules live on acquire_update_lock;
@@ -1140,6 +1140,8 @@ mod tests {
         assert!(version_gt("1.0.8", "1.0.8-rc.2"));
         assert!(!version_gt("1.0.8-rc.2", "1.0.8"));
         assert!(version_gt("1.0.8-rc.1", "1.0.7"));
+        assert!(version_gt("1.0.9.5", "1.0.9"));
+        assert!(version_gt("1.0.9.5", "1.0.8"));
         assert!(parse_version("1.2.3").is_some());
         assert!(parse_version("1.x").is_none());
         assert!(parse_version("").is_none());
