@@ -334,6 +334,24 @@ grep -qF ".stickybar.show{transform:none;opacity:1;visibility:visible;pointer-ev
   && pass "sub sticky bar hidden until connect card passes" || fail "sub sticky bar overlap guard"
 grep -qF '/api/configs15' ui/panel.js && grep -qF '/api/system' ui/panel.js \
   && pass "standalone panel uses live Rust APIs" || fail "standalone panel API wiring"
+# UI-remaining review fixes: zero chart bar stays 0%, charts reuse the
+# already-loaded state (no /api/users refetch+sort every 30s), login
+# dialog follows theme tokens, ad images send no referrer, site uses
+# brand tokens + local Vazirmatn (no Google Fonts).
+grep -qF 'value > 0 && max > 0 ? Math.max(2' ui/panel.js \
+  && ! grep -qF 'request("/api/users"), request("/api/configs15")' ui/panel.js \
+  && grep -qF 'function topUsers' ui/panel.js \
+  && pass "chart zero bar + stats reuse loaded state" || fail "chart zero/stats polling"
+grep -qF 'var(--surface,#fff)' ui/session.js && grep -qF 'var(--brand-primary,#173F3B)' ui/session.js \
+  && pass "login dialog follows theme tokens" || fail "login theme tokens"
+grep -qF 'referrerPolicy = "no-referrer"' ui/ads.js \
+  && grep -q 'حریم خصوصی عکس' ui/panel.js \
+  && pass "ad image no-referrer + privacy warning" || fail "ad image privacy"
+! grep -q 'fonts.googleapis' site/index.html site/fa/index.html \
+  && grep -q 'href="fonts.css"' site/index.html && grep -q 'href="../fonts.css"' site/fa/index.html \
+  && grep -q 'Vazirmatn' site/fonts.css && grep -q -- '--green:#173F3B' site/index.html \
+  && grep -q -- '--green:#D6E66A' site/index.html \
+  && pass "site brand tokens + local Vazirmatn, no Google Fonts" || fail "site brand/font"
 [ "$(wc -c < ui/preview.html)" -lt 20000 ] && [ "$(wc -c < ui/subscription.html)" -lt 20000 ] \
   && [ "$(wc -c < docs/index.html)" -lt 20000 ] \
   && pass "UI HTML pages are small" || fail "UI page size"
