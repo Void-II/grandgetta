@@ -15,9 +15,37 @@
 //!   no IP, no tracking identifier is stored.
 use crate::helpers::{self, J};
 use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 static ADS_LOCK: Mutex<()> = Mutex::new(());
+/// Anti-fake + resource contract: public counters are aggregate-only,
+/// capped per root/minute, kept in memory between flushes, and written
+/// at most once a minute. A flood therefore cannot inflate stats
+/// without bound, force a disk write per view, or grow RAM: at most
+/// 128 roots are tracked and each state is a few counters.
+const COUNTER_CAP_PER_MINUTE: u64 = 120;
+const COUNTER_FLUSH_SECONDS: u64 = 60;
+const COUNTER_MAX_ROOTS: usize = 128;
+#[derive(Clone, Copy, Default)]
+struct CounterState {
+    window: u64,
+    views_window: u64,
+    clicks_window: u64,
+    reports_window: u64,
+    views_pending: u64,
+    clicks_pending: u64,
+    reports_pending: u64,
+    last_flush: u64,
+}
+static COUNTERS: Mutex<BTreeMap<PathBuf, CounterState>> =
+    Mutex::new(BTreeMap::new());
+/// Parsed-config cache keyed by ads.json length+mtime. Sponsor reads
+/// are on subscription/panel hot paths; re-reading and re-validating
+/// the file for every config name was needless CPU/disk work. The
+/// cache is bounded to the same 128 roots as the counters.
+static CONFIG_CACHE: Mutex<BTreeMap<PathBuf, (u64, std::time::SystemTime, J)>> =
+    Mutex::new(BTreeMap::new());
 pub const PLACES: [&str; 5] = ["sub", "panel", "login", "config_name", "sub_title"];
 
 fn ads_path(root: &Path) -> PathBuf {
@@ -56,15 +84,22 @@ fn default_ad() -> J {
         ("free_quota_gb", J::Num(0.0)),
         ("free_days", J::Num(0.0)),
         ("reports", J::Num(0.0)),
+        // Optional owner support/donate link shown beside the free
+        // sponsored subscription. Independent of the ad switch:
+        // a free VPN can ask for support even with no sponsor.
+        ("donate_enabled", J::Bool(false)),
+        ("donate_link", J::s("")),
+        ("donate_text", J::s("")),
     ])
 }
-fn load(root: &Path) -> J {
+fn load_uncached(root: &Path) -> J {
     let mut ad = default_ad();
     if let Ok(text) = std::fs::read_to_string(ads_path(root)) {
         if let Ok(saved) = helpers::parse_json(&text) {
             for k in ["enabled", "text", "link", "image", "image_external", "places", "name_template", "label",
                       "starts_unix", "ends_unix", "clicks", "views",
-                      "sponsors", "rotate_seconds", "free_quota_gb", "free_days", "reports"] {
+                      "sponsors", "rotate_seconds", "free_quota_gb", "free_days", "reports",
+                      "donate_enabled", "donate_link", "donate_text"] {
                 if let Some(v) = saved.get(k) { ad.set(k, v.clone()); }
             }
             // A tampered ads.json must not smuggle a fake label,
@@ -81,6 +116,17 @@ fn load(root: &Path) -> J {
             if !matches!(ad.get("image_external"), Some(J::Bool(true))) {
                 ad.set("image_external", J::Bool(false));
             }
+            // Tampered donate link: never serve a non-https target.
+            let donate_link = ad.get("donate_link").map(|v| v.as_str()).unwrap_or("");
+            if donate_link.is_empty() || !https_url(donate_link) {
+                ad.set("donate_link", J::s(""));
+                ad.set("donate_enabled", J::Bool(false));
+            }
+            let donate_text = ad.get("donate_text").map(|v| v.as_str()).unwrap_or("");
+            if donate_text.chars().count() > 120
+                || donate_text.chars().any(|c| c.is_control()) {
+                ad.set("donate_text", J::s(""));
+            }
             if ad.get("text").map(|v| v.as_str().chars().count()).unwrap_or(0) > 280 {
                 ad.set("enabled", J::Bool(false));
             }
@@ -95,12 +141,143 @@ fn load(root: &Path) -> J {
     }
     ad
 }
+fn load(root: &Path) -> J {
+    let path = ads_path(root);
+    let meta = std::fs::metadata(&path).ok();
+    if let Some(meta) = &meta {
+        if let Ok(modified) = meta.modified() {
+            if let Ok(cache) = CONFIG_CACHE.lock() {
+                if let Some((len, stamp, ad)) = cache.get(&path) {
+                    if *len == meta.len() && *stamp == modified {
+                        return ad.clone();
+                    }
+                }
+            }
+        }
+    }
+    let ad = load_uncached(root);
+    if let Some(meta) = meta {
+        if let Ok(modified) = meta.modified() {
+            if let Ok(mut cache) = CONFIG_CACHE.lock() {
+                if cache.len() >= COUNTER_MAX_ROOTS && !cache.contains_key(&path) {
+                    if let Some(oldest) = cache.keys().next().cloned() {
+                        cache.remove(&oldest);
+                    }
+                }
+                cache.insert(path, (meta.len(), modified, ad.clone()));
+            }
+        }
+    }
+    ad
+}
+fn counter_state(root: &Path, now: u64) -> Option<CounterState> {
+    let path = ads_path(root);
+    let mut counters = COUNTERS.lock().ok()?;
+    if !counters.contains_key(&path) && counters.len() >= COUNTER_MAX_ROOTS {
+        // Bounded RAM: evict only a fully-flushed root. If every root
+        // has pending aggregate counts, refuse to track a new root
+        // rather than growing without bound or losing counts silently
+        // for an existing root.
+        let evict = counters.iter()
+            .find(|(_, st)| st.views_pending + st.clicks_pending + st.reports_pending == 0)
+            .map(|(k, _)| k.clone());
+        let k = evict?;
+        counters.remove(&k);
+    }
+    let st = counters.entry(path).or_insert(CounterState {
+        window: now / 60, last_flush: now, ..CounterState::default()
+    });
+    if st.window != now / 60 {
+        st.window = now / 60;
+        st.views_window = 0;
+        st.clicks_window = 0;
+        st.reports_window = 0;
+    }
+    Some(*st)
+}
+fn merge_pending(ad: &mut J, st: CounterState) {
+    for (key, pending) in [("views", st.views_pending),
+                           ("clicks", st.clicks_pending),
+                           ("reports", st.reports_pending)] {
+        let base = ad.get(key).map(|v| v.as_f64()).unwrap_or(0.0);
+        ad.set(key, J::Num(base + pending as f64));
+    }
+}
+fn record_event(root: &Path, kind: &str, now: u64) -> bool {
+    let path = ads_path(root);
+    let mut counters = match COUNTERS.lock() { Ok(c) => c, Err(_) => return false };
+    if !counters.contains_key(&path) && counters.len() >= COUNTER_MAX_ROOTS {
+        let evict = counters.iter()
+            .find(|(_, st)| st.views_pending + st.clicks_pending + st.reports_pending == 0)
+            .map(|(k, _)| k.clone());
+        match evict {
+            Some(k) => { counters.remove(&k); }
+            None => return false,
+        }
+    }
+    let st = counters.entry(path).or_insert(CounterState {
+        window: now / 60, last_flush: now, ..CounterState::default()
+    });
+    if st.window != now / 60 {
+        st.window = now / 60;
+        st.views_window = 0;
+        st.clicks_window = 0;
+        st.reports_window = 0;
+    }
+    let (window_count, pending) = match kind {
+        "views" => (&mut st.views_window, &mut st.views_pending),
+        "clicks" => (&mut st.clicks_window, &mut st.clicks_pending),
+        "reports" => (&mut st.reports_window, &mut st.reports_pending),
+        _ => return false,
+    };
+    if *window_count >= COUNTER_CAP_PER_MINUTE { return false; }
+    *window_count += 1;
+    *pending += 1;
+    true
+}
+fn maybe_flush_counters(root: &Path, ad: &J, now: u64) {
+    let path = ads_path(root);
+    let due = COUNTERS.lock().map(|counters| {
+        counters.get(&path).map(|st| {
+            now.saturating_sub(st.last_flush) >= COUNTER_FLUSH_SECONDS
+                && st.views_pending + st.clicks_pending + st.reports_pending > 0
+        }).unwrap_or(false)
+    }).unwrap_or(false);
+    if due && store(root, ad).is_ok() {
+        if let Ok(mut counters) = COUNTERS.lock() {
+            if let Some(st) = counters.get_mut(&path) {
+                st.views_pending = 0;
+                st.clicks_pending = 0;
+                st.reports_pending = 0;
+                st.last_flush = now;
+            }
+        }
+    }
+}
+fn clear_pending(root: &Path, now: u64) {
+    if let Ok(mut counters) = COUNTERS.lock() {
+        if let Some(st) = counters.get_mut(&ads_path(root)) {
+            st.views_pending = 0;
+            st.clicks_pending = 0;
+            st.reports_pending = 0;
+            st.last_flush = now;
+        }
+    }
+}
 fn store(root: &Path, ad: &J) -> Result<(), String> {
     let path = ads_path(root);
     let tmp = path.with_extension("json.tmp");
     helpers::write_secret_file(&tmp, &ad.render())?;
     std::fs::rename(&tmp, &path)
-        .map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })
+        .map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })?;
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if let Ok(modified) = meta.modified() {
+            if let Ok(mut cache) = CONFIG_CACHE.lock() {
+                cache.insert(path, (meta.len(), modified, ad.clone()));
+            }
+        }
+    }
+    Ok(())
 }
 fn https_url(v: &str) -> bool {
     if v.is_empty() { return true; }
@@ -184,6 +361,28 @@ fn validate(input: &J, current: &J) -> Result<J, String> {
     let image = input.get("image").map(|v| v.as_str().trim().to_string()).unwrap_or_default();
     if !https_url(&link) { return Err("link must be https:// or empty".into()); }
     if !https_url(&image) { return Err("image must be https:// or empty".into()); }
+    // Donate/support link: absent fields preserve the current value
+    // (an older panel save must not silently wipe it).
+    let donate_present = ["donate_enabled", "donate_link", "donate_text"]
+        .iter().any(|k| input.get(k).is_some());
+    let (donate_enabled, donate_link, donate_text) = if donate_present {
+        (matches!(input.get("donate_enabled"), Some(J::Bool(true))),
+         input.get("donate_link").map(|v| v.as_str().trim().to_string()).unwrap_or_default(),
+         input.get("donate_text").map(|v| v.as_str().trim().to_string()).unwrap_or_default())
+    } else {
+        (matches!(current.get("donate_enabled"), Some(J::Bool(true))),
+         current.get("donate_link").map(|v| v.as_str().trim().to_string()).unwrap_or_default(),
+         current.get("donate_text").map(|v| v.as_str().trim().to_string()).unwrap_or_default())
+    };
+    if !https_url(&donate_link) {
+        return Err("donate_link must be https:// or empty".into());
+    }
+    if donate_enabled && donate_link.is_empty() {
+        return Err("an enabled donate link needs an https:// URL".into());
+    }
+    if donate_text.chars().count() > 120 || donate_text.chars().any(|c| c.is_control()) {
+        return Err("donate_text max 120 chars, no control characters".into());
+    }
     let enabled = matches!(input.get("enabled"), Some(J::Bool(true)));
     let sponsors: Vec<J> = match input.get("sponsors") {
         None => vec![],
@@ -251,6 +450,9 @@ fn validate(input: &J, current: &J) -> Result<J, String> {
     }
     ad.set("free_quota_gb", J::Num(quota));
     ad.set("free_days", J::Num(days));
+    ad.set("donate_enabled", J::Bool(donate_enabled));
+    ad.set("donate_link", J::s(&donate_link));
+    ad.set("donate_text", J::s(&donate_text));
     // Stats survive a config edit; only an explicit reset zeroes them.
     let reset = matches!(input.get("reset_stats"), Some(J::Bool(true)));
     for k in ["clicks", "views", "reports"] {
@@ -294,6 +496,18 @@ fn public_ad(ad: &J) -> J {
         ("free_quota_gb", ad.get("free_quota_gb").cloned().unwrap_or(J::Num(0.0))),
         ("free_days", ad.get("free_days").cloned().unwrap_or(J::Num(0.0))),
     ])
+}
+
+/// Public support/donate link for the subscription page, only when
+/// the admin enabled it and the stored URL is still valid https.
+fn public_support(ad: &J) -> Option<J> {
+    if !matches!(ad.get("donate_enabled"), Some(J::Bool(true))) { return None; }
+    let link = ad.get("donate_link").map(|v| v.as_str()).unwrap_or("");
+    if link.is_empty() || !https_url(link) { return None; }
+    Some(helpers::obj(vec![
+        ("link", J::s(link)),
+        ("text", ad.get("donate_text").cloned().unwrap_or(J::s(""))),
+    ]))
 }
 
 /// Config-name/remark ad: apply the admin template, e.g.
@@ -537,16 +751,29 @@ pub fn api(root: &Path, method: &str, path: &str, query: &str, body: &str, admin
 {
     let _guard = ADS_LOCK.lock().unwrap();
     let _file_lock = helpers::lock_file_for(&ads_path(root)).map_err(|e| (503u16, e))?;
+    let now = now_unix();
     let mut ad = load(root);
+    if let Some(st) = counter_state(root, now) { merge_pending(&mut ad, st); }
     match (method, path) {
         ("GET", "/api/ads") => {
             let place = query.split('&')
                 .find_map(|p| p.strip_prefix("place=")).unwrap_or("sub");
-            if live(&ad, place, now_unix()) {
-                let views = ad.get("views").map(|v| v.as_f64()).unwrap_or(0.0) + 1.0;
-                ad.set("views", J::Num(views));
-                let _ = store(root, &ad);
-                Ok(helpers::obj(vec![("ad", public_ad(&ad))]).render())
+            // Support link is subscription-page only and independent
+            // of the sponsor switch/schedule; no view is counted for it.
+            let support = if place == "sub" { public_support(&ad) } else { None };
+            if live(&ad, place, now) {
+                // Counted in memory under the anti-fake cap; the
+                // sponsor is still served when the cap is reached.
+                if record_event(root, "views", now) {
+                    let views = ad.get("views").map(|v| v.as_f64()).unwrap_or(0.0) + 1.0;
+                    ad.set("views", J::Num(views));
+                }
+                maybe_flush_counters(root, &ad, now);
+                let mut out = vec![("ad", public_ad(&ad))];
+                if let Some(s) = support { out.push(("support", s)); }
+                Ok(helpers::obj(out).render())
+            } else if let Some(s) = support {
+                Ok(helpers::obj(vec![("ad", J::Null), ("support", s)]).render())
             } else {
                 Ok("{\"ad\":null}".into())
             }
@@ -555,27 +782,39 @@ pub fn api(root: &Path, method: &str, path: &str, query: &str, body: &str, admin
             let place = helpers::parse_json(body).ok()
                 .and_then(|j| j.get("place").map(|v| v.as_str().to_string()))
                 .unwrap_or_else(|| "sub".into());
-            if !live(&ad, &place, now_unix()) {
-                return Ok("{\"ok\":false,\"link\":\"\"}".into());
+            if !live(&ad, &place, now) {
+                return Ok("{\"ok\":false,\"counted\":false,\"link\":\"\"}".into());
             }
-            let clicks = ad.get("clicks").map(|v| v.as_f64()).unwrap_or(0.0) + 1.0;
-            ad.set("clicks", J::Num(clicks));
-            store(root, &ad).map_err(|e| (500u16, e))?;
+            let counted = record_event(root, "clicks", now);
+            let mut clicks = ad.get("clicks").map(|v| v.as_f64()).unwrap_or(0.0);
+            if counted {
+                clicks += 1.0;
+                ad.set("clicks", J::Num(clicks));
+            }
+            maybe_flush_counters(root, &ad, now);
+            // The link must be the currently rotated sponsor's link,
+            // not the legacy single-ad link.
+            let link = public_ad(&ad).get("link").cloned().unwrap_or(J::s(""));
             Ok(helpers::obj(vec![
                 ("ok", J::Bool(true)),
+                ("counted", J::Bool(counted)),
                 ("clicks", J::Num(clicks)),
-                ("link", ad.get("link").cloned().unwrap_or(J::s(""))),
+                ("link", link),
             ]).render())
         }
         ("POST", "/api/ads/report") => {
             // Aggregate-only harmful-ad report: no user id/IP stored.
-            if !PLACES.iter().any(|p| live(&ad, p, now_unix())) {
-                return Ok("{\"ok\":false}".into());
+            if !PLACES.iter().any(|p| live(&ad, p, now)) {
+                return Ok("{\"ok\":false,\"counted\":false}".into());
             }
-            let reports = ad.get("reports").map(|v| v.as_f64()).unwrap_or(0.0) + 1.0;
-            ad.set("reports", J::Num(reports));
-            store(root, &ad).map_err(|e| (500u16, e))?;
-            Ok("{\"ok\":true}".into())
+            let counted = record_event(root, "reports", now);
+            if counted {
+                let reports = ad.get("reports").map(|v| v.as_f64()).unwrap_or(0.0) + 1.0;
+                ad.set("reports", J::Num(reports));
+            }
+            maybe_flush_counters(root, &ad, now);
+            Ok(if counted { "{\"ok\":true,\"counted\":true}".into() }
+               else { "{\"ok\":false,\"counted\":false}".into() })
         }
         ("POST", "/api/ads/simulate") if admin => {
             let input = helpers::parse_json(body).map_err(|e| (400u16, e))?;
@@ -583,12 +822,14 @@ pub fn api(root: &Path, method: &str, path: &str, query: &str, body: &str, admin
         }
         ("GET", "/api/ads/admin") if admin => Ok(helpers::obj(vec![
             ("ad", ad.clone()),
-            ("live_now", J::Bool(PLACES.iter().any(|p| live(&ad, p, now_unix())))),
+            ("live_now", J::Bool(PLACES.iter().any(|p| live(&ad, p, now))
+                || public_support(&ad).is_some())),
         ]).render()),
         ("POST", "/api/ads/admin") if admin => {
             let input = helpers::parse_json(body).map_err(|e| (400u16, e))?;
             let saved = validate(&input, &ad).map_err(|e| (400u16, e))?;
             store(root, &saved).map_err(|e| (500u16, e))?;
+            clear_pending(root, now);
             Ok(helpers::obj(vec![("ok", J::Bool(true)), ("ad", saved)]).render())
         }
         _ => Err((404, "unknown ads endpoint".into())),
@@ -687,6 +928,66 @@ mod tests {
         assert_eq!(api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap(),
             "{\"ad\":null}");
     }
+
+    #[test]
+    fn donate_support_link_flow() {
+        let root = tmp_root();
+        let _ = std::fs::remove_file(ads_path(&root));
+        // Off by default: no support link anywhere.
+        assert_eq!(api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap(),
+            "{\"ad\":null}");
+        // HTTPS validation: http, javascript, userinfo and enabled-but-empty rejected.
+        for bad in ["{\"donate_enabled\":true,\"donate_link\":\"http://example.com/give\"}",
+                    "{\"donate_enabled\":true,\"donate_link\":\"javascript:alert(1)\"}",
+                    "{\"donate_enabled\":true,\"donate_link\":\"https://user@example.com/give\"}",
+                    "{\"donate_enabled\":true,\"donate_link\":\"\"}",
+                    "{\"donate_enabled\":false,\"donate_link\":\"https://exa mple.com\"}"] {
+            assert!(api(&root, "POST", "/api/ads/admin", "", bad, true).is_err(), "{bad}");
+        }
+        // Donate-only (sponsor ad off): support still reaches the sub page,
+        // and no ad view is counted for it.
+        api(&root, "POST", "/api/ads/admin", "",
+            "{\"enabled\":false,\"free_quota_gb\":100,\"free_days\":30,\
+              \"donate_enabled\":true,\"donate_link\":\"https://example.com/support\",\
+              \"donate_text\":\"حمایت از اینترنت آزاد\"}", true).unwrap();
+        let r = api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap();
+        assert!(r.contains("\"ad\":null") && r.contains("\"support\"")
+            && r.contains("https://example.com/support")
+            && r.contains("حمایت از اینترنت آزاد"), "{r}");
+        assert_eq!(api(&root, "GET", "/api/ads", "place=panel", "", false).unwrap(),
+            "{\"ad\":null}");
+        let admin = api(&root, "GET", "/api/ads/admin", "", "", true).unwrap();
+        assert!(admin.contains("\"views\":0") && admin.contains("\"live_now\":true"), "{admin}");
+        // Alongside a live sponsor: both are served together.
+        api(&root, "POST", "/api/ads/admin", "",
+            "{\"enabled\":true,\"label\":\"اسپانسر\",\"places\":{\"sub\":true},\
+              \"sponsors\":[{\"name\":\"آوا\",\"text\":\"با حمایت آوا\"}],\
+              \"donate_enabled\":true,\"donate_link\":\"https://example.com/support\"}",
+            true).unwrap();
+        let r = api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap();
+        assert!(r.contains("آوا") && r.contains("\"support\"")
+            && r.contains("https://example.com/support"), "{r}");
+        // A save that omits donate fields preserves the support link.
+        api(&root, "POST", "/api/ads/admin", "",
+            "{\"enabled\":false,\"text\":\"x\"}", true).unwrap();
+        let r = api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap();
+        assert!(r.contains("https://example.com/support"), "{r}");
+        // Explicit disable hides it again.
+        api(&root, "POST", "/api/ads/admin", "",
+            "{\"enabled\":false,\"donate_enabled\":false,\
+              \"donate_link\":\"https://example.com/support\"}", true).unwrap();
+        assert_eq!(api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap(),
+            "{\"ad\":null}");
+        // Tampered ads.json with a non-https donate link is stripped on load.
+        std::fs::write(ads_path(&root),
+            "{\"donate_enabled\":true,\"donate_link\":\"javascript:alert(1)\"}").unwrap();
+        assert_eq!(api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap(),
+            "{\"ad\":null}");
+        let admin = api(&root, "GET", "/api/ads/admin", "", "", true).unwrap();
+        assert!(admin.contains("\"donate_enabled\":false")
+            && !admin.contains("javascript:"), "{admin}");
+    }
+
     #[test]
     fn grandsponsor_rotation_simulator_report() {
         let root = tmp_root();
@@ -720,7 +1021,7 @@ mod tests {
             "{\"users\":1000,\"server_cost\":20,\"sponsors\":3,\"pay_each\":5}", false).is_err());
         // Report counts aggregate only.
         assert_eq!(api(&root, "POST", "/api/ads/report", "", "{}", false).unwrap(),
-            "{\"ok\":true}");
+            "{\"ok\":true,\"counted\":true}");
         let admin = api(&root, "GET", "/api/ads/admin", "", "", true).unwrap();
         assert!(admin.contains("\"reports\":1"), "{admin}");
         // Negative controls: bad sponsor link, too many, bad rotate.
@@ -732,11 +1033,10 @@ mod tests {
         // Off: report and public view both closed.
         api(&root, "POST", "/api/ads/admin", "", "{\"enabled\":false}", true).unwrap();
         assert_eq!(api(&root, "POST", "/api/ads/report", "", "{}", false).unwrap(),
-            "{\"ok\":false}");
+            "{\"ok\":false,\"counted\":false}");
         assert_eq!(api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap(),
             "{\"ad\":null}");
     }
-
     #[test]
     fn sponsor_image_local_default_external_opt_in() {
         let root = tmp_root();
@@ -796,5 +1096,37 @@ mod tests {
         assert_eq!(image_kind(b"RIFF\0\0\0\0WEBP"), Some("image/webp"));
         assert_eq!(image_kind(b"<svg onload=alert(1)>"), None);
         assert_eq!(image_kind(b"<html>nope</html>"), None);
+    }
+    #[test]
+    fn sponsor_click_link_and_anti_fake_counter_cap() {
+        let root = tmp_root();
+        let _ = std::fs::remove_file(ads_path(&root));
+        api(&root, "POST", "/api/ads/admin", "",
+            "{\"enabled\":true,\"label\":\"اسپانسر\",\"link\":\"https://legacy.example.com\",\
+              \"places\":{\"sub\":true},\"sponsors\":[{\"name\":\"آوا\",\"text\":\"حمایت آوا\",\
+              \"link\":\"https://ava.example.com\"}]}", true).unwrap();
+        let public = api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap();
+        assert!(public.contains("ava.example.com"), "{public}");
+        assert!(!public.contains("legacy.example.com"), "{public}");
+        for key in ["clicks", "views", "reports", "user", "ip", "token"] {
+            assert!(!public.contains(&format!("\"{key}\"")), "public leak {key}: {public}");
+        }
+        // Flood every public counter past the cap. The sponsor keeps
+        // being served, but aggregate stats stop at exactly 120/min.
+        let mut last_click = String::new();
+        let mut last_report = String::new();
+        for _ in 0..130 {
+            let _ = api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap();
+            last_click = api(&root, "POST", "/api/ads/click", "",
+                "{\"place\":\"sub\"}", false).unwrap();
+            last_report = api(&root, "POST", "/api/ads/report", "", "{}", false).unwrap();
+        }
+        assert!(last_click.contains("ava.example.com"), "{last_click}");
+        assert!(last_click.contains("\"counted\":false"), "{last_click}");
+        assert!(last_report.contains("\"counted\":false"), "{last_report}");
+        let admin = api(&root, "GET", "/api/ads/admin", "", "", true).unwrap();
+        assert!(admin.contains("\"views\":120"), "{admin}");
+        assert!(admin.contains("\"clicks\":120"), "{admin}");
+        assert!(admin.contains("\"reports\":120"), "{admin}");
     }
 }

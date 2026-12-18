@@ -6,9 +6,27 @@
 (function () {
   const OFF_KEY = "gg-notes-off";
   const off = () => { try { return localStorage.getItem(OFF_KEY) === "1"; } catch { return false; } };
-  if (off()) return;
+  // Closing the sponsor banner must not hide the owner's separate
+  // support link, so there is no early return here.
 
-  function render(slot, place, ad) {
+  function supportRow(support) {
+    if (!support || !/^https:\/\//.test(support.link || "")) return null;
+    const row = document.createElement("div");
+    row.className = "gg-note-support";
+    const tx = document.createElement("span");
+    tx.textContent = "این VPN رایگان با حمایت کاربران زنده می‌ماند.";
+    const a = document.createElement("a");
+    a.className = "gg-note-support-cta";
+    a.href = support.link;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.referrerPolicy = "no-referrer"; // never leak the subscription URL
+    a.textContent = support.text || "حمایت از اینترنت آزاد"; // textContent: no HTML injection
+    row.append(tx, a);
+    return row;
+  }
+
+  function render(slot, place, ad, support) {
     const box = document.createElement("aside");
     box.className = "gg-note";
     box.setAttribute("aria-label", ad.label || "تبلیغ");
@@ -87,7 +105,16 @@
         headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
       report.textContent = "✓";
     });
-    box.append(body, report, close);
+    if (ad && ad.text !== undefined || ad && ad.sponsor_name || ad && ad.image) {
+      box.append(body, report, close);
+    } else {
+      const labelOnly = document.createElement("span");
+      labelOnly.className = "pill gg-note-label";
+      labelOnly.textContent = "حمایت";
+      box.append(labelOnly);
+    }
+    const sup = supportRow(support);
+    if (sup) box.append(sup);
     slot.replaceChildren(box);
   }
 
@@ -96,7 +123,24 @@
     fetch("/api/note?place=" + encodeURIComponent(place), { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (!data || !data.ad) return;
+        if (!data) return;
+        if (!data.ad) {
+          // Support-only: no sponsor live, but the owner still asks
+          // for support beside the free subscription.
+          const sup = place === "sub" ? supportRow(data.support) : null;
+          if (sup) {
+            const box = document.createElement("aside");
+            box.className = "gg-note";
+            box.setAttribute("aria-label", "حمایت");
+            const label = document.createElement("span");
+            label.className = "pill gg-note-label";
+            label.textContent = "حمایت";
+            box.append(label, sup);
+            slot.replaceChildren(box);
+          }
+          return;
+        }
+        if (off() && !(place === "sub" && data.support)) return;
         if (place === "sub_title") {
           // Subscription title ad: honest label stays visible.
           window.__ggOrigTitle = window.__ggOrigTitle || document.title;
@@ -109,7 +153,7 @@
           slot.replaceChildren(t);
           return;
         }
-        render(slot, place, data.ad);
+        render(slot, place, off() ? { label: "حمایت" } : data.ad, data.support);
       })
       .catch(() => { /* no ad is a fine outcome */ });
   });

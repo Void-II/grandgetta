@@ -57,7 +57,15 @@ place-items:center;color:var(--muted);cursor:pointer;font-size:13px;padding:0}
 font-size:13px;color:var(--muted)}
 .gg-note-title b{display:inline-flex;border-radius:99px;padding:1px 10px;font-size:12px;
 font-weight:600;background:var(--accent-soft);color:var(--accent)}
-@media(max-width:640px){.gg-note-cta{display:none}.gg-note img{width:44px;height:44px}}
+.gg-note-support{display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+margin-top:12px;padding-top:12px;border-top:1px solid var(--line);
+color:var(--muted);font-size:13.5px;line-height:1.8}
+.gg-note-support-cta{margin-inline-start:auto;flex:none;background:var(--accent);
+color:var(--accent-ink);border-radius:8px;padding:6px 14px;min-height:38px;
+font-size:13.5px;font-weight:700;display:inline-flex;align-items:center;text-decoration:none}
+.gg-note-support-cta:hover{filter:brightness(1.07)}
+@media(max-width:640px){.gg-note-cta{display:none}.gg-note img{width:44px;height:44px}
+.gg-note-support-cta{margin-inline-start:0}}
 /* admin = v27 .card/.form-grid/label.f/.check-chip/.switch/.stat/.set-row/.btn */
 #gg-note-admin h2{font-size:17px}
 #gg-note-admin .hint{color:var(--muted);font-size:13.5px;margin:0 0 6px;max-width:64ch}
