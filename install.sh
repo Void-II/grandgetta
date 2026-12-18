@@ -27,7 +27,7 @@
 #                    installer sha256 baked in; a custom repo/ref needs
 #                    GAK_3XUI_INSTALL_SHA256 or the install refuses)
 #   GAK_REPO         owner/repo of THIS repo (fetch full tree when curl-piped)
-#   GAK_REPO_REF     branch/tag for the curl-pipe tarball   (default: v1.0.8, latest stable, pinned)
+#   GAK_REPO_REF     branch/tag for the curl-pipe tarball   (default: v1.0.9.5, latest stable, pinned)
 #   GAK_REPO_SHA256 / GAK_3XUI_INSTALL_SHA256 / GAK_MTG_SHA256 /
 #   GAK_DNSPROXY_SHA256   expected sha256 for downloads; mismatch = abort.
 #                    Unset = warn unverified (release checksums.txt is
@@ -86,7 +86,7 @@ if [ "$FORK_REPO" != "MHSanaei/3x-ui" ] || [ "$FORK_REF" != "v3.12.0" ]; then
 fi
 REPO="${GAK_REPO:-}"
 # Pinned stable release by default, never the moving main branch.
-REPO_REF="${GAK_REPO_REF:-v1.0.8}"
+REPO_REF="${GAK_REPO_REF:-v1.0.9.5}"
 INSTALL_RUST="${GAK_INSTALL_RUST:-0}"
 BOOTSTRAP="${GAK_BOOTSTRAP:-1}"
 SKIP_PANEL="${GAK_SKIP_PANEL:-0}"

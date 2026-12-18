@@ -1,6 +1,41 @@
 # Grandgetta — Changelog
 
-## Unreleased (toward v1.0.9 — bug fixes only, no new features)
+## v1.0.9.5 — 2026-12-18 — released (Latest)
+
+Everything merged to main since v1.0.8, published as one release.
+Public version is four-part (1.0.9.5); Cargo carries the SemVer core
+(1.0.9) and the binary reports 1.0.9.5.
+
+- Panel: exact v27 shell restored — smart goal presets, automatic
+  root/no-root runtime labels (detected from uid, never a manual
+  choice), decision dashboard, categorized navigation, dedicated
+  login dialog, honest health/status (no fake "healthy").
+- Subscription/site: redesigned presentation with real numbers and
+  honest comparison, three-step connect card, masked link, copy/QR,
+  sticky mobile bar, SEO (robots/sitemap/canonical/OG), local
+  Vazirmatn+Inter, exact brand SVG icon system.
+- GrandSponsor: local rotating sponsors (off by default), free
+  sponsored plan, income simulator, optional donate/support link,
+  aggregate capped counters, sponsor image hosted locally by
+  default, neutral first-party names, always labelled.
+- GrandRescue: mutual-consent subscription failover between admins
+  (off by default); only SHA-256 token hashes + quota/expiry sync,
+  revocable instantly, signed health pings.
+- GrandBridge: standard upstream exits (Firefox/Tor/WARP/SSH/
+  VPNGate/HTTP/SOCKS5) per user/group, ultra-light core, off by
+  default = zero extra RAM/CPU. Real Firefox routing NOT VERIFIED.
+- VPNGate one-click residential-IP activation and SOCKS5/HTTP exit
+  proxy in panel. Honest state: not routed to user configs yet
+  (`not_routed_to_configs_yet`), no proven Kill Switch/DNS proof.
+- Scale: streaming user scan + token index + pagination, metrics and
+  queue cap with load shedding; 1M-user local benchmarks JSON RSS
+  282→95 MB, SQLite ~6 MB. Dual JSON/SQLite storage (below).
+- Fixes: SQLite `database is locked` (busy_timeout before WAL),
+  acceptance CDP serialisation, single-flight login session,
+  updater lock heartbeat, UFW rollback scope, RAM optimization.
+- CI: compatibility matrix (x86_64/ARM64 glibc/musl) and root/no-root
+  install matrix on GitHub runners.
+
 
 - Dual user storage: JSON stays default for small servers; optional SQLite mode (`grandgetta storage migrate|rollback|status|bench`) for large installs — single-row edits, indexed token lookup, SQL pagination, reversible verified migration. SQLite loads from system libsqlite3 at runtime, no new binary dependency. `engine-sync` still reads users.json (export via rollback first).
 
@@ -17,7 +52,7 @@
   v1.0.9 reality; main branch protection still needs maintainer
   GitHub approval.
 
-## v1.0.8 — 2026-12-17 — Stabilization (released, Latest)
+## v1.0.8 — 2026-12-17 — Stabilization (released)
 
 Fixes from the external v1.0.7 review; no new features. Released
 2026-12-17 as GitHub Latest (PR #21 merged; tag on merge commit
