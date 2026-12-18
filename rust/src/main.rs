@@ -1432,7 +1432,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                  Arc::new(b"{\"error\":\"unauthorized\"}".to_vec()), "no-store")
             }
         }
-    } else if !matches!(path, "/api/health" | "/" | "/admin" | "/panel.js" | "/session.js" | "/panel.css" | "/preview.html" | "/subscription.html" | "/ads.js" | "/qr.js" | "/sub.css" | "/api/ads" | "/api/ads/click")
+    } else if !matches!(path, "/api/health" | "/" | "/admin" | "/panel.js" | "/session.js" | "/panel.css" | "/panel-v27.css" | "/preview.html" | "/subscription.html" | "/ads.js" | "/qr.js" | "/sub.css" | "/api/ads" | "/api/ads/click")
         && !authorized(req, token)
         && !(matches!(path, "/api/configs15" | "/api/me")
              && bearer_token(req).and_then(|t| user_by_token(root, &t)).is_some()) {
