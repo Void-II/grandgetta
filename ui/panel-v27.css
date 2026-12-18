@@ -226,3 +226,22 @@ html[data-theme="dark"] #vpngate a,html[data-theme="dark"] #proxy a{color:var(--
 
 /* SVG system: one 24-unit grid, one stroke, exact brand mark. */
 .brand-mark{stroke:none}.nav-item .ic,.bottom-nav .ic{stroke-width:1.75}.nav-item.active .ic{color:var(--brand-signature)}
+
+/* smart goal onboarding + presets (v27 restore) */
+.runtime-chip b{color:var(--ink)}
+.goal-overlay{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:18px;background:color-mix(in srgb,var(--bg) 72%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.goal-overlay[hidden]{display:none}
+.goal-box{width:min(640px,100%);max-height:92vh;overflow:auto}
+.goal-box h2{font-size:21px;font-weight:700;margin-bottom:4px}
+.goal-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:16px 0}
+.goal-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:right;padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--surface2);transition:border-color .15s,transform .15s}
+.goal-card:hover{border-color:var(--brand-primary);transform:translateY(-2px)}
+.goal-card b{font-size:15px}
+.goal-card span{font-size:12.5px;color:var(--muted);line-height:1.6}
+/* simple preset (personal/team): no sales/commercial, calmer panel.
+   Modules are preserved, only hidden until goal changes in Settings. */
+html[data-preset="simple"] [data-commercial],
+html[data-preset="simple"] [data-full-only],
+html[data-preset="simple"] #charts{display:none!important}
+html[data-preset="simple"] .btn{padding:13px 24px;font-size:15px}
+html[data-preset="simple"] .nav-item{padding:12px 10px;font-size:15px}

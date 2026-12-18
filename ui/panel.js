@@ -54,7 +54,7 @@ async function api(path, options) {
 const asList = (v, key) => Array.isArray(v) ? v : (v && Array.isArray(v[key]) ? v[key] : []);
 
 /* ================= state ================= */
-const state = { health: null, system: null, users: [], configs: [], settings: null, mode: "root" };
+const state = { health: null, system: null, users: [], configs: [], settings: null, runtime: null, goal: null };
 const userUsed  = (u) => Number(u.used_bytes ?? u.used ?? u.traffic_bytes ?? 0) || 0;
 const userQuota = (u) => Number(u.quota_bytes ?? u.quota ?? u.limit_bytes ?? ((u.volume_gb || 0) * 1073741824)) || 0;
 const userName  = (u) => u.name ?? u.username ?? u.id ?? "—";
@@ -102,13 +102,99 @@ function applyTheme(t) {
 })();
 $("#theme-btn").addEventListener("click", () =>
   applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
-$("#mode-seg").addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-mode]");
-  if (!btn) return;
-  state.mode = btn.dataset.mode;
-  $$("#mode-seg button").forEach((b) => b.classList.toggle("active", b === btn));
-  renderHero();
+/* ===== smart goal presets (v27): goal detected once, switchable in
+   Settings. Personal/team = simple, never see sales/commercial.
+   Seller/reseller/pro = full. Root/no-root is NOT a choice here:
+   it is auto-detected by the server and shown as capability labels. */
+const GOALS = {
+  personal: { label: "شخصی", preset: "simple", scales: ["فقط خودم", "تا ۱۰ نفر", "تا ۱۰۰ نفر"] },
+  team:     { label: "تیمی / خانوادگی", preset: "simple", scales: ["تا ۱۰ نفر", "تا ۵۰ نفر", "تا ۵۰۰ نفر"] },
+  seller:   { label: "فروشنده", preset: "full", scales: ["تا ۱۰۰ نفر", "تا ۵۰۰ نفر", "تا ۳۰۰۰ نفر"] },
+  reseller: { label: "نماینده / ری‌سلر", preset: "full", scales: ["تا ۵۰۰ نفر", "تا ۱۰۰۰ نفر", "تا ۳۰۰۰ نفر"] },
+  pro:      { label: "حرفه‌ای", preset: "full", scales: ["تا ۱۰۰ نفر", "تا ۱۰۰۰ نفر", "تا ۳۰۰۰ نفر"] },
+};
+function applyGoal(goal) {
+  if (!GOALS[goal]) return;
+  state.goal = goal;
+  const preset = GOALS[goal].preset;
+  document.documentElement.dataset.goal = goal;
+  document.documentElement.dataset.preset = preset;
+  try { localStorage.setItem("gg-goal", goal); } catch (_) {}
+  const sel = $("#goal-select"); if (sel) sel.value = goal;
+  const pl = $("#preset-label");
+  if (pl) pl.textContent = GOALS[goal].label + " · " + (preset === "simple" ? "چیدمان ساده" : "چیدمان کامل");
+  if (preset === "simple" && $("#page-ads")?.classList.contains("active")) showPage("dash");
+}
+function initGoal() {
+  let saved = null;
+  try { saved = localStorage.getItem("gg-goal"); } catch (_) {}
+  if (saved && GOALS[saved]) { applyGoal(saved); return; }
+  // First open: goal question is mandatory (no close, no skip).
+  const overlay = document.createElement("div");
+  overlay.className = "goal-overlay"; overlay.id = "goal-overlay";
+  overlay.setAttribute("role", "dialog"); overlay.setAttribute("aria-modal", "true");
+  const GOAL_DESC = { personal: "فقط خودم استفاده می‌کنم؛ ساده و خلوت",
+    team: "چند نفر ثابت؛ ساده، بدون بخش فروش",
+    seller: "اشتراک می‌فروشم؛ اسپانسر و درآمد کامل",
+    reseller: "چند سرور و کاربر زیاد؛ کامل",
+    pro: "همهٔ ماژول‌ها و تنظیمات فنی" };
+  overlay.innerHTML = '<div class="goal-box card"><div id="goal-step-goal">' +
+    "<h2>هدف تو از این پنل چیست؟</h2>" +
+    '<p class="card-sub">همین یک سؤال؛ پنل خودش را با هدفت تنظیم می‌کند و بعداً از تنظیمات قابل تغییر است.</p>' +
+    '<div class="goal-grid" id="goal-grid">' +
+    Object.keys(GOALS).map((g) => '<button class="goal-card" data-goal="' + g + '"><b>' +
+      GOALS[g].label + "</b><span>" + GOAL_DESC[g] + "</span></button>").join("") +
+    '</div></div><div id="goal-step-scale" hidden><h2>تقریباً چند کاربر؟</h2>' +
+    '<p class="card-sub">فقط برای تنظیم پیشنهادها؛ عدد دقیق لازم نیست.</p>' +
+    '<div class="goal-grid" id="scale-grid"></div>' +
+    '<button class="btn btn-ghost" id="scale-skip" type="button">رد کن؛ برو سراغ پنل</button></div></div>';
+  document.body.append(overlay);
+  $("#goal-grid").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-goal]");
+    if (!btn) return;
+    applyGoal(btn.dataset.goal);
+    $("#goal-step-goal").hidden = true;
+    const scaleStep = $("#goal-step-scale");
+    scaleStep.hidden = false;
+    $("#scale-grid").innerHTML = GOALS[btn.dataset.goal].scales
+      .map((t) => '<button class="goal-card" data-scale="' + esc(t) + '"><b>' + esc(t) + "</b></button>").join("");
+  });
+  const finish = () => { overlay.remove(); };
+  $("#scale-grid").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-scale]");
+    if (!btn) return;
+    try { localStorage.setItem("gg-scale", btn.dataset.scale); } catch (_) {}
+    finish();
+  });
+  $("#scale-skip").addEventListener("click", finish);
+}
+$("#goal-select")?.addEventListener("change", (e) => {
+  applyGoal(e.target.value);
+  toast("هدف عوض شد؛ چیدمان پنل تنظیم شد.");
 });
+initGoal();
+
+/* Runtime capability labels: same unified panel, root or no-root. */
+const CAP_FA = { low_ports: "پورت‌های پایین (۴۴۳)", firewall: "فایروال / Kill Switch",
+  systemd: "سرویس systemd", package_install: "نصب بسته (OpenVPN)",
+  high_port: "پورت بالا", user_folder: "پوشهٔ کاربر، بدون systemd" };
+function renderRuntime() {
+  const sys = state.system || {};
+  state.runtime = sys.runtime || null;
+  const label = $("#runtime-label");
+  const chips = $("#capability-chips");
+  if (!state.runtime) {
+    if (label) label.textContent = "در حال تشخیص حالت اجرا…";
+    return;
+  }
+  const root = state.runtime === "root";
+  if (label) label.innerHTML = "حالت اجرا: <b>" + (root ? "Root" : "بدون روت") + "</b> (خودکار)";
+  if (chips) {
+    const caps = sys.capabilities || {};
+    chips.innerHTML = Object.keys(CAP_FA).map((k) =>
+      '<span class="chip">' + (caps[k] ? "✅ " : "— ") + CAP_FA[k] + "</span>").join("");
+  }
+}
 
 /* ================= render: hero / stats ================= */
 function healthOk() {
@@ -129,13 +215,13 @@ function renderHero() {
   const sys = state.system || {};
   $("#hero-sub").textContent = ok === false
     ? "پاسخ سلامت سرور طبیعی نیست؛ جزئیات در کارت «نیازمند اقدام» آمده است."
-    : "اشتراک‌ها از همین پنل مدیریت می‌شوند؛ سوییچ بالا فقط نمایش قابلیت‌های حالت Root و بدون روت است.";
+    : "اشتراک‌ها از همین پنل مدیریت می‌شوند؛ حالت اجرا (Root یا بدون روت) خودکار تشخیص داده می‌شود و پنل در هر دو یکی است.";
   const chips = [];
   if (sys.version || (state.health && state.health.version))
     chips.push(["نسخه", esc(sys.version || state.health.version)]);
   if (sys.uptime_s != null || sys.uptime_seconds != null || sys.uptime != null)
     chips.push(["آپ‌تایم", fmtUptime(sys.uptime_s ?? sys.uptime_seconds ?? sys.uptime)]);
-  chips.push(["نمایش حالت", state.mode === "root" ? "Root" : "بدون روت"]);
+  if (state.runtime) chips.push(["حالت اجرا", state.runtime === "root" ? "Root" : "بدون روت"]);
   if (state.configs.length) chips.push(["مسیر فعال", faNum(state.configs.length)]);
   $("#hero-chips").innerHTML = chips.map(([k, v]) =>
     '<span class="chip">' + esc(k) + " <b>" + v + "</b></span>").join("");
@@ -360,6 +446,7 @@ function renderSpecs() {
   const sys = state.system || {};
   const rows = [
     ["نسخه", sys.version], ["هسته", sys.core],
+    ["حالت اجرا", sys.runtime ? (sys.runtime === "root" ? "Root (خودکار)" : "بدون روت (خودکار)") : null],
     ["رم پنل", sys.rss_mb != null ? faNum(sys.rss_mb) + " MB" : null],
     ["رم آزاد سیستم", sys.mem_available_kb ? faNum(Math.round(sys.mem_available_kb/1024)) + " MB" : null],
     ["لود سرور", sys.load1 != null ? faNum(sys.load1) : null],
@@ -383,6 +470,7 @@ async function loadSettings() {
   state.settings = (s && typeof s === "object") ? (s.toggles || s.settings || s) : {};
 }
 function renderAll() {
+  renderRuntime();
   renderHero(); renderStats(); renderCharts(); renderDecisions();
   renderUsers(); renderRoutes(); renderSettings(); renderSpecs();
 }
@@ -456,7 +544,7 @@ function vpngateSection() {
   on.addEventListener("click", () => vpngatePost("/api/vpngate/enable", { country: select.value }).then(show, poll));
   off.addEventListener("click", () => vpngatePost("/api/vpngate/disable").then(show, poll));
   box.append(title, hint, select, on, off, status, risks, star);
-  document.getElementById(box.id === "vpngate" ? "vpngate-slot" : box.id === "proxy" ? "proxy-slot" : "note-slot")?.replaceChildren(box);
+  document.getElementById("vpngate-slot")?.replaceChildren(box);
   poll();
   setInterval(() => { if (!document.hidden) poll(); }, 10000);
 }
@@ -652,7 +740,7 @@ function adsSection() {
     element("p", "کجاها نشان داده شود؟", "lbl"), placeRow,
     stats, actions, preview,
     element("p", "شبیه‌ساز درآمد", "lbl"), sim, simBtn, simOut);
-  document.getElementById(box.id === "vpngate" ? "vpngate-slot" : box.id === "proxy" ? "proxy-slot" : "note-slot")?.replaceChildren(box);
+  document.getElementById("ads-slot")?.replaceChildren(box);
 }
 adsSection();
 // --- Proxy outbound (SOCKS5 / HTTP, automatic test) ---
@@ -701,7 +789,7 @@ function proxySection() {
   off.addEventListener("click", () => vpngatePost("/api/proxy/disable").then(show, poll));
   remove.addEventListener("click", () => vpngatePost("/api/proxy/remove").then(show, poll));
   box.append(title, hint, input, country, adLabel, on, test, off, remove, status, risks, star);
-  document.getElementById(box.id === "vpngate" ? "vpngate-slot" : box.id === "proxy" ? "proxy-slot" : "note-slot")?.replaceChildren(box);
+  document.getElementById("proxy-slot")?.replaceChildren(box);
   poll();
 }
 proxySection();
