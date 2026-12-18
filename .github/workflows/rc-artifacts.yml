@@ -52,7 +52,7 @@ jobs:
       - name: Build RC binaries, source, manifest, checksums
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
           RC_VERSION: ${{ steps.names.outputs.rc-version }}
         run: |
           cargo build --release --manifest-path rust/Cargo.toml
