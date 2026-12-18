@@ -70,6 +70,7 @@ const PAGE_META = {
   vpngate:  ["آی‌پی خانگی", "خروجی مسکونی VPNGate"],
   proxy:    ["پروکسی", "MTProto و SOCKS"],
   ads:      ["تبلیغات", "درآمد صفحهٔ اشتراک"],
+  rescue:   ["نجات اشتراک", "سرور پشتیبان با رضایت دوطرفه"],
   settings: ["تنظیمات", "ماژول‌ها و مشخصات سرور"],
 };
 function showPage(id) {
@@ -763,3 +764,82 @@ function chartsSection() {
   }, 30000);
 }
 chartsSection();
+
+// --- GrandRescue: mutual-consent backup server, default off ---
+function rescueSection() {
+  if (!dashboard || byId("rescue-admin")) return;
+  const box = element("section", "", "card");
+  box.id = "rescue-admin";
+  const title = element("h2", "نجات اشتراک (GrandRescue)");
+  const hint = element("p", "پیش‌فرض خاموش. هر دو مدیر باید روشن کنند و با کد دعوت یک‌بارمصرف جفت شوند. سرور اصلی فقط هش توکن و حجم/انقضا را می‌فرستد (نه توکن خام، نه کلید کانفیگ)؛ پشتیبان کانفیگ خودش را می‌دهد و سقف کاربر/حجم/روز را مدیر پشتیبان تعیین می‌کند. هرکدام هر لحظه می‌توانند لغو کنند.");
+  const mk = (label, input) => { const w = element("div", "", "field");
+    w.append(element("label", label), input); return w; };
+  const enabled = document.createElement("input"); enabled.type = "checkbox"; enabled.id = "rescue-enabled";
+  const role = document.createElement("select"); role.id = "rescue-role";
+  [["backup", "پشتیبان (نجات می‌دهد)"], ["primary", "اصلی (نجات داده می‌شود)"]].forEach(([v, n]) => {
+    const o = element("option", n); o.value = v; role.append(o);
+  });
+  const peerUrl = document.createElement("input"); peerUrl.id = "rescue-peer-url";
+  peerUrl.placeholder = "https://panel.example.com"; peerUrl.dir = "ltr";
+  const peerName = document.createElement("input"); peerName.id = "rescue-peer-name";
+  peerName.placeholder = "نام سرور مقابل";
+  const num = (id, val) => { const i = document.createElement("input");
+    i.type = "number"; i.id = id; i.value = val; i.min = "0"; return i; };
+  const maxUsers = num("rescue-max-users", 100);
+  const rescueGb = num("rescue-gb", 10);
+  const rescueDays = num("rescue-days", 7);
+  const threshold = num("rescue-threshold", 3);
+  const inviteCode = document.createElement("input"); inviteCode.id = "rescue-invite-code";
+  inviteCode.placeholder = "کد دعوت مدیر مقابل"; inviteCode.dir = "ltr";
+  const status = element("p", "وضعیت: —"); status.id = "rescue-status";
+  const btn = (label, fn) => { const b = element("button", label, "btn"); b.type = "button";
+    b.addEventListener("click", () => fn().then(show, poll)); return b; };
+  const save = btn("ذخیره", () => vpngatePost("/api/rescue/admin", {
+    enabled: enabled.checked, role: role.value,
+    peer_url: peerUrl.value.trim(), peer_name: peerName.value.trim(),
+    max_rescued_users: Number(maxUsers.value), rescue_gb: Number(rescueGb.value),
+    rescue_days: Number(rescueDays.value), fail_threshold: Number(threshold.value),
+  }));
+  const invite = btn("ساخت کد دعوت", async () => {
+    const r = await vpngatePost("/api/rescue/invite", {});
+    inviteCode.value = r.invite_code || "";
+    status.textContent = "کد دعوت (فقط همین یک بار، ۱۵ دقیقه): " + (r.invite_code || "—");
+    return r;
+  });
+  const accept = btn("قبول دعوت و جفت‌شدن", () => vpngatePost("/api/rescue/accept", {
+    peer_url: peerUrl.value.trim(), invite_code: inviteCode.value.trim(),
+  }));
+  const sync = btn("ارسال اسنپ‌شات الان", () => vpngatePost("/api/rescue/sync-now", {}));
+  const check = btn("بررسی سلامت سرور اصلی", () => vpngatePost("/api/rescue/check-now", {}));
+  const drill = btn("تمرین: شبیه‌سازی سقوط", () => vpngatePost("/api/rescue/simulate", { down: true }));
+  const drillOff = btn("پایان تمرین", () => vpngatePost("/api/rescue/simulate", { down: false }));
+  const revoke = btn("لغو کامل (فوری)", () => vpngatePost("/api/rescue/revoke", {}));
+  const show = (st) => {
+    if (!st || typeof st !== "object" || !("enabled" in st)) { poll(); return; }
+    enabled.checked = !!st.enabled; role.value = st.role || "backup";
+    if (document.activeElement !== peerUrl) peerUrl.value = st.peer_url || "";
+    if (document.activeElement !== peerName) peerName.value = st.peer_name || "";
+    maxUsers.value = st.max_rescued_users ?? 100;
+    rescueGb.value = st.rescue_gb ?? 10;
+    rescueDays.value = st.rescue_days ?? 7;
+    threshold.value = st.fail_threshold ?? 3;
+    status.textContent = "وضعیت: " + (!st.enabled ? "خاموش"
+      : !st.paired ? "روشن، هنوز جفت نشده"
+      : st.rescue_active ? `نجات فعال است${st.drill ? " (تمرین)" : ""} — ${faNum(st.rescued_users)} کاربر نجات‌یافته`
+      : `جفت‌شده با ${st.peer_name || "سرور مقابل"} — ${faNum(st.rescued_users)} کاربر در اسنپ‌شات، خطای پیاپی: ${faNum(st.consecutive_failures)}`)
+      + (st.last_error ? ` · آخرین خطا: ${st.last_error}` : "");
+  };
+  const poll = () => request("/api/rescue/admin").then(show, () => {});
+  const grid = element("div", "", "form-grid");
+  grid.append(mk("روشن", enabled), mk("نقش", role),
+    mk("آدرس سرور مقابل", peerUrl), mk("نام سرور مقابل", peerName),
+    mk("سقف کاربر نجات‌یافته", maxUsers),
+    mk("حجم نجات هر کاربر (گیگ)", rescueGb), mk("روزهای نجات", rescueDays),
+    mk("خطای پیاپی تا فعال‌شدن", threshold), mk("کد دعوت", inviteCode));
+  const actions = element("div", "", "row");
+  actions.append(save, invite, accept, sync, check, drill, drillOff, revoke);
+  box.append(title, hint, grid, actions, status);
+  document.getElementById("rescue-slot")?.replaceChildren(box);
+  poll();
+}
+rescueSection();

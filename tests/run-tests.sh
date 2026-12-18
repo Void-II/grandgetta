@@ -383,6 +383,10 @@ grep -q 'Sitemap: https://grandgetta.xmx.lat/sitemap.xml' site/robots.txt \
   && grep -q 'hreflang="fa"' site/index.html && grep -q 'application/ld+json' site/index.html \
   && grep -q 'id="compare"' site/index.html && grep -q 'پنل VPN سبک Rust' site/index.html \
   && pass "site presentation + SEO robots/sitemap/hreflang/JSON-LD" || fail "site presentation/SEO"
+grep -q 'id="rescue-slot"' ui/preview.html && grep -q 'rescueSection' ui/panel.js \
+  && grep -q 'GrandRescue' docs/fa/rescue.md && grep -q 'GrandRescue' docs/en/rescue.md \
+  && grep -q 'OFF by default' rust/src/rescue.rs \
+  && pass "GrandRescue panel slot + fa/en docs + default off" || fail "GrandRescue UI/docs"
 [ "$(wc -c < ui/preview.html)" -lt 20000 ] && [ "$(wc -c < ui/subscription.html)" -lt 20000 ] \
   && [ "$(wc -c < docs/index.html)" -lt 20000 ] \
   && pass "UI HTML pages are small" || fail "UI page size"
