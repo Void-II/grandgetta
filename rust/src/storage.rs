@@ -106,8 +106,17 @@ impl Conn {
         let rc = unsafe { (api.open)(c.as_ptr(), &mut db) };
         if rc != 0 || db.is_null() { return Err(format!("sqlite open {} failed rc={rc}", path.display())); }
         let conn = Conn { db, api };
-        conn.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA cache_size=-256; PRAGMA mmap_size=0; PRAGMA temp_store=FILE; PRAGMA wal_autocheckpoint=256;")?; // bounded RAM: 256 KiB page cache, no mmap
-        conn.exec(SCHEMA)?;
+        // ORDER MATTERS: busy_timeout MUST be set before journal_mode.
+        // The old single-string pragma ran journal_mode=WAL first, so
+        // concurrent openers of a fresh DB hit "database is locked"
+        // instantly, before any busy handler existed (reproduced
+        // 10/10 with 16 simultaneous opens). WAL switch + schema DDL
+        // additionally retry on locked/busy: some libsqlite3 builds
+        // do not invoke the busy handler for a journal-mode change.
+        conn.exec("PRAGMA busy_timeout=15000;")?;
+        conn.exec_retry_locked("PRAGMA journal_mode=WAL;")?;
+        conn.exec("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-256; PRAGMA mmap_size=0; PRAGMA temp_store=FILE; PRAGMA wal_autocheckpoint=256;")?; // bounded RAM: 256 KiB page cache, no mmap
+        conn.exec_retry_locked(SCHEMA)?;
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)); }
         Ok(conn)
@@ -121,6 +130,26 @@ impl Conn {
         let c = CString::new(sql).map_err(|e| e.to_string())?;
         let rc = unsafe { (self.api.exec)(self.db, c.as_ptr(), None, std::ptr::null_mut(), std::ptr::null_mut()) };
         if rc != 0 { Err(format!("sqlite: {} ({sql})", self.err())) } else { Ok(()) }
+    }
+    /// Retry only transient lock contention (SQLITE_BUSY=5 /
+    /// SQLITE_LOCKED=6, matched on the message our exec builds),
+    /// with bounded backoff; every other error fails immediately.
+    fn exec_retry_locked(&self, sql: &str) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let mut wait = std::time::Duration::from_millis(5);
+        loop {
+            match self.exec(sql) {
+                Ok(()) => return Ok(()),
+                Err(e) if (e.contains("database is locked")
+                    || e.contains("database table is locked")
+                    || e.contains("database is busy"))
+                    && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(wait);
+                    wait = (wait * 2).min(std::time::Duration::from_millis(100));
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
     fn prepare(&self, sql: &str) -> Result<*mut Stmt, String> {
         let c = CString::new(sql).map_err(|e| e.to_string())?;
@@ -346,28 +375,47 @@ mod tests {
     }
     #[test] fn concurrent_read_write_delete_auth() {
         if api().is_err() { return; }
-        let dir = tmp("conc"); let db = dir.join("users.db");
-        Conn::open(&db).unwrap().insert(&user("seed", "hash-seed")).unwrap();
-        let mut hs = Vec::new();
-        for t in 0..8 {
-            let db = db.clone();
-            hs.push(std::thread::spawn(move || {
-                let c = Conn::open(&db).unwrap();
-                for i in 0..50 {
-                    let name = format!("t{t}-u{i}");
-                    c.insert(&user(&name, &format!("h-{t}-{i}"))).unwrap();
-                    assert!(c.by_token_hash(&format!("h-{t}-{i}")).unwrap().is_some());
-                    assert!(c.by_token_hash("hash-seed").unwrap().is_some());
-                    c.add_usage(&name, 10.0).unwrap().unwrap();
-                    if i % 2 == 0 { assert!(c.delete(&name).unwrap()); }
-                    let _ = c.page(0, 10).unwrap();
-                }
-            }));
+        // Stress-repeat the exact race that produced "database is
+        // locked": many threads opening a FRESH database at the same
+        // instant (WAL switch + schema DDL contend), then mixed
+        // read/write/delete/auth. No pre-seeded schema to hide it.
+        for round in 0..3 {
+            let dir = tmp(&format!("conc{round}")); let db = dir.join("users.db");
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(16));
+            let mut hs = Vec::new();
+            for t in 0..16 {
+                let db = db.clone(); let barrier = barrier.clone();
+                hs.push(std::thread::spawn(move || {
+                    barrier.wait();
+                    let c = Conn::open(&db).unwrap();
+                    if t == 0 { c.insert(&user("seed", "hash-seed")).unwrap(); }
+                    for i in 0..25 {
+                        let name = format!("t{t}-u{i}");
+                        c.insert(&user(&name, &format!("h-{t}-{i}"))).unwrap();
+                        assert!(c.by_token_hash(&format!("h-{t}-{i}")).unwrap().is_some());
+                        c.add_usage(&name, 10.0).unwrap().unwrap();
+                        if i % 2 == 0 { assert!(c.delete(&name).unwrap()); }
+                        let _ = c.page(0, 10).unwrap();
+                    }
+                }));
+            }
+            for h in hs { h.join().unwrap(); }
+            let c = Conn::open(&db).unwrap();
+            assert_eq!(c.count().unwrap(), 1 + 16 * 12, "round {round}");
+            // busy_timeout must be in force and journal really WAL.
+            let st = c.prepare("PRAGMA busy_timeout").unwrap();
+            assert_eq!(unsafe { (c.api.step)(st) }, ROW);
+            let busy = unsafe { (c.api.column_int64)(st, 0) };
+            unsafe { (c.api.finalize)(st); }
+            assert!(busy >= 5000, "busy_timeout={busy}");
+            let st = c.prepare("PRAGMA journal_mode").unwrap();
+            assert_eq!(unsafe { (c.api.step)(st) }, ROW);
+            let jm = c.col_text(st, 0);
+            unsafe { (c.api.finalize)(st); }
+            assert_eq!(jm, "wal");
+            drop(c);
+            let _ = std::fs::remove_dir_all(&dir);
         }
-        for h in hs { h.join().unwrap(); }
-        let c = Conn::open(&db).unwrap();
-        assert_eq!(c.count().unwrap(), 1 + 8 * 25);
-        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test] fn single_edit_does_not_rewrite_all() {
         if api().is_err() { return; }

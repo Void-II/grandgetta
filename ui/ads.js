@@ -39,7 +39,7 @@
         }).catch(() => {});
       });
     }
-    if (ad.image && /^https:\/\//.test(ad.image)) {
+    if (ad.image && (/^https:\/\//.test(ad.image) || ad.image === "/api/note/pic")) {
       const img = document.createElement("img");
       img.src = ad.image;
       img.alt = ad.text || "تبلیغ";

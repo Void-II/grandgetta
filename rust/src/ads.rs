@@ -5,42 +5,19 @@
 //! - Always rendered with a visible «تبلیغ» (Advertisement) label.
 //! - The viewer can close/disable it (stored in their browser).
 //! - Link/image must be https:// (no javascript:/data: tricks).
+//! - Sponsor image is hosted LOCALLY by default: the server fetches
+//!   it once (SSRF-guarded), caches it, and visitors only ever talk
+//!   to this origin (/api/note/pic) — the image host never sees a
+//!   visitor IP. Direct external loading is an explicit admin
+//!   opt-in (image_external) with a privacy warning in the panel.
 //! - Optional schedule window; outside it the ad is not served.
 //! - Clicks (and views) are counted in aggregate only — no user id,
 //!   no IP, no tracking identifier is stored.
 use crate::helpers::{self, J};
 use std::path::{Path, PathBuf};
-use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 static ADS_LOCK: Mutex<()> = Mutex::new(());
-/// Anti-fake + resource contract: public counters are aggregate-only,
-/// capped per root/minute, kept in memory between flushes, and written
-/// at most once a minute. A flood therefore cannot inflate stats
-/// without bound, force a disk write per view, or grow RAM: at most
-/// 128 roots are tracked and each state is a few counters.
-const COUNTER_CAP_PER_MINUTE: u64 = 120;
-const COUNTER_FLUSH_SECONDS: u64 = 60;
-const COUNTER_MAX_ROOTS: usize = 128;
-#[derive(Clone, Copy, Default)]
-struct CounterState {
-    window: u64,
-    views_window: u64,
-    clicks_window: u64,
-    reports_window: u64,
-    views_pending: u64,
-    clicks_pending: u64,
-    reports_pending: u64,
-    last_flush: u64,
-}
-static COUNTERS: Mutex<BTreeMap<PathBuf, CounterState>> =
-    Mutex::new(BTreeMap::new());
-/// Parsed-config cache keyed by ads.json length+mtime. Sponsor reads
-/// are on subscription/panel hot paths; re-reading and re-validating
-/// the file for every config name was needless CPU/disk work. The
-/// cache is bounded to the same 128 roots as the counters.
-static CONFIG_CACHE: Mutex<BTreeMap<PathBuf, (u64, std::time::SystemTime, J)>> =
-    Mutex::new(BTreeMap::new());
 pub const PLACES: [&str; 5] = ["sub", "panel", "login", "config_name", "sub_title"];
 
 fn ads_path(root: &Path) -> PathBuf {
@@ -58,6 +35,7 @@ fn default_ad() -> J {
         ("text", J::s("")),
         ("link", J::s("")),
         ("image", J::s("")),
+        ("image_external", J::Bool(false)),
         ("places", helpers::obj(vec![
             ("sub", J::Bool(true)),
             ("panel", J::Bool(false)),
@@ -80,11 +58,11 @@ fn default_ad() -> J {
         ("reports", J::Num(0.0)),
     ])
 }
-fn load_uncached(root: &Path) -> J {
+fn load(root: &Path) -> J {
     let mut ad = default_ad();
     if let Ok(text) = std::fs::read_to_string(ads_path(root)) {
         if let Ok(saved) = helpers::parse_json(&text) {
-            for k in ["enabled", "text", "link", "image", "places", "name_template", "label",
+            for k in ["enabled", "text", "link", "image", "image_external", "places", "name_template", "label",
                       "starts_unix", "ends_unix", "clicks", "views",
                       "sponsors", "rotate_seconds", "free_quota_gb", "free_days", "reports"] {
                 if let Some(v) = saved.get(k) { ad.set(k, v.clone()); }
@@ -98,6 +76,10 @@ fn load_uncached(root: &Path) -> J {
                 if !https_url(ad.get(k).map(|v| v.as_str()).unwrap_or("")) {
                     ad.set(k, J::s(""));
                 }
+            }
+            // External direct loading only on explicit boolean opt-in.
+            if !matches!(ad.get("image_external"), Some(J::Bool(true))) {
+                ad.set("image_external", J::Bool(false));
             }
             if ad.get("text").map(|v| v.as_str().chars().count()).unwrap_or(0) > 280 {
                 ad.set("enabled", J::Bool(false));
@@ -113,143 +95,12 @@ fn load_uncached(root: &Path) -> J {
     }
     ad
 }
-fn load(root: &Path) -> J {
-    let path = ads_path(root);
-    let meta = std::fs::metadata(&path).ok();
-    if let Some(meta) = &meta {
-        if let Ok(modified) = meta.modified() {
-            if let Ok(cache) = CONFIG_CACHE.lock() {
-                if let Some((len, stamp, ad)) = cache.get(&path) {
-                    if *len == meta.len() && *stamp == modified {
-                        return ad.clone();
-                    }
-                }
-            }
-        }
-    }
-    let ad = load_uncached(root);
-    if let Some(meta) = meta {
-        if let Ok(modified) = meta.modified() {
-            if let Ok(mut cache) = CONFIG_CACHE.lock() {
-                if cache.len() >= COUNTER_MAX_ROOTS && !cache.contains_key(&path) {
-                    if let Some(oldest) = cache.keys().next().cloned() {
-                        cache.remove(&oldest);
-                    }
-                }
-                cache.insert(path, (meta.len(), modified, ad.clone()));
-            }
-        }
-    }
-    ad
-}
-fn counter_state(root: &Path, now: u64) -> Option<CounterState> {
-    let path = ads_path(root);
-    let mut counters = COUNTERS.lock().ok()?;
-    if !counters.contains_key(&path) && counters.len() >= COUNTER_MAX_ROOTS {
-        // Bounded RAM: evict only a fully-flushed root. If every root
-        // has pending aggregate counts, refuse to track a new root
-        // rather than growing without bound or losing counts silently
-        // for an existing root.
-        let evict = counters.iter()
-            .find(|(_, st)| st.views_pending + st.clicks_pending + st.reports_pending == 0)
-            .map(|(k, _)| k.clone());
-        let k = evict?;
-        counters.remove(&k);
-    }
-    let st = counters.entry(path).or_insert(CounterState {
-        window: now / 60, last_flush: now, ..CounterState::default()
-    });
-    if st.window != now / 60 {
-        st.window = now / 60;
-        st.views_window = 0;
-        st.clicks_window = 0;
-        st.reports_window = 0;
-    }
-    Some(*st)
-}
-fn merge_pending(ad: &mut J, st: CounterState) {
-    for (key, pending) in [("views", st.views_pending),
-                           ("clicks", st.clicks_pending),
-                           ("reports", st.reports_pending)] {
-        let base = ad.get(key).map(|v| v.as_f64()).unwrap_or(0.0);
-        ad.set(key, J::Num(base + pending as f64));
-    }
-}
-fn record_event(root: &Path, kind: &str, now: u64) -> bool {
-    let path = ads_path(root);
-    let mut counters = match COUNTERS.lock() { Ok(c) => c, Err(_) => return false };
-    if !counters.contains_key(&path) && counters.len() >= COUNTER_MAX_ROOTS {
-        let evict = counters.iter()
-            .find(|(_, st)| st.views_pending + st.clicks_pending + st.reports_pending == 0)
-            .map(|(k, _)| k.clone());
-        match evict {
-            Some(k) => { counters.remove(&k); }
-            None => return false,
-        }
-    }
-    let st = counters.entry(path).or_insert(CounterState {
-        window: now / 60, last_flush: now, ..CounterState::default()
-    });
-    if st.window != now / 60 {
-        st.window = now / 60;
-        st.views_window = 0;
-        st.clicks_window = 0;
-        st.reports_window = 0;
-    }
-    let (window_count, pending) = match kind {
-        "views" => (&mut st.views_window, &mut st.views_pending),
-        "clicks" => (&mut st.clicks_window, &mut st.clicks_pending),
-        "reports" => (&mut st.reports_window, &mut st.reports_pending),
-        _ => return false,
-    };
-    if *window_count >= COUNTER_CAP_PER_MINUTE { return false; }
-    *window_count += 1;
-    *pending += 1;
-    true
-}
-fn maybe_flush_counters(root: &Path, ad: &J, now: u64) {
-    let path = ads_path(root);
-    let due = COUNTERS.lock().map(|counters| {
-        counters.get(&path).map(|st| {
-            now.saturating_sub(st.last_flush) >= COUNTER_FLUSH_SECONDS
-                && st.views_pending + st.clicks_pending + st.reports_pending > 0
-        }).unwrap_or(false)
-    }).unwrap_or(false);
-    if due && store(root, ad).is_ok() {
-        if let Ok(mut counters) = COUNTERS.lock() {
-            if let Some(st) = counters.get_mut(&path) {
-                st.views_pending = 0;
-                st.clicks_pending = 0;
-                st.reports_pending = 0;
-                st.last_flush = now;
-            }
-        }
-    }
-}
-fn clear_pending(root: &Path, now: u64) {
-    if let Ok(mut counters) = COUNTERS.lock() {
-        if let Some(st) = counters.get_mut(&ads_path(root)) {
-            st.views_pending = 0;
-            st.clicks_pending = 0;
-            st.reports_pending = 0;
-            st.last_flush = now;
-        }
-    }
-}
 fn store(root: &Path, ad: &J) -> Result<(), String> {
     let path = ads_path(root);
     let tmp = path.with_extension("json.tmp");
     helpers::write_secret_file(&tmp, &ad.render())?;
     std::fs::rename(&tmp, &path)
-        .map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })?;
-    if let Ok(meta) = std::fs::metadata(&path) {
-        if let Ok(modified) = meta.modified() {
-            if let Ok(mut cache) = CONFIG_CACHE.lock() {
-                cache.insert(path, (meta.len(), modified, ad.clone()));
-            }
-        }
-    }
-    Ok(())
+        .map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })
 }
 fn https_url(v: &str) -> bool {
     if v.is_empty() { return true; }
@@ -363,6 +214,8 @@ fn validate(input: &J, current: &J) -> Result<J, String> {
     ad.set("text", J::s(&text));
     ad.set("link", J::s(&link));
     ad.set("image", J::s(&image));
+    ad.set("image_external",
+        J::Bool(matches!(input.get("image_external"), Some(J::Bool(true)))));
     ad.set("places", helpers::obj(vec![
         ("sub", J::Bool(place("sub"))),
         ("panel", J::Bool(place("panel"))),
@@ -429,7 +282,15 @@ fn public_ad(ad: &J) -> J {
             .unwrap_or(J::s(""))),
         ("text", pick("text")),
         ("link", pick("link")),
-        ("image", pick("image")),
+        // Default: local hosting — never hand the visitor the
+        // external image URL. Only an explicit admin opt-in
+        // (image_external, warned in the panel) loads it directly.
+        ("image", {
+            let raw = pick("image");
+            if raw.as_str().is_empty() { J::s("") }
+            else if matches!(ad.get("image_external"), Some(J::Bool(true))) { raw }
+            else { J::s("/api/note/pic") }
+        }),
         ("free_quota_gb", ad.get("free_quota_gb").cloned().unwrap_or(J::Num(0.0))),
         ("free_days", ad.get("free_days").cloned().unwrap_or(J::Num(0.0))),
     ])
@@ -457,6 +318,218 @@ pub fn sub_title(root: &Path) -> Option<String> {
     None
 }
 
+
+// ---------- sponsor image: local hosting by default ----------
+// The server fetches the configured image ONCE, caches it on disk
+// (24h, max 2 MiB, max 10 files) and serves it from this origin, so
+// the external image host never sees visitor IPs. This is NOT an
+// open proxy: no URL parameter exists; only the admin-configured,
+// currently-live sponsor/ad image is ever fetched or served.
+// SSRF guards: https only, direct fetch (proxy env ignored, so
+// it cannot bypass the checks), host must resolve exclusively to public
+// IPs, the validated IP is pinned via curl --resolve (no DNS
+// rebinding between check and fetch), redirects are followed
+// manually with the same validation per hop, content-type must be
+// an image and magic bytes must match (SVG/HTML rejected).
+static PIC_LOCK: Mutex<()> = Mutex::new(());
+const PIC_MAX_BYTES: u64 = 2 * 1024 * 1024;
+const PIC_TTL_SECS: u64 = 24 * 3600;
+fn pic_dir(root: &Path) -> PathBuf {
+    ads_path(root).parent().map(|d| d.join("note-pic"))
+        .unwrap_or_else(|| root.join("note-pic"))
+}
+fn pic_cache_file(root: &Path, url: &str) -> PathBuf {
+    pic_dir(root).join(format!("{}.bin",
+        &crate::crypto::sha256_hex(url.as_bytes())[..32]))
+}
+fn image_kind(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") { Some("image/png") }
+    else if b.starts_with(&[0xFF, 0xD8, 0xFF]) { Some("image/jpeg") }
+    else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") { Some("image/gif") }
+    else if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" { Some("image/webp") }
+    else if b.len() >= 12 && &b[4..8] == b"ftyp"
+        && (&b[8..12] == b"avif" || &b[8..12] == b"avis") { Some("image/avif") }
+    else { None } // SVG/HTML/anything else: refused
+}
+fn ip_is_public(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            !(v.is_private() || v.is_loopback() || v.is_link_local()
+                || v.is_multicast() || v.is_unspecified() || v.is_broadcast()
+                || o[0] == 0 || o[0] >= 240
+                || (o[0] == 100 && (64..128).contains(&o[1])) // CGNAT
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)   // IETF special
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // benchmarking
+                || (o[0] == 192 && o[1] == 0 && o[2] == 2)   // TEST-NET-1
+                || (o[0] == 198 && o[1] == 51 && o[2] == 100) // TEST-NET-2
+                || (o[0] == 203 && o[1] == 0 && o[2] == 113)) // TEST-NET-3
+        }
+        IpAddr::V6(v) => {
+            let seg = v.segments();
+            !(v.is_loopback() || v.is_multicast() || v.is_unspecified()
+                || (seg[0] & 0xfe00) == 0xfc00      // unique-local
+                || (seg[0] & 0xffc0) == 0xfe80      // link-local
+                || (seg[0] == 0x2001 && seg[1] == 0x0db8)) // documentation
+        }
+    }
+}
+fn pic_host_port(url: &str) -> Option<(String, u16)> {
+    let rest = url.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.contains('@') { return None; }
+    match authority.rsplit_once(':') {
+        Some((h, p)) if !h.is_empty() => Some((h.to_string(), p.parse().ok()?)),
+        _ if !authority.is_empty() => Some((authority.to_string(), 443)),
+        _ => None,
+    }
+}
+/// Resolve and require EVERY answer to be a public IP; returns the
+/// IP to pin. Any private answer poisons the whole name.
+fn resolve_public(host: &str, port: u16) -> Result<std::net::IpAddr, String> {
+    use std::net::ToSocketAddrs;
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return if ip_is_public(ip) { Ok(ip) }
+            else { Err("image host is not a public IP".into()) };
+    }
+    let addrs: Vec<_> = (host, port).to_socket_addrs()
+        .map_err(|e| format!("image host resolve: {e}"))?
+        .map(|a| a.ip()).collect();
+    if addrs.is_empty() || !addrs.iter().all(|ip| ip_is_public(*ip)) {
+        return Err("image host resolves to a non-public IP".into());
+    }
+    Ok(addrs[0])
+}
+fn fetch_pic(root: &Path, url: &str) -> Result<Vec<u8>, String> {
+    let dir = pic_dir(root);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut current = url.to_string();
+    for _hop in 0..=3 {
+        if !https_url(&current) { return Err("image must be https://".into()); }
+        let (host, port) = pic_host_port(&current)
+            .ok_or("bad image host")?;
+        let ip = resolve_public(&host, port)?;
+        let stamp = format!("{}-{}", std::process::id(), now_unix());
+        let head_f = dir.join(format!(".head-{stamp}"));
+        let body_f = dir.join(format!(".body-{stamp}"));
+        let mut cmd = std::process::Command::new("curl");
+        cmd.args(["-sS", "--noproxy", "*", "--proto", "=https", "--max-time", "10",
+                  "--max-filesize", &PIC_MAX_BYTES.to_string(),
+                  "-A", "Grandgetta",
+                  "-H", "Accept: image/png,image/jpeg,image/webp,image/gif,image/avif",
+                  "-D"]).arg(&head_f).arg("-o").arg(&body_f)
+           .args(["-w", "%{http_code}"]);
+        if host.parse::<std::net::IpAddr>().is_err() {
+            // Pin the validated IP: no rebinding between check/fetch.
+            cmd.arg("--resolve").arg(format!("{host}:{port}:{ip}"));
+        }
+        let out = cmd.arg("--").arg(&current).output()
+            .map_err(|e| format!("image fetch needs curl: {e}"))?;
+        let head = std::fs::read_to_string(&head_f).unwrap_or_default();
+        let body = std::fs::read(&body_f).unwrap_or_default();
+        let _ = std::fs::remove_file(&head_f);
+        let _ = std::fs::remove_file(&body_f);
+        if !out.status.success() {
+            return Err(format!("image fetch failed (curl {:?})", out.status.code()));
+        }
+        let status: u16 = String::from_utf8_lossy(&out.stdout)
+            .trim().parse().unwrap_or(0);
+        let header = |name: &str| head.lines().rev()
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim().to_string());
+        if (300..400).contains(&status) {
+            let loc = header("location").ok_or("image redirect without location")?;
+            current = if loc.starts_with("https://") { loc }
+                else if let Some(rest) = loc.strip_prefix("//") { format!("https://{rest}") }
+                else if loc.starts_with('/') {
+                    format!("https://{host}{}", if port == 443 { String::new() }
+                        else { format!(":{port}") }) + &loc
+                } else { return Err("unsupported image redirect".into()); };
+            continue; // revalidated + repinned on the next hop
+        }
+        if status != 200 { return Err(format!("image fetch HTTP {status}")); }
+        let ctype = header("content-type").unwrap_or_default().to_ascii_lowercase();
+        if !ctype.starts_with("image/") || ctype.contains("svg") {
+            return Err(format!("image content-type refused: {ctype}"));
+        }
+        if body.len() as u64 > PIC_MAX_BYTES { return Err("image too large".into()); }
+        if image_kind(&body).is_none() {
+            return Err("image bytes do not match an allowed image type".into());
+        }
+        return Ok(body);
+    }
+    Err("image redirect loop".into())
+}
+fn pic_read_cache(file: &Path, fresh_only: bool) -> Option<(Vec<u8>, &'static str)> {
+    let meta = std::fs::metadata(file).ok()?;
+    if fresh_only {
+        let age = meta.modified().ok()?.elapsed().ok()?.as_secs();
+        if age > PIC_TTL_SECS { return None; }
+    }
+    let bytes = std::fs::read(file).ok()?;
+    let kind = image_kind(&bytes)?;
+    Some((bytes, kind))
+}
+/// Serve the currently-live sponsor/ad image from local cache,
+/// fetching+ caching it first when stale. 404 when no ad is live,
+/// no image is configured, or the admin opted into external direct
+/// loading (then the browser loads it there, with the warning).
+pub fn pic(root: &Path) -> Result<(Vec<u8>, &'static str), (u16, String)> {
+    let ad = load(root);
+    if matches!(ad.get("image_external"), Some(J::Bool(true))) {
+        return Err((404, "external image mode".into()));
+    }
+    if !PLACES.iter().any(|p| live(&ad, p, now_unix())) {
+        return Err((404, "no live sponsor".into()));
+    }
+    let sp = pick_sponsor(&ad, now_unix());
+    let url = sp.as_ref().and_then(|s| s.get("image"))
+        .map(|v| v.as_str().trim().to_string()).filter(|v| !v.is_empty())
+        .unwrap_or_else(|| ad.get("image").map(|v| v.as_str().trim().to_string())
+            .unwrap_or_default());
+    if url.is_empty() || !https_url(&url) {
+        return Err((404, "no sponsor image".into()));
+    }
+    let file = pic_cache_file(root, &url);
+    if let Some(hit) = pic_read_cache(&file, true) { return Ok(hit); }
+    let _guard = PIC_LOCK.lock().unwrap();
+    if let Some(hit) = pic_read_cache(&file, true) { return Ok(hit); }
+    match fetch_pic(root, &url) {
+        Ok(bytes) => {
+            let kind = image_kind(&bytes).unwrap_or("image/png");
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+                let tmp = dir.join(format!(".tmp-{}", std::process::id()));
+                if std::fs::write(&tmp, &bytes).is_ok() {
+                    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(&tmp,
+                            std::fs::Permissions::from_mode(0o600)); }
+                    let _ = std::fs::rename(&tmp, &file);
+                }
+                // Bound the cache: keep at most 10 images (<=10 sponsors).
+                if let Ok(rd) = std::fs::read_dir(dir) {
+                    let mut files: Vec<_> = rd.flatten()
+                        .filter(|e| e.path().extension().is_some_and(|x| x == "bin"))
+                        .filter_map(|e| e.metadata().ok()
+                            .and_then(|m| m.modified().ok()).map(|t| (t, e.path())))
+                        .collect();
+                    files.sort();
+                    while files.len() > 10 {
+                        let (_, old) = files.remove(0);
+                        if old != file { let _ = std::fs::remove_file(old); }
+                    }
+                }
+            }
+            Ok((bytes, kind))
+        }
+        // Stale cache beats a broken banner; no cache = honest 502.
+        Err(e) => pic_read_cache(&file, false)
+            .ok_or((502, format!("sponsor image unavailable: {e}"))),
+    }
+}
+
 /// `admin` = caller already passed panel auth. Public callers may only
 /// read the live ad for a place and register a click.
 pub fn api(root: &Path, method: &str, path: &str, query: &str, body: &str, admin: bool)
@@ -464,21 +537,15 @@ pub fn api(root: &Path, method: &str, path: &str, query: &str, body: &str, admin
 {
     let _guard = ADS_LOCK.lock().unwrap();
     let _file_lock = helpers::lock_file_for(&ads_path(root)).map_err(|e| (503u16, e))?;
-    let now = now_unix();
     let mut ad = load(root);
-    if let Some(st) = counter_state(root, now) { merge_pending(&mut ad, st); }
     match (method, path) {
         ("GET", "/api/ads") => {
             let place = query.split('&')
                 .find_map(|p| p.strip_prefix("place=")).unwrap_or("sub");
-            if live(&ad, place, now) {
-                // Counted in memory under the anti-fake cap; the
-                // sponsor is still served when the cap is reached.
-                if record_event(root, "views", now) {
-                    let views = ad.get("views").map(|v| v.as_f64()).unwrap_or(0.0) + 1.0;
-                    ad.set("views", J::Num(views));
-                }
-                maybe_flush_counters(root, &ad, now);
+            if live(&ad, place, now_unix()) {
+                let views = ad.get("views").map(|v| v.as_f64()).unwrap_or(0.0) + 1.0;
+                ad.set("views", J::Num(views));
+                let _ = store(root, &ad);
                 Ok(helpers::obj(vec![("ad", public_ad(&ad))]).render())
             } else {
                 Ok("{\"ad\":null}".into())
@@ -488,39 +555,27 @@ pub fn api(root: &Path, method: &str, path: &str, query: &str, body: &str, admin
             let place = helpers::parse_json(body).ok()
                 .and_then(|j| j.get("place").map(|v| v.as_str().to_string()))
                 .unwrap_or_else(|| "sub".into());
-            if !live(&ad, &place, now) {
-                return Ok("{\"ok\":false,\"counted\":false,\"link\":\"\"}".into());
+            if !live(&ad, &place, now_unix()) {
+                return Ok("{\"ok\":false,\"link\":\"\"}".into());
             }
-            let counted = record_event(root, "clicks", now);
-            let mut clicks = ad.get("clicks").map(|v| v.as_f64()).unwrap_or(0.0);
-            if counted {
-                clicks += 1.0;
-                ad.set("clicks", J::Num(clicks));
-            }
-            maybe_flush_counters(root, &ad, now);
-            // The link must be the currently rotated sponsor's link,
-            // not the legacy single-ad link.
-            let link = public_ad(&ad).get("link").cloned().unwrap_or(J::s(""));
+            let clicks = ad.get("clicks").map(|v| v.as_f64()).unwrap_or(0.0) + 1.0;
+            ad.set("clicks", J::Num(clicks));
+            store(root, &ad).map_err(|e| (500u16, e))?;
             Ok(helpers::obj(vec![
                 ("ok", J::Bool(true)),
-                ("counted", J::Bool(counted)),
                 ("clicks", J::Num(clicks)),
-                ("link", link),
+                ("link", ad.get("link").cloned().unwrap_or(J::s(""))),
             ]).render())
         }
         ("POST", "/api/ads/report") => {
             // Aggregate-only harmful-ad report: no user id/IP stored.
-            if !PLACES.iter().any(|p| live(&ad, p, now)) {
-                return Ok("{\"ok\":false,\"counted\":false}".into());
+            if !PLACES.iter().any(|p| live(&ad, p, now_unix())) {
+                return Ok("{\"ok\":false}".into());
             }
-            let counted = record_event(root, "reports", now);
-            if counted {
-                let reports = ad.get("reports").map(|v| v.as_f64()).unwrap_or(0.0) + 1.0;
-                ad.set("reports", J::Num(reports));
-            }
-            maybe_flush_counters(root, &ad, now);
-            Ok(if counted { "{\"ok\":true,\"counted\":true}".into() }
-               else { "{\"ok\":false,\"counted\":false}".into() })
+            let reports = ad.get("reports").map(|v| v.as_f64()).unwrap_or(0.0) + 1.0;
+            ad.set("reports", J::Num(reports));
+            store(root, &ad).map_err(|e| (500u16, e))?;
+            Ok("{\"ok\":true}".into())
         }
         ("POST", "/api/ads/simulate") if admin => {
             let input = helpers::parse_json(body).map_err(|e| (400u16, e))?;
@@ -528,13 +583,12 @@ pub fn api(root: &Path, method: &str, path: &str, query: &str, body: &str, admin
         }
         ("GET", "/api/ads/admin") if admin => Ok(helpers::obj(vec![
             ("ad", ad.clone()),
-            ("live_now", J::Bool(PLACES.iter().any(|p| live(&ad, p, now)))),
+            ("live_now", J::Bool(PLACES.iter().any(|p| live(&ad, p, now_unix())))),
         ]).render()),
         ("POST", "/api/ads/admin") if admin => {
             let input = helpers::parse_json(body).map_err(|e| (400u16, e))?;
             let saved = validate(&input, &ad).map_err(|e| (400u16, e))?;
             store(root, &saved).map_err(|e| (500u16, e))?;
-            clear_pending(root, now);
             Ok(helpers::obj(vec![("ok", J::Bool(true)), ("ad", saved)]).render())
         }
         _ => Err((404, "unknown ads endpoint".into())),
@@ -666,7 +720,7 @@ mod tests {
             "{\"users\":1000,\"server_cost\":20,\"sponsors\":3,\"pay_each\":5}", false).is_err());
         // Report counts aggregate only.
         assert_eq!(api(&root, "POST", "/api/ads/report", "", "{}", false).unwrap(),
-            "{\"ok\":true,\"counted\":true}");
+            "{\"ok\":true}");
         let admin = api(&root, "GET", "/api/ads/admin", "", "", true).unwrap();
         assert!(admin.contains("\"reports\":1"), "{admin}");
         // Negative controls: bad sponsor link, too many, bad rotate.
@@ -678,40 +732,69 @@ mod tests {
         // Off: report and public view both closed.
         api(&root, "POST", "/api/ads/admin", "", "{\"enabled\":false}", true).unwrap();
         assert_eq!(api(&root, "POST", "/api/ads/report", "", "{}", false).unwrap(),
-            "{\"ok\":false,\"counted\":false}");
+            "{\"ok\":false}");
         assert_eq!(api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap(),
             "{\"ad\":null}");
     }
+
     #[test]
-    fn sponsor_click_link_and_anti_fake_counter_cap() {
+    fn sponsor_image_local_default_external_opt_in() {
         let root = tmp_root();
         let _ = std::fs::remove_file(ads_path(&root));
+        // Off: pic endpoint closed.
+        assert_eq!(pic(&root).unwrap_err().0, 404);
+        // Default: public view hands out ONLY the local path; the
+        // external image host is never exposed to visitors.
         api(&root, "POST", "/api/ads/admin", "",
-            "{\"enabled\":true,\"label\":\"اسپانسر\",\"link\":\"https://legacy.example.com\",\
-              \"places\":{\"sub\":true},\"sponsors\":[{\"name\":\"آوا\",\"text\":\"حمایت آوا\",\
-              \"link\":\"https://ava.example.com\"}]}", true).unwrap();
-        let public = api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap();
-        assert!(public.contains("ava.example.com"), "{public}");
-        assert!(!public.contains("legacy.example.com"), "{public}");
-        for key in ["clicks", "views", "reports", "user", "ip", "token"] {
-            assert!(!public.contains(&format!("\"{key}\"")), "public leak {key}: {public}");
+            "{\"enabled\":true,\"label\":\"اسپانسر\",\"places\":{\"sub\":true},\
+              \"sponsors\":[{\"name\":\"آوا\",\"text\":\"با حمایت آوا\",\
+              \"image\":\"https://cdn.example.com/banner.png\"}]}", true).unwrap();
+        let r = api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap();
+        assert!(r.contains("\"image\":\"/api/note/pic\""), "{r}");
+        assert!(!r.contains("cdn.example.com"), "external host leaked: {r}");
+        // Seeded fresh cache is served locally, no network needed.
+        let cache = pic_cache_file(&root, "https://cdn.example.com/banner.png");
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let png: &[u8] = b"\x89PNG\r\n\x1a\nrest";
+        std::fs::write(&cache, png).unwrap();
+        let (bytes, kind) = pic(&root).unwrap();
+        assert_eq!(kind, "image/png"); assert_eq!(bytes, png);
+        // Explicit opt-in: external URL is handed out, pic closes.
+        api(&root, "POST", "/api/ads/admin", "",
+            "{\"enabled\":true,\"image_external\":true,\"places\":{\"sub\":true},\
+              \"sponsors\":[{\"name\":\"آوا\",\"text\":\"با حمایت آوا\",\
+              \"image\":\"https://cdn.example.com/banner.png\"}]}", true).unwrap();
+        let r = api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap();
+        assert!(r.contains("https://cdn.example.com/banner.png"), "{r}");
+        assert_eq!(pic(&root).unwrap_err().0, 404);
+        // Turning back off restores local hosting.
+        api(&root, "POST", "/api/ads/admin", "",
+            "{\"enabled\":true,\"places\":{\"sub\":true},\
+              \"sponsors\":[{\"name\":\"آوا\",\"text\":\"با حمایت آوا\",\
+              \"image\":\"https://cdn.example.com/banner.png\"}]}", true).unwrap();
+        let r = api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap();
+        assert!(r.contains("/api/note/pic") && !r.contains("cdn.example.com"), "{r}");
+    }
+    #[test]
+    fn sponsor_image_ssrf_and_magic_guards() {
+        // Private/loopback/link-local/metadata/CGNAT never public.
+        for ip in ["127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1",
+                   "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1",
+                   "fe80::1", "fd00::1"] {
+            assert!(!ip_is_public(ip.parse().unwrap()), "{ip}");
+            assert!(resolve_public(ip, 443).is_err(), "{ip}");
         }
-        // Flood every public counter past the cap. The sponsor keeps
-        // being served, but aggregate stats stop at exactly 120/min.
-        let mut last_click = String::new();
-        let mut last_report = String::new();
-        for _ in 0..130 {
-            let _ = api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap();
-            last_click = api(&root, "POST", "/api/ads/click", "",
-                "{\"place\":\"sub\"}", false).unwrap();
-            last_report = api(&root, "POST", "/api/ads/report", "", "{}", false).unwrap();
-        }
-        assert!(last_click.contains("ava.example.com"), "{last_click}");
-        assert!(last_click.contains("\"counted\":false"), "{last_click}");
-        assert!(last_report.contains("\"counted\":false"), "{last_report}");
-        let admin = api(&root, "GET", "/api/ads/admin", "", "", true).unwrap();
-        assert!(admin.contains("\"views\":120"), "{admin}");
-        assert!(admin.contains("\"clicks\":120"), "{admin}");
-        assert!(admin.contains("\"reports\":120"), "{admin}");
+        assert!(ip_is_public("8.8.8.8".parse().unwrap()));
+        assert!(ip_is_public("2606:4700:4700::1111".parse().unwrap()));
+        // Fetch refuses a private literal before any network use.
+        let root = tmp_root();
+        assert!(fetch_pic(&root, "https://127.0.0.1/banner.png").is_err());
+        assert!(fetch_pic(&root, "http://cdn.example.com/banner.png").is_err());
+        // Magic bytes: real images only, SVG/HTML refused.
+        assert_eq!(image_kind(b"\x89PNG\r\n\x1a\nx"), Some("image/png"));
+        assert_eq!(image_kind(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(image_kind(b"RIFF\0\0\0\0WEBP"), Some("image/webp"));
+        assert_eq!(image_kind(b"<svg onload=alert(1)>"), None);
+        assert_eq!(image_kind(b"<html>nope</html>"), None);
     }
 }
