@@ -106,7 +106,7 @@ impl Conn {
         let rc = unsafe { (api.open)(c.as_ptr(), &mut db) };
         if rc != 0 || db.is_null() { return Err(format!("sqlite open {} failed rc={rc}", path.display())); }
         let conn = Conn { db, api };
-        conn.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")?;
+        conn.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA cache_size=-256; PRAGMA mmap_size=0; PRAGMA temp_store=FILE; PRAGMA wal_autocheckpoint=256;")?; // bounded RAM: 256 KiB page cache, no mmap
         conn.exec(SCHEMA)?;
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)); }
@@ -205,7 +205,7 @@ impl Conn {
     pub fn page(&self, offset: usize, limit: usize) -> Result<Vec<J>, String> {
         let st = self.prepare(&format!("SELECT {COLS} FROM users ORDER BY rowid LIMIT ?1 OFFSET ?2"))?;
         unsafe { (self.api.bind_int64)(st, 1, limit as i64); (self.api.bind_int64)(st, 2, offset as i64); }
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(limit.min(10000));
         loop {
             let rc = unsafe { (self.api.step)(st) };
             if rc == ROW { out.push(self.row_user(st)); }
@@ -269,6 +269,9 @@ fn extra_json(u: &J) -> String {
 pub fn migrate(users_json: &Path, users: &[J]) -> Result<String, String> {
     let db = db_path(users_json);
     let conn = Conn::open(&db)?;
+    // One-time bulk migration: larger cache for speed; the serving
+    // path keeps the bounded 256 KiB cache from Conn::open.
+    let _ = conn.exec("PRAGMA cache_size=-8192");
     conn.exec("BEGIN IMMEDIATE")?;
     let r = (|| {
         conn.exec("DELETE FROM users")?;
