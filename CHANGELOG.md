@@ -2,6 +2,8 @@
 
 ## Unreleased (toward v1.0.9 — bug fixes only, no new features)
 
+- Dual user storage: JSON stays default for small servers; optional SQLite mode (`grandgetta storage migrate|rollback|status|bench`) for large installs — single-row edits, indexed token lookup, SQL pagination, reversible verified migration. SQLite loads from system libsqlite3 at runtime, no new binary dependency. `engine-sync` still reads users.json (export via rollback first).
+
 - Panel login: one shared session module (`ui/session.js`) for the
   preview and dashboard layers; a delayed 401 from a request sent
   before login retries with the stored session instead of opening a

@@ -27,6 +27,7 @@ mod traffic;
 mod vpngate;
 mod proxy;
 mod ads;
+mod storage;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -1172,6 +1173,16 @@ fn user_expired(u: &helpers::J) -> bool {
 fn user_by_token(root: &Path, tok: &str) -> Option<helpers::J> {
     if tok.is_empty() { return None; }
     let hash = crypto::sha256_hex(tok.as_bytes());
+    if storage::mode(&users_path(root)) == storage::Mode::Sqlite {
+        let conn = storage::Conn::open(&storage::db_path(&users_path(root))).ok()?;
+        let u = conn.by_token_hash(&hash).ok()??;
+        return Some(u).filter(|u| {
+            !u.get("disabled").map(|v| v.as_bool()).unwrap_or(false)
+            && !user_expired(u)
+            && { let cap = u.get("volume_gb").map(|v| v.as_f64()).unwrap_or(0.0);
+                 cap <= 0.0 || u.get("used_bytes").map(|v| v.as_f64()).unwrap_or(0.0)
+                     < cap * 1073741824.0 } });
+    }
     let snap = load_users_cached(root).ok()?;
     let u = snap.by_token.get(&hash).map(|&i| &snap.users[i])?;
     Some(u.clone()).filter(|u| {
@@ -1183,6 +1194,9 @@ fn user_by_token(root: &Path, tok: &str) -> Option<helpers::J> {
     })
 }
 fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, (u16, String)> {
+    if storage::mode(&users_path(root)) == storage::Mode::Sqlite {
+        return users_api_sqlite(root, method, path, body);
+    }
     let _guard = USERS_LOCK.lock().unwrap();
     // Cross-process lock: engine-sync rewrites the same file.
     let _file_lock = helpers::lock_file_for(&users_path(root))
@@ -1288,6 +1302,148 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
         }
         _ => Err((404, "unknown users endpoint".into())),
     }
+}
+
+/// SQLite users API: same shapes as JSON mode, single-row writes,
+/// no whole-file rewrite, no global lock (WAL + busy_timeout).
+fn users_api_sqlite(root: &Path, method: &str, path: &str, body: &str) -> Result<String, (u16, String)> {
+    let conn = storage::Conn::open(&storage::db_path(&users_path(root))).map_err(|e| (500u16, e))?;
+    let (path, query) = match path.split_once('?') { Some((p, q)) => (p, q), None => (path, "") };
+    let err = |m: &str| (400u16, m.to_string());
+    if method == "GET" && path == "/api/users" {
+        let qnum = |k: &str, d: usize| query.split('&').find_map(|kv| {
+            kv.split_once('=').filter(|(a, _)| *a == k)
+                .and_then(|(_, v)| v.parse::<usize>().ok()) }).unwrap_or(d);
+        let total = conn.count().map_err(|e| (500, e))? as usize;
+        let offset = qnum("offset", 0).min(total);
+        let limit = qnum("limit", 1000).clamp(1, 10000);
+        let page: Vec<_> = conn.page(offset, limit).map_err(|e| (500, e))?
+            .iter().map(user_public).collect();
+        return Ok(helpers::obj(vec![("users", helpers::J::Arr(page)),
+            ("total", helpers::J::Num(total as f64)),
+            ("offset", helpers::J::Num(offset as f64)),
+            ("limit", helpers::J::Num(limit as f64))]).render());
+    }
+    match (method, path) {
+        ("POST", "/api/users") => {
+            let j = helpers::parse_json(body).map_err(|e| err(&e))?;
+            let name = j.get("name").map(|v| v.as_str().trim().to_string()).unwrap_or_default();
+            if name.is_empty() || name.chars().count() > 64 || name.contains(">>>")
+                || name.chars().any(|c| c.is_control() || "<>\"'`".contains(c)) {
+                return Err(err("name required (max 64 chars)"));
+            }
+            if conn.by_name(&name).map_err(|e| (500, e))?.is_some() {
+                return Err(err("user already exists"));
+            }
+            let num = |k: &str| -> Result<f64, (u16, String)> {
+                match j.get(k) { None => Ok(0.0),
+                    Some(helpers::J::Num(n)) if n.is_finite() && *n >= 0.0 && *n <= 1e6 => Ok(*n),
+                    _ => Err(err("volume_gb/days must be numbers >= 0")) } };
+            let volume_gb = num("volume_gb")?; let days = num("days")?;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs()).unwrap_or(0);
+            let token = crypto::token_urlsafe(24);
+            conn.insert(&helpers::obj(vec![
+                ("name", helpers::J::s(&name)),
+                ("token_sha256", helpers::J::s(&crypto::sha256_hex(token.as_bytes()))),
+                ("volume_gb", helpers::J::Num(volume_gb)),
+                ("used_bytes", helpers::J::Num(0.0)),
+                ("expiry_unix", helpers::J::Num(if days > 0.0 { (now + (days * 86400.0) as u64) as f64 } else { 0.0 })),
+                ("disabled", helpers::J::Bool(false)),
+                ("uuid", helpers::J::s(&crypto::uuid4())),
+            ])).map_err(|e| (500, e))?;
+            Ok(helpers::obj(vec![("ok", helpers::J::Bool(true)),
+                ("name", helpers::J::s(&name)), ("token", helpers::J::s(&token)),
+                ("note", helpers::J::s("token shown once; store it now"))]).render())
+        }
+        ("POST", "/api/users/disable") | ("POST", "/api/users/delete")
+        | ("POST", "/api/users/usage") => {
+            let j = helpers::parse_json(body).map_err(|e| err(&e))?;
+            let name = j.get("name").map(|v| v.as_str().to_string()).unwrap_or_default();
+            if path.ends_with("/delete") {
+                if !conn.delete(&name).map_err(|e| (500, e))? { return Err(err("no such user")); }
+                return Ok("{\"ok\":true,\"deleted\":true}".into());
+            }
+            if path.ends_with("/disable") {
+                let dis = match j.get("disabled") { None => true,
+                    Some(helpers::J::Bool(b)) => *b,
+                    _ => return Err(err("disabled must be a boolean")) };
+                if !conn.set_disabled(&name, dis).map_err(|e| (500, e))? { return Err(err("no such user")); }
+                return Ok(format!("{{\"ok\":true,\"disabled\":{dis}}}"));
+            }
+            let add = match j.get("add_bytes") {
+                Some(helpers::J::Num(n)) if n.is_finite() && *n >= 0.0 => *n,
+                _ => return Err(err("add_bytes must be a number >= 0")) };
+            match conn.add_usage(&name, add).map_err(|e| (500, e))? {
+                Some((used, capped, expired)) =>
+                    Ok(format!("{{\"ok\":true,\"used_bytes\":{used},\"cap_reached\":{capped},\"expired\":{expired}}}")),
+                None => Err(err("no such user")),
+            }
+        }
+        _ => Err((404, "unknown users endpoint".into())),
+    }
+}
+fn storage_cli(args: &[String]) -> i32 {
+    let root = PathBuf::from(arg(args, "--root").unwrap_or("ui"));
+    let json = arg(args, "--users-file").map(PathBuf::from).unwrap_or_else(|| users_path(&root));
+    let run = |r: Result<String, String>| match r {
+        Ok(out) => { println!("{out}"); 0 } Err(e) => { eprintln!("storage: {e}"); 1 } };
+    match args.get(1).map(|s| s.as_str()) {
+        Some("status") => { println!("{}", storage::status(&json)); 0 }
+        Some("migrate") => run((|| {
+            let users = match std::fs::read_to_string(&json) {
+                Ok(t) => helpers::parse_users_json(&t)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => return Err(e.to_string()),
+            };
+            storage::migrate(&json, &users)
+        })()),
+        Some("rollback") => run(storage::rollback(&json)),
+        Some("bench") => storage_bench(args),
+        _ => { eprintln!("usage: grandgetta storage status|migrate|rollback|bench [--users-file F] [--sizes 1000,10000,100000,1000000]"); 2 }
+    }
+}
+/// Isolated synthetic benchmark: seeds SQLite directly (streaming
+/// inserts, bounded RAM), measures auth lookup, page, single edit.
+fn storage_bench(args: &[String]) -> i32 {
+    let sizes: Vec<usize> = arg(args, "--sizes").unwrap_or("1000,10000,100000")
+        .split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    for n in sizes {
+        let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(format!(".gg-bench-{n}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        if std::fs::create_dir_all(&dir).is_err() { return 1; }
+        let db = dir.join("users.db");
+        let t0 = Instant::now();
+        let conn = match storage::Conn::open(&db) { Ok(c) => c, Err(e) => { eprintln!("{e}"); return 1; } };
+        if conn.exec("BEGIN").is_err() { return 1; }
+        for i in 0..n {
+            let u = helpers::obj(vec![("name", helpers::J::s(&format!("user{i}"))),
+                ("token_sha256", helpers::J::s(&crypto::sha256_hex(format!("tok{i}").as_bytes()))),
+                ("volume_gb", helpers::J::Num(100.0)), ("used_bytes", helpers::J::Num(0.0)),
+                ("expiry_unix", helpers::J::Num(0.0)), ("disabled", helpers::J::Bool(false)),
+                ("uuid", helpers::J::s(&format!("00000000-0000-4000-8000-{i:012}")))]);
+            if conn.insert(&u).is_err() { return 1; }
+        }
+        if conn.exec("COMMIT").is_err() { return 1; }
+        let seed_s = t0.elapsed().as_secs_f64();
+        let hash = crypto::sha256_hex(format!("tok{}", n - 1).as_bytes());
+        let t = Instant::now(); let mut hits = 0;
+        for _ in 0..100 { if conn.by_token_hash(&hash).ok().flatten().is_some() { hits += 1; } }
+        let auth_ms = t.elapsed().as_secs_f64() * 10.0;
+        let t = Instant::now(); let page = conn.page(n.saturating_sub(100), 100).map(|p| p.len()).unwrap_or(0);
+        let page_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let t = Instant::now(); let _ = conn.add_usage(&format!("user{}", n - 1), 1.0);
+        let edit_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let rss_kb = std::fs::read_to_string("/proc/self/status").ok()
+            .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:"))
+                .and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok()))).unwrap_or(0);
+        let _ = conn.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        let db_bytes = std::fs::metadata(&db).map(|m| m.len()).unwrap_or(0);
+        println!("{{\"users\":{n},\"seed_s\":{seed_s:.2},\"auth_ms\":{auth_ms:.3},\"auth_hits\":{hits},\"page100_ms\":{page_ms:.3},\"page_rows\":{page},\"edit_ms\":{edit_ms:.3},\"db_bytes\":{db_bytes},\"rss_kb\":{rss_kb}}}");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    0
 }
 /// GG-54/64: saving settings is NOT applying them. The response
 /// states saved/applied/verified separately; applied stays false
@@ -1711,6 +1867,7 @@ fn main() {
         "version" | "--version" | "-V" => { println!("grandgetta {VERSION} (rust core)"); 0 }
         "update" => update::run(&args),
         "engine-sync" => traffic::run(&args),
+        "storage" => storage_cli(&args),
         "service" => service::run(&args, serve),
         "carrier" => carrier::run(&args),
         "stealth" => stealth::run(&args),
@@ -1792,7 +1949,7 @@ fn main() {
         other => match helpers::run(other, &args) {
             Some(code) => code,
             None => {
-                let help = format!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | settings | intake | intake-full | smart | probe | free-server | exits | privacy | multilayer | ip-shield | plan | cdn | check | checker | gen | bootstrap [--plan] | agent | apply | backup | configs | configs15 | carrier detect|order|profiles | stealth [--domain D] | ipv4-tunnel [--engine auto|warp|jool|tayga] [--script|--json|--client] | ipv6-tunnel [--engine auto|warp|broker] [--script|--json|--client] | engine-sync [--users-file F] [--xray-config F] [--singbox-config F] [--xray-bin B] [--api 127.0.0.1:10085] [--port N] [--no-query] | update [check|apply|auto on|off|status] | shared-hosting [--wsgi] | guard cap|rate|padding|sni|fingerprint|kill-switch|leak | fingerprint | serve [--bind IP] [--port N] [--root DIR] | service [--bind IP] [--port N] [--root DIR] (Windows Service) | version");
+                let help = format!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | settings | intake | intake-full | smart | probe | free-server | exits | privacy | multilayer | ip-shield | plan | cdn | check | checker | gen | bootstrap [--plan] | agent | apply | backup | configs | configs15 | carrier detect|order|profiles | stealth [--domain D] | ipv4-tunnel [--engine auto|warp|jool|tayga] [--script|--json|--client] | ipv6-tunnel [--engine auto|warp|broker] [--script|--json|--client] | storage status|migrate|rollback|bench [--users-file F] [--sizes 1000,10000] | engine-sync [--users-file F] [--xray-config F] [--singbox-config F] [--xray-bin B] [--api 127.0.0.1:10085] [--port N] [--no-query] | update [check|apply|auto on|off|status] | shared-hosting [--wsgi] | guard cap|rate|padding|sni|fingerprint|kill-switch|leak | fingerprint | serve [--bind IP] [--port N] [--root DIR] | service [--bind IP] [--port N] [--root DIR] (Windows Service) | version");
                 if ["help", "--help", "-h"].contains(&other) { println!("{help}"); 0 }
                 else { eprintln!("unknown command: {other}\n{help}"); 2 }
             }
