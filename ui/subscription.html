@@ -2,86 +2,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/panel.css">
 <title>Grandgetta | اشتراک من</title>
-<style>
-/* Subscription page — exact design-v27 components/tokens (card, stat,
-   pill, btn, shadow, surface2/accent-soft), Vazirmatn + Inter from
-   panel.css. No new palette or shapes. */
-main{max-width:880px}
-.sub-head{display:flex;align-items:center;gap:12px;margin:6px 0 16px}
-.sub-head .mark{width:40px;height:40px;flex:none;border-radius:10px;background:var(--primary);
- display:grid;place-items:center;color:var(--sig);font-weight:700;font-size:19px}
-.sub-head h1{font-size:23px;margin:0;line-height:1.4}
-.sub-head .brand{margin-inline-start:auto;color:var(--muted);font-size:13px;font-weight:600}
-.hero{display:grid;grid-template-columns:1fr auto;gap:22px;align-items:center;
- background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
- box-shadow:var(--shadow);padding:22px}
-.hero .who{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.hero .who b{font-size:17px}
-.pill{display:inline-flex;align-items:center;gap:6px;border-radius:99px;padding:1px 10px;
- font-size:12px;font-weight:600;background:var(--ok-soft);color:var(--ok)}
-.pill.acc{background:var(--accent-soft);color:var(--accent)}
-.hero .big{font-size:34px;font-weight:700;line-height:1.5;margin-top:6px}
-.hero .big small{font-size:16px;color:var(--muted);font-weight:600}
-.bar{height:10px;background:var(--surface2);border-radius:99px;overflow:hidden;margin:12px 0}
-.bar i{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .5s}
-.chips{display:flex;gap:8px;flex-wrap:nowrap}.chips .pill{white-space:nowrap}
-.ring{width:132px;height:132px;flex:none}
-.ring circle{fill:none;stroke-width:11}
-.ring .track{stroke:var(--surface2)}
-.ring .arc{stroke:var(--accent);stroke-linecap:round;transform:rotate(-90deg);
- transform-origin:center;transition:stroke-dashoffset .5s}
-.ring text{fill:var(--ink);font-family:Inter,Vazirmatn,sans-serif;font-weight:700;font-size:25px}
-.ring .cap{fill:var(--muted);font-size:11px;font-weight:600}
-.stat-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:14px 0}
-.stat{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
- box-shadow:var(--shadow);padding:16px 18px;min-width:0}
-.stat .lbl{color:var(--muted);font-size:13px}
-.stat .val{font-size:26px;font-weight:700;line-height:1.5;white-space:nowrap}
-.stat .sub{color:var(--muted);font-size:12.5px}
-.cfg-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
- box-shadow:var(--shadow);padding:18px}
-.cfg-card h2{font-size:18px;margin:0}
-.cfg-card .hint{color:var(--muted);font-size:13.5px;margin:2px 0 12px}
-.rows{display:grid}
-.row{display:flex;align-items:center;gap:12px;padding:11px 2px;border-top:1px solid var(--line)}
-.row:first-child{border-top:0}
-.row .no{width:30px;height:30px;flex:none;border-radius:8px;background:var(--surface2);
- display:grid;place-items:center;font-size:13px;font-weight:700;color:var(--accent)}
-.row b{font-weight:600;font-size:15px}
-.row .meta{margin-inline-start:auto;color:var(--muted);font-size:13px;white-space:nowrap}
-.note-line{color:var(--muted);font-size:13px;margin:14px 2px 0;line-height:1.9}
-.star{text-align:center;margin:24px 0 6px}
-.star a{display:inline-flex;align-items:center;gap:8px;background:var(--accent);
- color:var(--accent-ink);border-radius:8px;padding:9px 18px;min-height:44px;
- font-weight:600;text-decoration:none}
-@media(max-width:640px){.hero{grid-template-columns:1fr;padding:18px}
- .ring{width:112px;height:112px;margin:0 auto}.hero .big{font-size:28px}
- .stat-row{grid-template-columns:repeat(2,minmax(0,1fr))}
- .stat{padding:13px 14px}.stat .val{font-size:21px}
- .sub-head .brand{display:none}}
-
-/* polish pass (design skills: hierarchy, 44px targets, focus, reduced motion) */
-main{padding:20px 16px 40px}
-.sub-head h1{font-size:26px;letter-spacing:-.01em}
-.hero{padding:24px;background:linear-gradient(160deg,var(--surface),var(--accent-soft))}
-.hero .big{font-size:40px}
-.bar{height:12px}.bar i{background:linear-gradient(90deg,var(--soft),var(--accent))}
-.ring{width:118px;height:118px}
-.stat-row{grid-template-columns:repeat(3,minmax(0,1fr))}
-.stat .val{font-variant-numeric:tabular-nums}
-.row{padding:13px 4px;border-radius:10px}
-.row:hover{background:var(--surface2)}
-.row .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
-.row .meta{font-family:Inter,Vazirmatn,sans-serif;font-size:12.5px;background:var(--surface2);
- padding:3px 9px;border-radius:99px}
-a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-@media(max-width:640px){.hero{grid-template-columns:1fr auto;padding:18px;gap:14px}
- .ring{width:92px;height:92px}.hero .big{font-size:30px}
- .stat-row{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
- .stat{padding:12px}.stat .val{font-size:19px}.stat .lbl{font-size:12px}
- .row b{font-size:14px}}
-@media(prefers-reduced-motion:reduce){*{transition:none!important}}
-
+<link rel="stylesheet" href="/sub.css">
+  <style>
 /* beauty pass: brand hero, calmer hierarchy, no star CTA */
 body{background:radial-gradient(720px 340px at 85% -80px,var(--accent-soft),transparent 70%),var(--bg)}
 .sub-head .mark{box-shadow:0 6px 18px rgba(23,63,59,.28);border-radius:12px}
@@ -130,7 +52,27 @@ body{background:radial-gradient(720px 340px at 85% -80px,var(--accent-soft),tran
 <text class="cap" x="60" y="82" text-anchor="middle">مصرف‌شده</text></svg>
 </section>
 
-<div class="actions"><button id="copy-link" type="button">کپی لینک اشتراک</button><button id="show-qr" class="ghost" type="button">نمایش QR</button><span id="copy-msg" role="status"></span></div><div id="qr-box" hidden></div>
+
+<div class="warnbar" id="warnbar" role="alert"></div>
+
+<section class="connect" aria-label="اتصال">
+<h2>اتصال در سه قدم</h2>
+<p class="hint">همین یک لینک، همهٔ کانفیگ‌هایت را داخل خودش دارد و برنامهٔ اتصال خودش به‌روزش می‌کند؛ لازم نیست هر بار کانفیگ تازه بگیری.</p>
+<div class="linkrow">
+<div class="linkbox"><code id="link-text">••••••••••••••••••••</code>
+<button class="eye" id="toggle-link" type="button" aria-pressed="false">نمایش</button></div>
+<button class="btn primary" id="copy-link" type="button">کپی لینک اشتراک</button>
+<button class="btn ghost" id="show-qr" type="button">QR</button>
+</div>
+<p class="privacy"><span aria-hidden="true">⚠</span><span>این لینک مثل <b>رمز عبور</b> است؛ هر کس آن را داشته باشد از حجم تو استفاده می‌کند. در گروه و اسکرین‌شات منتشرش نکن.</span></p>
+<div class="steps">
+<div class="step"><span class="n">۱</span><div><b>برنامهٔ اتصال را نصب کن</b><span id="step-app">یک برنامهٔ سازگار با اشتراک نصب کن.</span></div></div>
+<div class="step"><span class="n">۲</span><div><b>لینک را وارد کن</b><span>در برنامه روی «+» بزن و «وارد کردن از کلیپ‌بورد» یا اسکن QR را انتخاب کن.</span></div></div>
+<div class="step"><span class="n">۳</span><div><b>وصل شو</b><span>گروه auto را انتخاب کن و دکمهٔ اتصال را بزن؛ اگر مسیری کار نکرد، مسیر دیگری را امتحان کن.</span></div></div>
+</div>
+<div class="apps"><span class="lbl" id="apps-lbl">برنامه‌های پیشنهادی:</span><span id="apps"></span></div>
+</section>
+
 <div data-ad-place="sub"></div>
 
 <div class="stat-row">
@@ -150,17 +92,33 @@ body{background:radial-gradient(720px 340px at 85% -80px,var(--accent-soft),tran
 <section class="cfg-card" style="margin-top:14px"><h2>راهنمای اتصال</h2><ol class="guide"><li>لینک اشتراک را کپی کن یا QR را اسکن کن.</li><li>در برنامهٔ اتصال، «افزودن اشتراک از لینک/QR» را بزن.</li><li>گروه auto را انتخاب و وصل شو؛ اگر مسیری کار نکرد، مسیر دیگری را امتحان کن.</li></ol></section>
 <p class="note-line">آی‌پی خانگی و پروکسی خروجی را مدیر داخل پنل Grandgetta با یک کلیک فعال می‌کند؛
 کانفیگ خانگی فقط بعد از تأیید خروجی واقعی برچسب می‌خورد.</p>
+
+<div class="refreshrow"><button id="refresh" type="button">به‌روزرسانی وضعیت</button>
+<span id="updated"></span></div>
 </main>
+<dialog id="qr-dialog" aria-label="کد QR لینک اشتراک">
+<h3>اسکن کن و وصل شو</h3>
+<p>با برنامهٔ اتصال روی گوشی دیگر، این کد را اسکن کن.<br>این کد هم مثل رمز عبور است؛ جایی منتشرش نکن.</p>
+<div id="qr-box"></div>
+<button class="btn ghost" id="qr-close" type="button" style="margin-top:14px;min-width:130px">بستن</button>
+</dialog>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="stickybar">
+<button class="btn primary" id="copy-link-m" type="button">کپی لینک اشتراک</button>
+<button class="btn ghost" id="show-qr-m" type="button">QR</button>
+</div>
+
 <script>
 // User token arrives in the URL fragment so it never reaches server logs.
 const tok=new URLSearchParams(location.hash.slice(1)).get('token')||'';
 const hdr=tok?{Authorization:'Bearer '+tok}:{};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fa=n=>Number(n).toLocaleString('fa-IR',{maximumFractionDigits:2});
-fetch('/api/me',{headers:hdr}).then(async r=>{
+function load(){fetch('/api/me',{headers:hdr}).then(async r=>{
  if(!r.ok){document.getElementById('me-name').textContent=tok?'توکن نامعتبر، منقضی یا کاربر غیرفعال است.':'لینک اشتراک کامل نیست (توکن ندارد).';
-  const st=document.getElementById('me-state');st.textContent='غیرفعال';st.className='pill acc';return;}
- const u=await r.json();const st=document.getElementById('me-state');st.textContent=u.disabled?'غیرفعال':'فعال';st.className='pill'+(u.disabled?' acc':'');const used=u.used_bytes/1073741824;
+  const st=document.getElementById('me-state');st.textContent='غیرفعال';st.className='pill acc';warn('red','این اشتراک فعال نیست؛ برای تمدید یا فعال‌سازی با مدیر در تماس باش.');return;}
+ const u=await r.json();const st=document.getElementById('me-state');
+ st.textContent=u.disabled?'غیرفعال':'فعال';st.className='pill'+(u.disabled?' acc':'');const used=u.used_bytes/1073741824;
  const left=u.volume_gb?Math.max(0,u.volume_gb-used):null;
  const exp=u.expiry_unix?new Date(u.expiry_unix*1000).toLocaleDateString('fa-IR'):null;
  document.getElementById('me-name').textContent=u.name;
@@ -169,7 +127,8 @@ fetch('/api/me',{headers:hdr}).then(async r=>{
  const pct=u.volume_gb?Math.min(100,used/u.volume_gb*100):0;
  document.getElementById('me-bar').style.width=pct+'%';document.querySelector('.bar').hidden=!u.volume_gb;
  document.getElementById('ring-arc').style.strokeDashoffset=314.16*(1-pct/100);
- document.getElementById('ring-p').textContent=u.volume_gb?fa(Math.round(pct))+'٪':'∞';document.querySelector('.ring .cap').textContent=u.volume_gb?'مصرف‌شده':'نامحدود';
+ document.getElementById('ring-p').textContent=u.volume_gb?fa(Math.round(pct))+'٪':'∞';
+ document.querySelector('.ring .cap').textContent=u.volume_gb?'مصرف‌شده':'نامحدود';
  document.getElementById('me-exp').textContent='انقضا: '+(exp||'بدون انقضا');
  document.getElementById('me-left-chip').textContent='باقی‌مانده: '+(left===null?'نامحدود':fa(left)+' گیگ');
  const daysLeft=u.expiry_unix?Math.max(1,Math.ceil((u.expiry_unix-Date.now()/1000)/86400)):null;
@@ -177,13 +136,54 @@ fetch('/api/me',{headers:hdr}).then(async r=>{
  document.getElementById('st-days').textContent=u.expiry_unix?fa(Math.max(0,Math.ceil((u.expiry_unix-Date.now()/1000)/86400))):'∞';
  document.getElementById('st-exp-sub').textContent=exp?('تا '+exp):'بدون انقضا';
  document.getElementById('chart-note').textContent=u.volume_gb?('باقی‌مانده تقسیم بر روزهای مانده'):'حجم نامحدود';
-}).catch(()=>{document.getElementById('me-name').textContent='ارتباط با سرور قطع است؛ وضعیت اشتراک معلوم نیست.';const st=document.getElementById('me-state');st.textContent='نامشخص';st.className='pill acc';});
+const dl=u.expiry_unix?Math.ceil((u.expiry_unix-Date.now()/1000)/86400):null;
+ if(u.disabled)warn('red','این اشتراک غیرفعال است؛ اتصال برقرار نمی‌شود.');
+ else if(dl!==null&&dl<=0)warn('red','اشتراکت منقضی شده است؛ برای ادامه تمدیدش کن.');
+ else if(left!==null&&left<=0)warn('red','حجم اشتراکت تمام شده است؛ برای ادامه تمدیدش کن.');
+ else if(dl!==null&&dl<=3)warn('amber','فقط '+fa(dl)+' روز تا انقضای اشتراک مانده است.');
+ else if(u.volume_gb&&pct>=80)warn('amber',fa(Math.round(pct))+'٪ حجم اشتراک مصرف شده است؛ حواست به باقی‌مانده باشد.');
+ else warn('','');
+}).catch(()=>{document.getElementById('me-name').textContent='ارتباط با سرور قطع است';
+ const st=document.getElementById('me-state');st.textContent='نامشخص';st.className='pill acc';
+ warn('amber','وضعیت اشتراک معلوم نیست؛ اینترنتت را بررسی کن و «به‌روزرسانی وضعیت» را بزن.');});
 fetch('/api/configs15',{headers:hdr}).then(r=>{if(!r.ok)throw 0;return r.json();}).then(c=>{
- document.getElementById('st-configs').textContent=fa(c.configs.length);if(!c.configs.length){document.getElementById('rows').innerHTML='<div class="empty">هنوز کانفیگی برای این اشتراک تعریف نشده است.</div>';return;}
+ document.getElementById('st-configs').textContent=fa(c.configs.length);
+ if(!c.configs.length){document.getElementById('rows').innerHTML='<div class="row">هنوز کانفیگی برای این اشتراک تعریف نشده است.</div>';return;}
  document.getElementById('rows').innerHTML=c.configs.map((x,i)=>
- '<div class="row"><span class="dot"></span><span class="no">'+fa(i+1)+'</span><b>'+esc(x.name_fa)+'</b>'+
+ '<div class="row'+(i===0?' auto':'')+'"><span class="dot"></span><span class="no">'+fa(i+1)+'</span><b>'+esc(x.name_fa)+'</b>'+(i===0?'<span class="auto-badge">پیشنهادی · auto</span>':'')+
  '<span class="meta">'+esc(x.country)+' · '+esc(x.protocol)+'/'+esc(x.transport)+'</span></div>').join('');
-}).catch(()=>{document.getElementById('st-configs').textContent='—';document.getElementById('rows').innerHTML='<div class="empty">کانفیگ‌ها در دسترس نیست؛ ارتباط یا توکن را بررسی کنید.</div>';});
-document.getElementById('copy-link').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(location.href);document.getElementById('copy-msg').textContent='کپی شد ✅';}catch{document.getElementById('copy-msg').textContent='کپی نشد؛ لینک را دستی کپی کن.';}});
-document.getElementById('show-qr').addEventListener('click',()=>{const box=document.getElementById('qr-box');box.hidden=!box.hidden;if(!box.hidden&&!box.innerHTML){const svg=window.ggQrSvg&&ggQrSvg(location.href);box.innerHTML=svg||'<p class="empty">لینک برای QR طولانی است؛ از کپی لینک استفاده کن.</p>';}});
+}).catch(()=>{document.getElementById('st-configs').textContent='—';document.getElementById('rows').innerHTML='<div class="row">کانفیگ‌ها در دسترس نیست؛ ارتباط یا توکن را بررسی کنید.</div>';});
+document.getElementById('updated').textContent='آخرین به‌روزرسانی: '+new Date().toLocaleTimeString('fa-IR',{hour:'2-digit',minute:'2-digit'});}
+load();
+
+function warn(kind,msg){const w=document.getElementById('warnbar');
+ w.className='warnbar'+(kind?' show '+kind:'');w.textContent=msg;}
+let toastT;function toast(msg){const t=document.getElementById('toast');t.textContent=msg;
+ t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),2600);}
+async function copyLink(){try{await navigator.clipboard.writeText(location.href);
+ toast('لینک اشتراک کپی شد؛ حالا در برنامهٔ اتصال واردش کن.');}
+ catch{toast('کپی نشد؛ «نمایش» را بزن و لینک را دستی کپی کن.');}}
+function showQr(){const d=document.getElementById('qr-dialog'),box=document.getElementById('qr-box');
+ if(!box.innerHTML){const svg=window.ggQrSvg&&ggQrSvg(location.href);
+  box.innerHTML=svg||'<p>لینک برای QR طولانی است؛ از کپی لینک استفاده کن.</p>';}
+ if(d.showModal)d.showModal();else d.setAttribute('open','');}
+document.getElementById('copy-link').addEventListener('click',copyLink);
+document.getElementById('copy-link-m').addEventListener('click',copyLink);
+document.getElementById('show-qr').addEventListener('click',showQr);
+document.getElementById('show-qr-m').addEventListener('click',showQr);
+document.getElementById('qr-close').addEventListener('click',()=>document.getElementById('qr-dialog').close());
+document.getElementById('qr-dialog').addEventListener('click',e=>{if(e.target.id==='qr-dialog')e.target.close();});
+document.getElementById('toggle-link').addEventListener('click',e=>{
+ const t=document.getElementById('link-text'),show=t.textContent.startsWith('•');
+ t.textContent=show?location.href:'••••••••••••••••••••';
+ e.target.textContent=show?'پنهان':'نمایش';e.target.setAttribute('aria-pressed',show);});
+document.getElementById('refresh').addEventListener('click',()=>{load();toast('در حال به‌روزرسانی…');});
+(function(){const ua=navigator.userAgent;let os='دستگاهت',apps=['Hiddify','NekoBox','Streisand'];
+ if(/android/i.test(ua)){os='اندروید';apps=['Hiddify','v2rayNG','NekoBox'];}
+ else if(/iphone|ipad|ipod/i.test(ua)){os='آیفون';apps=['Hiddify','Streisand','V2Box'];}
+ else if(/windows/i.test(ua)){os='ویندوز';apps=['Hiddify','v2rayN','Nekoray'];}
+ else if(/mac/i.test(ua)){os='مک';apps=['Hiddify','Streisand','V2Box'];}
+ document.getElementById('apps-lbl').textContent='برنامه‌های پیشنهادی برای '+os+':';
+ document.getElementById('apps').innerHTML=apps.map(a=>'<span class="appchip">'+a+'</span>').join(' ');
+ document.getElementById('step-app').textContent='روی '+os+' یکی از برنامه‌های پیشنهادی پایین را نصب کن.';})();
 </script><script src="/qr.js"></script><script src="/ads.js" defer></script></html>
