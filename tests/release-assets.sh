@@ -9,7 +9,8 @@ fail=0
 chk() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi; }
 VER="$(cat VERSION)"
 STABLE="$(cat STABLE_VERSION)"
-chk "cargo-version" "grep -q '^version = \"$VER\"' rust/Cargo.toml"
+CORE="$(printf '%s' "$VER" | cut -d. -f1-3)"
+chk "cargo-version" "grep -q '^version = \"$CORE\"' rust/Cargo.toml"
 chk "installer-default-ref-stable" "grep -q 'REPO_REF=\"\${GAK_REPO_REF:-v$STABLE}\"' install.sh"
 chk "installer-source-asset" "grep -q 'grandgetta-\${_ver}-source.tar.gz' install.sh"
 chk "updater-source-asset" "grep -q 'grandgetta-{latest}-source.tar.gz' rust/src/update.rs"

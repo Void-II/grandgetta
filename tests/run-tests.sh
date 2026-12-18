@@ -334,6 +334,19 @@ grep -qF ".stickybar.show{transform:none;opacity:1;visibility:visible;pointer-ev
   && pass "sub sticky bar hidden until connect card passes" || fail "sub sticky bar overlap guard"
 grep -qF '/api/configs15' ui/panel.js && grep -qF '/api/system' ui/panel.js \
   && pass "standalone panel uses live Rust APIs" || fail "standalone panel API wiring"
+# v27 restore: root/no-root auto-detected by server, never a manual
+# panel choice; same unified panel, capability labels only. Smart
+# goal onboarding mandatory on first open, presets switchable.
+! grep -q 'mode-seg\|data-mode' ui/preview.html ui/panel.js \
+  && grep -qF 'id="runtime-label"' ui/preview.html \
+  && grep -qF 'runtime' rust/src/main.rs && grep -qF 'runtimeName' go/main.go \
+  && grep -qF 'capabilities' rust/src/main.rs \
+  && grep -qF 'goal-overlay' ui/panel.js \
+  && grep -qF 'data-goal' ui/panel.js \
+  && grep -qF 'id="goal-select"' ui/preview.html \
+  && grep -qF 'data-preset="simple"' ui/panel-v27.css \
+  && grep -qF 'getElementById("ads-slot")' ui/panel.js \
+  && pass "v27 goal presets + auto runtime, no manual root switch" || fail "v27 goal/runtime restore"
 # UI-remaining review fixes: zero chart bar stays 0%, charts reuse the
 # already-loaded state (no /api/users refetch+sort every 30s), login
 # dialog follows theme tokens, ad images send no referrer, site uses
@@ -430,16 +443,18 @@ grep -q "bootstrap_run" rust/src/helpers.rs && grep -q "checker_run" rust/src/he
 # Version consistency regression (PR #22 CI: VERSION=1.0.8 while
 # rust/Cargo.toml said 1.0.7 after the stable-pin change, and the
 # ci.yml "Check version consistency" step failed before building).
-# Candidate version must agree across VERSION, Cargo and the binary;
+# Candidate version must agree across VERSION and the binary; Cargo
+# carries the SemVer core (first three components) of VERSION.
 # STABLE_VERSION is the separate latest-stable pin and must merely
 # be a well-formed version (it is NOT required to equal VERSION).
 V_FILE="$(tr -d ' \t\r\n' < VERSION)"
 V_CARGO="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' rust/Cargo.toml | head -n 1)"
 V_STABLE="$(tr -d ' \t\r\n' < STABLE_VERSION 2>/dev/null)"
-if [ -n "$V_FILE" ] && [ "$V_FILE" = "$V_CARGO" ]; then
-  pass "version consistency VERSION == Cargo ($V_FILE)"
+V_CORE="$(printf '%s' "$V_FILE" | cut -d. -f1-3)"
+if [ -n "$V_FILE" ] && [ "$V_CORE" = "$V_CARGO" ]; then
+  pass "version consistency VERSION core == Cargo ($V_FILE / $V_CARGO)"
 else
-  fail "version consistency: VERSION=$V_FILE != rust/Cargo.toml version=$V_CARGO"
+  fail "version consistency: VERSION=$V_FILE core=$V_CORE != rust/Cargo.toml version=$V_CARGO"
 fi
 case "$V_STABLE" in
   [0-9]*.[0-9]*.[0-9]*) pass "STABLE_VERSION well-formed separate pin ($V_STABLE)" ;;
