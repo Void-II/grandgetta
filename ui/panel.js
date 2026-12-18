@@ -492,6 +492,11 @@ function adsSection() {
   const rotateH = document.createElement("input"); rotateH.type = "number"; rotateH.min = "1"; rotateH.max = "24"; rotateH.value = "1";
   const freeGb = document.createElement("input"); freeGb.type = "number"; freeGb.min = "0"; freeGb.placeholder = "۱۰۰";
   const freeDays = document.createElement("input"); freeDays.type = "number"; freeDays.min = "0"; freeDays.placeholder = "۳۰";
+  const donateEnabled = document.createElement("input"); donateEnabled.type = "checkbox"; donateEnabled.id = "note-donate-enabled";
+  const donateLink = document.createElement("input"); donateLink.id = "note-donate-link"; donateLink.dir = "ltr";
+  donateLink.placeholder = "https://example.com/support";
+  const donateText = document.createElement("input"); donateText.id = "note-donate-text"; donateText.maxLength = 120;
+  donateText.placeholder = "حمایت از اینترنت آزاد";
   const enabled = document.createElement("input"); enabled.type = "checkbox"; enabled.id = "ad-enabled";
   const imageExternal = document.createElement("input");
   imageExternal.type = "checkbox"; imageExternal.id = "ad-image-external";
@@ -533,14 +538,20 @@ function adsSection() {
   const previewCol = element("div", "", "gg-note-col");
   previewCol.append(previewLabel, previewText);
   previewBody.append(previewCol, previewCta);
-  previewBanner.append(previewBody);
+  const previewSupport = element("div", "", "gg-note-support");
+  const previewSupportTx = element("span", "این VPN رایگان با حمایت کاربران زنده می‌ماند.");
+  const previewSupportCta = element("span", "حمایت از اینترنت آزاد", "gg-note-support-cta");
+  previewSupport.append(previewSupportTx, previewSupportCta);
+  previewBanner.append(previewBody, previewSupport);
   preview.append(element("span", "پیش‌نمایش زنده", "lbl"), previewBanner);
   const paintPreview = () => {
     previewLabel.textContent = label.value || "تبلیغ";
     previewText.textContent = text.value || "متن تبلیغ تو اینجا دیده می‌شود";
-    previewBanner.style.opacity = enabled.checked ? "1" : ".45";
+    previewBanner.style.opacity = enabled.checked || donateEnabled.checked ? "1" : ".45";
+    previewSupport.style.display = donateEnabled.checked ? "" : "none";
+    previewSupportCta.textContent = donateText.value || "حمایت از اینترنت آزاد";
   };
-  [text, label, enabled].forEach((n) => n.addEventListener("input", paintPreview));
+  [text, label, enabled, donateEnabled, donateText].forEach((n) => n.addEventListener("input", paintPreview));
   const toLocal = (unix) => unix ? new Date(unix * 1000).toISOString().slice(0, 16) : "";
   const show = (data) => {
     const ad = data?.ad || {};
@@ -555,6 +566,8 @@ function adsSection() {
       [sp.name, sp.text, sp.link, sp.image].filter(Boolean).join(" | ")).join("\n");
     rotateH.value = Math.max(1, Math.round((ad.rotate_seconds || 3600) / 3600));
     freeGb.value = ad.free_quota_gb || ""; freeDays.value = ad.free_days || "";
+    donateEnabled.checked = !!ad.donate_enabled;
+    donateLink.value = ad.donate_link || ""; donateText.value = ad.donate_text || "";
     stats.replaceChildren(
       statCard(number.format(ad.views || 0), "نمایش"),
       statCard(number.format(ad.clicks || 0), "کلیک"),
@@ -577,6 +590,8 @@ function adsSection() {
       rotate_seconds: Math.min(24, Math.max(1, Number(rotateH.value) || 1)) * 3600,
       free_quota_gb: Number(freeGb.value) || 0,
       free_days: Number(freeDays.value) || 0,
+      donate_enabled: donateEnabled.checked,
+      donate_link: donateLink.value, donate_text: donateText.value,
       starts_unix: starts.value ? Math.floor(new Date(starts.value).getTime() / 1000) : 0,
       ends_unix: ends.value ? Math.floor(new Date(ends.value).getTime() / 1000) : 0,
     };
@@ -589,7 +604,7 @@ function adsSection() {
       if (!response.ok) throw new Error("save failed");
       msg.textContent = "ذخیره شد ✅";
       request("/api/note/admin").then(show, () => {});
-    } catch { msg.textContent = "خطا: متن و لینک https را بررسی کن"; }
+    } catch { msg.textContent = "خطا: متن و لینک‌های https (از جمله لینک حمایت) را بررسی کن"; }
   });
   const grid = element("div", "", "form-grid");
   grid.append(field("متن تبلیغ", text, true), field("لینک", link), field("عکس (اختیاری)", image),
@@ -598,7 +613,11 @@ function adsSection() {
     field("اسپانسرهای محلی چرخشی — هر خط: نام | متن | لینک", sponsors, true),
     field("چرخش اسپانسر (ساعت)", rotateH),
     field("اشتراک رایگان اسپانسری — حجم گیگ (۰ = خاموش)", freeGb),
-    field("اشتراک رایگان — روز", freeDays));
+    field("اشتراک رایگان — روز", freeDays),
+    field("لینک حمایت/دونیت کنار اشتراک رایگان — فقط https", donateLink),
+    field("متن دکمهٔ حمایت (اختیاری)", donateText));
+  const donateRow = element("label", "", "check-chip");
+  donateRow.append(donateEnabled, element("span", "لینک حمایت در صفحهٔ اشتراک نشان داده شود (حتی بدون اسپانسر)"));
   // Revenue simulator (hypothetical numbers, not market rates).
   const sim = element("div", "", "form-grid");
   const simIn = {};
@@ -624,7 +643,7 @@ function adsSection() {
         : "خطا در شبیه‌ساز";
     } catch { simOut.textContent = "خطا در شبیه‌ساز"; }
   });
-  box.append(title, hint, switchRow, grid,
+  box.append(title, hint, switchRow, grid, donateRow,
     (() => { const l = element("label", "", "check-chip");
       l.append(imageExternal, element("span",
         "بارگذاری مستقیم عکس از سرور خارجی (اختیاری — پیش‌فرض خاموش)")); return l; })(),

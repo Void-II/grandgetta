@@ -46,3 +46,12 @@ Each server owner gets their own sponsors independently; there is no central mar
 - Fixed principles: no user-data sale, no traffic manipulation, no tracking, aggregate counters only, harmful-ad report button, module fully optional and off by default.
 - Display inside external clients cannot be guaranteed; users can rename configs.
 - Internal technical names are neutral and first-party (`/api/note`, `gg-note`) so ad-blockers do not false-positive the owner's clearly labelled sponsor; the visible «Sponsor/Ad» label always stays in front of the user and nothing is hidden.
+
+## Support (donate) link beside the free subscription
+
+In the same GrandSponsor section you can set your own **support link** so it appears beside the sponsored free subscription on the subscription page — even with no sponsor and ads off.
+
+- Only `https://` links are accepted; an invalid link, or enabling it with no link, is rejected on save.
+- The button text is optional (default: «حمایت از اینترنت آزاد»).
+- Support clicks are never counted or tracked, and the subscription page URL is not sent to the destination.
+- A viewer closing the sponsor banner does not hide the support link.
