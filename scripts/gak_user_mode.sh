@@ -277,7 +277,7 @@ install_user() {
   local src="$(cd "$(dirname "$0")/.." && pwd)"
   fetch_grandgetta "$src" || return 1
   # The standalone panel uses shared styles and scripts from ui/.
-  for panel_file in ui/preview.html ui/subscription.html ui/panel.css ui/panel-v27.css ui/sub.css ui/qr.js ui/ads.js ui/panel.js ui/session.js docs/index.html; do
+  for panel_file in ui/preview.html ui/subscription.html ui/panel.css ui/panel-v27.css ui/sub.css ui/qr.js ui/note.js ui/panel.js ui/session.js docs/index.html; do
     if [ ! -s "$src/$panel_file" ]; then
       echo "$panel_file missing in $src — aborting install" >&2
       return 1
