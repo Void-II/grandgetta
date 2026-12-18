@@ -22,7 +22,7 @@ Each place has its own toggle.
 
 ## Schedule and stats
 
-Start/end are optional; outside the window the ad is not served. Views and clicks are counted **in aggregate only** — no user identifier or IP is stored.
+Start/end are optional; outside the window the ad is not served. Views, clicks and reports are counted **in aggregate only** — no user identifier or IP is stored. To stop fake stats and server pressure, each counter counts at most 120 events per minute, aggregates in memory, and flushes to disk at most once a minute; past the cap the sponsor is still shown but the counter does not rise.
 
 ## Honest with users
 
@@ -38,7 +38,7 @@ Start/end are optional; outside the window the ad is not served. Views and click
 
 Each server owner gets their own sponsors independently; there is no central market and no user-data sale.
 
-- Up to 10 local sponsors, rotating hourly; everyone sees the same sponsor inside a window so config names and saved client selection stay stable. The original config name always remains.
+- Up to 10 local sponsors, rotating every 60 seconds to 24 hours (one hour by default); everyone sees the same sponsor inside a window so config names and saved client selection stay stable. The original config name always remains.
 - Sponsored free subscription: configurable quota/days (e.g. 100 GB / 30 days) shown on the subscription banner.
 - Revenue simulator in the panel: users, server cost, sponsor count and pay per sponsor; outputs revenue, surplus, cost coverage and cost per 1,000 users. Numbers are hypothetical, not market rates.
 - Fixed principles: no user-data sale, no traffic manipulation, no tracking, aggregate counters only, harmful-ad report button, module fully optional and off by default.

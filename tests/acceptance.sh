@@ -653,7 +653,7 @@ run_group() { # name timeout_secs script
     rc=${PIPESTATUS[0]}
   fi
   dur=$(( $(date +%s) - start ))
-  group_fail_lines="$(grep -E '^(FAIL|AssertionError)' "$log" 2>/dev/null | tail -3 | tr '\n' ' ' | cut -c1-400)"
+  group_fail_lines="$(grep -E '^(FAIL|AssertionError|TimeoutError|RuntimeError)' "$log" 2>/dev/null | tail -3 | tr '\n' ' ' | cut -c1-400)"
   # Mandatory-skip detection from the group's own output, so a group
   # script that exits 0 on a mandatory skip can never look like a
   # full PASS here. traffic-dns live-traffic is the one optional leg
