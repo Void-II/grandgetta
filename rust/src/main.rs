@@ -38,15 +38,25 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Public release version. Cargo.toml carries the SemVer core
+/// (1.0.9); the public four-part version lives here and in VERSION.
+pub(crate) const VERSION: &str = "1.0.9.5";
 static START: OnceLock<Instant> = OnceLock::new();
 static MEM_TOTAL_KB: OnceLock<u64> = OnceLock::new();
 /// Exact live stats from /proc: process RSS, CPU ticks, system memory, load.
 fn system_json() -> String {
-    let rss_kb = std::fs::read_to_string("/proc/self/status").ok()
-        .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:"))
-            .and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok())))
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let rss_kb = status.lines().find(|l| l.starts_with("VmRSS:"))
+        .and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok()))
         .unwrap_or(0);
+    // Runtime is auto-detected from the effective uid, never a manual
+    // panel choice: the same unified panel serves root and no-root,
+    // only capability labels differ.
+    let euid = status.lines().find(|l| l.starts_with("Uid:"))
+        .and_then(|l| l.split_whitespace().nth(2).and_then(|v| v.parse::<i64>().ok()))
+        .unwrap_or(-1);
+    let root = euid == 0;
+    let runtime = if root { "root" } else { "noroot" };
     let mem = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let kb = |key: &str| mem.lines().find(|l| l.starts_with(key))
         .and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok())).unwrap_or(0);
@@ -54,8 +64,8 @@ fn system_json() -> String {
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     let load1 = load.split_whitespace().next().unwrap_or("0");
     let up = START.get_or_init(Instant::now).elapsed().as_secs();
-    format!("{{\"ok\":true,\"core\":\"rust\",\"version\":\"{VERSION}\",\"rss_kb\":{rss_kb},\"rss_mb\":{:.2},\"mem_total_kb\":{},\"mem_available_kb\":{},\"load1\":{load1},\"uptime_s\":{up}}}",
-        rss_kb as f64 / 1024.0, mem_total, kb("MemAvailable:"))
+    format!("{{\"ok\":true,\"core\":\"rust\",\"version\":\"{VERSION}\",\"runtime\":\"{runtime}\",\"euid\":{euid},\"capabilities\":{{\"low_ports\":{root},\"firewall\":{root},\"systemd\":{root},\"package_install\":{root},\"high_port\":true,\"user_folder\":{}}},\"rss_kb\":{rss_kb},\"rss_mb\":{:.2},\"mem_total_kb\":{},\"mem_available_kb\":{},\"load1\":{load1},\"uptime_s\":{up}}}",
+        !root, rss_kb as f64 / 1024.0, mem_total, kb("MemAvailable:"))
 }
 
 // ---------- toggles ----------

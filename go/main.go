@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const version = "1.0.8"
+const version = "1.0.9.5"
 
 var startTime = time.Now()
 
@@ -520,12 +520,24 @@ func panelHandler(root, token string) http.Handler {
 	})
 	mux.HandleFunc("/api/system", func(w http.ResponseWriter, r *http.Request) {
 		rssKB := 0
+		euid := -1
 		if b, err := os.ReadFile("/proc/self/status"); err == nil {
 			for _, line := range strings.Split(string(b), "\n") {
 				if strings.HasPrefix(line, "VmRSS:") {
 					fmt.Sscanf(strings.TrimPrefix(line, "VmRSS:"), "%d", &rssKB)
 				}
+				if strings.HasPrefix(line, "Uid:") {
+					var real, eff int
+					fmt.Sscanf(strings.TrimPrefix(line, "Uid:"), "%d %d", &real, &eff)
+					euid = eff
+				}
 			}
+		}
+		// Runtime auto-detected, never a manual panel choice.
+		root := euid == 0
+		runtimeName := "noroot"
+		if root {
+			runtimeName = "root"
 		}
 		mem := map[string]int{}
 		if b, err := os.ReadFile("/proc/meminfo"); err == nil {
@@ -547,8 +559,8 @@ func panelHandler(root, token string) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		fmt.Fprintf(w, `{"ok":true,"core":"go","version":%q,"rss_kb":%d,"rss_mb":%.2f,"mem_total_kb":%d,"mem_available_kb":%d,"load1":%s,"uptime_s":%d}`,
-			version, rssKB, float64(rssKB)/1024, mem["total"], mem["avail"], load, int(time.Since(startTime).Seconds()))
+		fmt.Fprintf(w, `{"ok":true,"core":"go","version":%q,"runtime":%q,"euid":%d,"capabilities":{"low_ports":%t,"firewall":%t,"systemd":%t,"package_install":%t,"high_port":true,"user_folder":%t},"rss_kb":%d,"rss_mb":%.2f,"mem_total_kb":%d,"mem_available_kb":%d,"load1":%s,"uptime_s":%d}`,
+			version, runtimeName, euid, root, root, root, root, !root, rssKB, float64(rssKB)/1024, mem["total"], mem["avail"], load, int(time.Since(startTime).Seconds()))
 	})
 	mux.HandleFunc("/api/toggles", func(w http.ResponseWriter, r *http.Request) {
 		t, err := resolve()

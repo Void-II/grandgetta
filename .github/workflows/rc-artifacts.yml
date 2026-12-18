@@ -39,7 +39,8 @@ jobs:
         id: names
         run: |
           ver="$(cat VERSION)"
-          grep -q "^version = \"$ver\"" rust/Cargo.toml || { echo "Cargo version != VERSION $ver"; exit 1; }
+          core="$(printf '%s' "$ver" | cut -d. -f1-3)"
+          grep -q "^version = \"$core\"" rust/Cargo.toml || { echo "Cargo version != core $core of VERSION $ver"; exit 1; }
           rc="${ver}-rc.${{ github.run_number }}-${GITHUB_SHA::7}"
           echo "rc-version=$rc" >> "$GITHUB_OUTPUT"
           echo "artifact-name=grandgetta-${rc}-artifacts" >> "$GITHUB_OUTPUT"

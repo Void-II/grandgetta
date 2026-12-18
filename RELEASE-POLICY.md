@@ -4,15 +4,16 @@ Grandgetta follows [Semantic Versioning 2.0.0](https://semver.org).
 
 ## Versions
 
-- **Latest stable** is recorded in `STABLE_VERSION` (currently `1.0.8`, released 2026-12-17 as GitHub Latest).
+- **Latest stable** is recorded in `STABLE_VERSION` (currently `1.0.9.5`, released 2026-12-18 as GitHub Latest).
   Every public default — installer pin, install docs, README badge,
   website — points at the latest stable, never at an unreleased
   development version.
-- **Development version**: fixes for the next patch (`1.0.9`) land on
-  `main` after review; `VERSION`, `rust/Cargo.toml` and the Go core
-  constant move to `1.0.9` only in the release-preparation change,
-  together with `STABLE_VERSION`. Until then they record the released
-  `1.0.8`. Unreleased work must never be advertised as a release.
+- **Development version**: fixes for the next patch land on `main`
+  after review; `VERSION`/`STABLE_VERSION` and the Go core constant
+  move only in the release-preparation change. Public versions may
+  be four-part (e.g. `1.0.9.5`); `rust/Cargo.toml` carries the SemVer
+  core (`1.0.9`) and the binary reports the public version.
+  Unreleased work must never be advertised as a release.
 - **Internal candidates** use the prerelease sequence
   `1.0.9-rc.1`, `1.0.9-rc.2`, … They exist only as short-lived
   GitHub Actions artifacts (binaries, source, `MANIFEST.json`,

@@ -28,7 +28,8 @@ jobs:
           tag="${{ inputs.tag || github.ref_name }}"
           ver="${tag#v}"
           test "$(cat VERSION)" = "$ver" || { echo "VERSION $(cat VERSION) != tag $tag"; exit 1; }
-          grep -q "^version = \"$ver\"" rust/Cargo.toml || { echo "Cargo version != $ver"; exit 1; }
+          core="$(printf '%s' "$ver" | cut -d. -f1-3)"
+          grep -q "^version = \"$core\"" rust/Cargo.toml || { echo "Cargo version != core $core of $ver"; exit 1; }
       - name: Test
         run: |
           cargo test --manifest-path rust/Cargo.toml
@@ -81,9 +82,13 @@ jobs:
         run: |
           tag="${{ inputs.tag || github.ref_name }}"
           ver="${tag#v}"
+          if [ -f "docs/release-notes-${tag}.md" ]; then
+            cp "docs/release-notes-${tag}.md" /tmp/release-notes.md
+          else
           cat > /tmp/release-notes.md <<EOF
           Grandgetta ${tag} — fully free, smart, multilayer proxy/VPN panel by Gak. GPL-3.0-or-later, fully free personal and commercial. Install: see README; installer verifies SHA256SUMS.txt and refuses unverified downloads. Verify: sha256sum -c SHA256SUMS.txt and gh attestation verify grandgetta-${ver}-linux-x86_64 --repo tastk90/grandgetta. Full changelog: CHANGELOG.md.
           EOF
+          fi
           # Never replace published assets. Recovery path: if the
           # release exists but has zero assets (manual release created
           # before the workflow ran), upload the attested assets to it.
@@ -97,4 +102,4 @@ jobs:
             gh release upload "$tag" dist/*
             exit 0
           fi
-          gh release create "$tag" dist/* --title "Grandgetta $tag — The Stabilization Release" --notes-file /tmp/release-notes.md
+          gh release create "$tag" dist/* --title "Grandgetta $tag" --notes-file /tmp/release-notes.md
