@@ -409,7 +409,7 @@ start_one_locked() {
   fi
   rm -f "$pidf"   # stale or pid-reused pidfile: never signal that pid
   cmd="${cmd//\~/$HOME}"
-  ( cd "$BASE" && GG_PIDF="$pidf" setsid nohup bash -c 'st="$(cat /proc/$$/stat 2>/dev/null)"; st="${st##*) }"; set -- $st; printf "%s %s\n" "$$" "${20:-}" > "$GG_PIDF"; exec env '"$cmd" >>"$BASE/logs/$name.log" 2>&1 & )
+  ( cd "$BASE" && GG_PIDF="$pidf" setsid nohup bash -c 'st="$(cat /proc/$$/stat 2>/dev/null)"; st="${st##*) }"; set -- $st; printf "%s %s\n" "$$" "${20:-}" > "$GG_PIDF"; exec env '"$cmd" </dev/null >>"$BASE/logs/$name.log" 2>&1 9>&- & )
   sleep 1
   if pid_alive "$pidf"; then echo "$name: started (pid $(pid_of "$pidf"))"
   else echo "$name: FAILED to start — see $BASE/logs/$name.log" >&2; return 1; fi
