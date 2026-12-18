@@ -31,3 +31,5 @@ Start/end are optional; outside the window the ad is not served. Views and click
 - Ad text can never inject HTML; link/image must be `https://`.
 
 ⭐ If Grandgetta helps you, star it on GitHub: https://github.com/tastk90/grandgetta
+
+> ⚠️ Image privacy: the visitor browser downloads an external ad image directly from its host, so that host sees the visitor IP (the page URL is not sent). Self-host the image on your own domain to avoid this.

@@ -44,6 +44,7 @@
       img.src = ad.image;
       img.alt = ad.text || "تبلیغ";
       img.loading = "lazy";
+      img.referrerPolicy = "no-referrer"; // never leak the panel/sub URL to the image host
       body.append(img);
     }
     const col = document.createElement("div");

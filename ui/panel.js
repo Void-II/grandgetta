@@ -175,9 +175,22 @@ function barRows(rows) {
     '" style="display:block;width:' + Math.round(r.value / max * 100) + '%"></span></span>' +
     '<span class="bar-val num">' + esc(r.label) + "</span></div>").join("");
 }
+function topUsers(users, n, usedOf) {
+  const top = [];
+  for (const u of users) {
+    const v = usedOf(u);
+    if (!(v > 0)) continue;
+    if (top.length < n) { top.push(u); }
+    else {
+      let min = 0;
+      for (let i = 1; i < top.length; i++) if (usedOf(top[i]) < usedOf(top[min])) min = i;
+      if (v > usedOf(top[min])) top[min] = u; else continue;
+    }
+  }
+  return top.sort((a, b) => usedOf(b) - usedOf(a));
+}
 function renderCharts() {
-  const top = [...state.users].sort((a, b) => userUsed(b) - userUsed(a)).slice(0, 6)
-    .filter((u) => userUsed(u) > 0)
+  const top = topUsers(state.users, 6, userUsed)
     .map((u) => ({ name: userName(u), value: userUsed(u), label: fmtBytes(userUsed(u)) }));
   $("#user-bars").innerHTML = barRows(top);
   const byProto = {};
@@ -562,6 +575,7 @@ function adsSection() {
     field("برچسب", label), field("قالب نام کانفیگ — {name} و {text}", template),
     field("شروع (اختیاری)", starts), field("پایان (اختیاری)", ends));
   box.append(title, hint, switchRow, grid,
+    element("p", "⚠️ حریم خصوصی عکس: اگر عکس تبلیغ روی سرور دیگری باشد، مرورگر کاربر مستقیم از همان‌جا دانلودش می‌کند و میزبان عکس آی‌پی بازدیدکننده را می‌بیند. برای جلوگیری، عکس را روی دامنهٔ خودت بگذار.", "hint"),
     element("p", "کجاها نشان داده شود؟", "lbl"), placeRow,
     stats, actions, preview);
   document.getElementById(box.id === "vpngate" ? "vpngate-slot" : box.id === "proxy" ? "proxy-slot" : "ads-slot")?.replaceChildren(box);
@@ -636,23 +650,23 @@ function chartsSection() {
     track.dir="ltr"; track.style.cssText = "background:var(--line,#dde5dc);border-radius:99px;height:12px;overflow:hidden";
     const fill = element("div", "");
     fill.style.cssText = "height:100%;border-radius:99px;background:#173F3B;width:" +
-      (max > 0 ? Math.max(2, Math.min(100, value / max * 100)) : 0) + "%";
+      (value > 0 && max > 0 ? Math.max(2, Math.min(100, value / max * 100)) : 0) + "%";
     track.append(fill);
     row.append(element("span", label), track,
       element("span", number.format(value) + suffix));
     return row;
   };
-  const draw = async () => {
+  // Reuse the users/configs loadAll() already fetched: no extra
+  // /api/users request (and no full sort) every 30s, however many
+  // users exist. Redraw only when the section is on screen.
+  const draw = () => {
     try {
-      const [u, c] = await Promise.all([
-        request("/api/users"), request("/api/configs15"),
-      ]);
-      const users = u.users || [], configs = c.configs || [];
+      const users = state.users || [], configs = state.configs || [];
       const usedGb = users.reduce((a, x) => a + (x.used_bytes || 0), 0) / 1073741824;
       const countries = new Set(configs.map((x) => x.country)).size;
       stats.textContent = `کاربران: ${number.format(u.total ?? users.length)} · مصرف کل: ${number.format(usedGb)} GB · کانفیگ: ${number.format(configs.length)} · کشور: ${number.format(countries)}`;
       bars.replaceChildren();
-      const top = [...users].sort((a, b) => (b.used_bytes || 0) - (a.used_bytes || 0)).slice(0, 8);
+      const top = topUsers(users, 8, (x) => x.used_bytes || 0);
       const max = Math.max(0, ...top.map((x) => (x.used_bytes || 0) / 1073741824));
       if (top.length) {
         bars.append(element("h3", "مصرف کاربران (GB)"));
@@ -669,6 +683,10 @@ function chartsSection() {
     } catch { stats.textContent = "آمار در دسترس نیست"; }
   };
   draw();
-  setInterval(() => { if (!document.hidden) draw(); }, 30000);
+  setInterval(() => {
+    if (document.hidden) return;
+    const r = box.getBoundingClientRect();
+    if (r.bottom > 0 && r.top < innerHeight) draw();
+  }, 30000);
 }
 chartsSection();
