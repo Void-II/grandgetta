@@ -62,3 +62,29 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Vet and build Go helper
         run: cd go && go vet ./... && go test ./... && go build -o /tmp/grandgetta-go .
+
+    install-matrix:
+      name: install-matrix (${{ matrix.mode }})
+      runs-on: ubuntu-latest
+      timeout-minutes: 20
+      strategy:
+        fail-fast: false
+        matrix:
+          mode: [root, noroot]
+      steps:
+        - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        # noroot install needs the release binary prebuilt; root is a
+        # dry-run of install.sh and needs no build.
+        - if: matrix.mode == 'noroot'
+          uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        - name: Build release binary
+          if: matrix.mode == 'noroot'
+          run: cargo build --release --manifest-path rust/Cargo.toml
+        # root mode requires uid 0, so run it through sudo; noroot must
+        # run as the unprivileged runner user.
+        - name: Install matrix (root)
+          if: matrix.mode == 'root'
+          run: sudo bash tests/install-matrix.sh root
+        - name: Install matrix (noroot)
+          if: matrix.mode == 'noroot'
+          run: bash tests/install-matrix.sh noroot
