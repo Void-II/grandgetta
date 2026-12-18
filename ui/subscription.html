@@ -158,4 +158,11 @@ document.getElementById('refresh').addEventListener('click',()=>{load();toast('�
  document.getElementById('apps-lbl').textContent='برنامه‌های پیشنهادی برای '+os+':';
  document.getElementById('apps').innerHTML=apps.map(a=>'<span class="appchip">'+a+'</span>').join(' ');
  document.getElementById('step-app').textContent='روی '+os+' یکی از برنامه‌های پیشنهادی پایین را نصب کن.';})();
+// Mobile sticky copy/QR bar appears only after the connect card has
+// scrolled past the top, so it never covers the connect steps.
+(function(){const bar=document.querySelector('.stickybar'),card=document.querySelector('.connect');
+ if(!bar||!card)return;
+ const update=()=>bar.classList.toggle('show',card.getBoundingClientRect().bottom<0);
+ if('IntersectionObserver'in window)new IntersectionObserver(update).observe(card);
+ addEventListener('scroll',update,{passive:true});addEventListener('resize',update);update();})();
 </script><script src="/qr.js"></script><script src="/ads.js" defer></script></html>

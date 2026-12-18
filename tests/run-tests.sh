@@ -326,6 +326,12 @@ grep -q 'lang="fa" dir="rtl"' ui/subscription.html \
   && grep -q 'href="/panel.css"' ui/subscription.html \
   && ! grep -q 'src="/panel.js"' ui/subscription.html \
   && pass "ui/subscription.html RTL + css, no admin panel.js" || fail "standalone panel assets for ui/subscription.html"
+# Mobile sticky copy/QR bar must stay hidden (and unclickable) until the
+# connect card scrolls past, so it never covers the connect steps.
+grep -qF ".stickybar.show{transform:none;opacity:1;visibility:visible;pointer-events:auto}" ui/sub.css \
+  && grep -qF "visibility:hidden;pointer-events:none" ui/sub.css \
+  && grep -qF "card.getBoundingClientRect().bottom<0" ui/subscription.html \
+  && pass "sub sticky bar hidden until connect card passes" || fail "sub sticky bar overlap guard"
 grep -qF '/api/configs15' ui/panel.js && grep -qF '/api/system' ui/panel.js \
   && pass "standalone panel uses live Rust APIs" || fail "standalone panel API wiring"
 [ "$(wc -c < ui/preview.html)" -lt 20000 ] && [ "$(wc -c < ui/subscription.html)" -lt 20000 ] \
