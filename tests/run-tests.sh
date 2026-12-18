@@ -352,6 +352,11 @@ grep -qF 'referrerPolicy = "no-referrer"' ui/ads.js \
   && grep -q 'Vazirmatn' site/fonts.css && grep -q -- '--green:#173F3B' site/index.html \
   && grep -q -- '--green:#D6E66A' site/index.html \
   && pass "site brand tokens + local Vazirmatn, no Google Fonts" || fail "site brand/font"
+grep -q 'Sitemap: https://grandgetta.xmx.lat/sitemap.xml' site/robots.txt \
+  && grep -q 'https://grandgetta.xmx.lat/fa/' site/sitemap.xml \
+  && grep -q 'hreflang="fa"' site/index.html && grep -q 'application/ld+json' site/index.html \
+  && grep -q 'id="compare"' site/index.html && grep -q 'پنل VPN سبک Rust' site/index.html \
+  && pass "site presentation + SEO robots/sitemap/hreflang/JSON-LD" || fail "site presentation/SEO"
 [ "$(wc -c < ui/preview.html)" -lt 20000 ] && [ "$(wc -c < ui/subscription.html)" -lt 20000 ] \
   && [ "$(wc -c < docs/index.html)" -lt 20000 ] \
   && pass "UI HTML pages are small" || fail "UI page size"

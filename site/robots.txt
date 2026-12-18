@@ -1,0 +1,4 @@
+# Grandgetta
+User-agent: *
+Allow: /
+Sitemap: https://grandgetta.xmx.lat/sitemap.xml
