@@ -601,7 +601,7 @@ func panelHandler(root, token string) http.Handler {
 	public := map[string]bool{
 		"/api/health": true, "/api/login": true, "/api/logout": true,
 		"/": true, "/admin": true,
-		"/panel.js": true, "/session.js": true, "/panel.css": true, "/sub.css": true, "/qr.js": true, "/ads.js": true, "/preview.html": true,
+		"/panel.js": true, "/session.js": true, "/panel.css": true, "/panel-v27.css": true, "/sub.css": true, "/qr.js": true, "/ads.js": true, "/preview.html": true,
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if token == "" && !hostAllowed(r) {

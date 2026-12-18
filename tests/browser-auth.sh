@@ -222,7 +222,7 @@ try:
     import urllib.request
     with urllib.request.urlopen(BASE + "/api/health", timeout=10) as r:
         health_api = json.loads(r.read())
-    expected_health = "سالم" if health_api.get("ok") else "مشکل"
+    expected_health = "سالم" if health_api.get("ok") else "اختلال"
     print("health api: ok=%r status=%r core=%r -> expected DOM %r"
           % (health_api.get("ok"), health_api.get("status"),
              health_api.get("core"), expected_health), flush=True)
@@ -243,8 +243,8 @@ try:
     deadline = time.time() + 30
     while time.time() < deadline:
         val = evaluate(sid, "JSON.stringify({"
-                       "health:document.getElementById('health')?.textContent,"
-                       "settings:document.getElementById('settings-list')"
+                       "health:document.getElementById('stat-health')?.textContent,"
+                       "settings:document.getElementById('settings-rows')"
                        "?.textContent?.slice(0,60),"
                        "session:!!sessionStorage.getItem('gg-session')})")
         if val:
