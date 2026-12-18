@@ -19,7 +19,7 @@ body{font-family:Inter,"Vazirmatn",Tahoma,system-ui,sans-serif;background:var(--
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 input,select{font:inherit;color:var(--ink)}
 svg{display:block}
-.ic{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.ic{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .num{font-variant-numeric:tabular-nums}
 
 /* ---------- layout ---------- */
@@ -33,7 +33,7 @@ main{flex:1;min-width:0;margin-inline-start:232px;padding:0 28px 48px}
 /* ---------- sidebar ---------- */
 .sidebar{position:fixed;inset-block:0;inset-inline-start:0;width:232px;z-index:40;display:flex;flex-direction:column;padding:22px 16px 16px;color:#E7EFE0;background:linear-gradient(180deg,#173F3B 0%,#252D2C 100%)}
 .brand{display:flex;align-items:center;gap:11px;padding:2px 6px 20px;border-bottom:1px solid rgba(214,230,106,.16)}
-.cube{width:38px;height:38px;flex:none}
+.cube{width:42px;height:42px;flex:none;padding:4px;border-radius:12px;background:#F3F5EF;--logo-arc:#789A87;--logo-dot:#D6E66A;box-shadow:0 6px 16px rgba(0,0,0,.22)}
 .brand-name{font-weight:700;font-size:17px;letter-spacing:.2px;color:#fff;line-height:1.25}
 .brand-tag{font-size:10.5px;color:#A9C2B2;line-height:1.4;direction:ltr;text-align:right}
 .nav{flex:1;overflow-y:auto;padding-top:14px;scrollbar-width:none}
@@ -99,7 +99,7 @@ html[data-theme="dark"] .ring .arc{stroke:var(--brand-signature)}
 .actions{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:16px}
 .action-card{display:flex;flex-direction:column;align-items:flex-start;gap:12px;text-align:right;padding:20px;transition:border-color .15s,transform .15s}
 .action-card:hover{border-color:var(--muted);transform:translateY(-2px)}
-.action-ic{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;background:var(--surface2);color:var(--brand-primary)}
+.action-ic{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:var(--surface2);border:1px solid var(--line);color:var(--brand-primary)}
 html[data-theme="dark"] .action-ic{color:var(--brand-signature)}
 .action-ic .ic{width:22px;height:22px}
 .action-title{font-weight:700;font-size:15.5px}
@@ -223,3 +223,6 @@ html[data-theme="dark"] #vpngate button,html[data-theme="dark"] #proxy button{ba
 html[data-theme="dark"] #vpngate a,html[data-theme="dark"] #proxy a{color:var(--brand-signature)}
 :focus-visible{outline:3px solid var(--brand-signature);outline-offset:2px}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+/* SVG system: one 24-unit grid, one stroke, exact brand mark. */
+.brand-mark{stroke:none}.nav-item .ic,.bottom-nav .ic{stroke-width:1.75}.nav-item.active .ic{color:var(--brand-signature)}
