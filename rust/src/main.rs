@@ -27,6 +27,7 @@ mod traffic;
 mod vpngate;
 mod proxy;
 mod ads;
+mod metrics;
 mod storage;
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -1075,15 +1076,202 @@ fn users_path(root: &Path) -> PathBuf {
     if let Ok(p) = std::env::var("GAK_USERS_FILE") { return PathBuf::from(p); }
     root.parent().map(|d| d.join("users.json")).unwrap_or_else(|| root.join("users.json"))
 }
-// Scale cache: parsing a 1M-user users.json on every token check /
-// list request is the bottleneck. Cache the parsed vec plus
-// token-hash and name indexes, keyed by (path, len, mtime); any
-// external rewrite (engine-sync) changes len/mtime and reloads.
-struct UsersCache { path: PathBuf, len: u64, mtime: std::time::SystemTime,
-    users: Arc<Vec<helpers::J>>, by_token: Arc<HashMap<String, usize>>,
-    by_name: Arc<HashMap<String, usize>> }
+
+// ---- Scale path (1M users must not crash) ----
+// Read path never builds a JSON tree: a chunked streaming scanner
+// (fixed 8 KiB buffer) extracts compact records, cached by
+// (path,len,mtime) with a token-hash index for O(1) lookup.
+// List responses are paginated (default 1000, max 10000).
+#[derive(Clone)]
+struct UserRec { name: Box<str>, uuid: Box<str>, token: [u8;32],
+    token_raw: Box<str>, has_token: bool, volume_gb: f64,
+    used_bytes: f64, up_bytes: f64, down_bytes: f64,
+    expiry_unix: f64, disabled: bool }
+struct UsersSnap { recs: Arc<Vec<UserRec>>,
+    by_token: Arc<HashMap<[u8;32], u32>>,
+    by_token_raw: Arc<HashMap<Box<str>, u32>> }
+struct UsersCache { path: PathBuf, len: u64,
+    mtime: std::time::SystemTime, snap: UsersSnap }
 static USERS_CACHE: Mutex<Option<UsersCache>> = Mutex::new(None);
-fn load_users_cached(root: &Path) -> Result<UsersCacheSnapshot, String> {
+fn hex32(s: &str) -> Option<[u8;32]> {
+    let b = s.as_bytes(); if b.len() != 64 { return None; }
+    let v = |c: u8| match c { b'0'..=b'9' => Some(c-b'0'),
+        b'a'..=b'f' => Some(c-b'a'+10), b'A'..=b'F' => Some(c-b'A'+10),
+        _ => None };
+    let mut o = [0u8;32];
+    for i in 0..32 { o[i] = (v(b[2*i])? << 4) | v(b[2*i+1])?; }
+    Some(o)
+}
+struct Scan { r: std::io::BufReader<std::fs::File>, peeked: Option<u8> }
+impl Scan {
+    fn next(&mut self) -> Option<u8> {
+        if let Some(b) = self.peeked.take() { return Some(b); }
+        let mut b = [0u8;1];
+        match self.r.read(&mut b) { Ok(1) => Some(b[0]), _ => None }
+    }
+    fn peek(&mut self) -> Option<u8> {
+        if self.peeked.is_none() { self.peeked = self.next(); }
+        self.peeked
+    }
+    fn ws(&mut self) { while matches!(self.peek(), Some(b' '|b'\t'|b'\n'|b'\r')) { self.next(); } }
+    fn expect(&mut self, c: u8) -> Result<(), String> {
+        self.ws(); if self.next() == Some(c) { Ok(()) }
+        else { Err(format!("users json: expected {}", c as char)) }
+    }
+    fn string(&mut self) -> Result<String, String> {
+        self.ws(); if self.next() != Some(b'"') { return Err("users json: string".into()); }
+        let mut out: Vec<u8> = Vec::new();
+        loop { match self.next() {
+            None => return Err("users json: unterminated string".into()),
+            Some(b'"') => break,
+            Some(b'\\') => match self.next() {
+                Some(b'n') => out.push(b'\n'), Some(b't') => out.push(b'\t'),
+                Some(b'r') => out.push(b'\r'), Some(b'b') => out.push(8),
+                Some(b'f') => out.push(12), Some(b'/') => out.push(b'/'),
+                Some(b'\\') => out.push(b'\\'), Some(b'"') => out.push(b'"'),
+                Some(b'u') => {
+                    let h = self.hex4()?; let mut cp = h as u32;
+                    if (0xd800..0xdc00).contains(&cp)
+                        && self.next() == Some(b'\\') && self.next() == Some(b'u') {
+                        let lo = self.hex4()? as u32;
+                        cp = 0x10000 + ((cp-0xd800)<<10) + lo.saturating_sub(0xdc00);
+                    }
+                    let mut buf = [0u8;4];
+                    out.extend_from_slice(char::from_u32(cp).unwrap_or('\u{fffd}')
+                        .encode_utf8(&mut buf).as_bytes());
+                }
+                _ => return Err("users json: bad escape".into()),
+            },
+            Some(b) => out.push(b),
+        } }
+        String::from_utf8(out).map_err(|_| "users json: utf8".to_string())
+    }
+    fn hex4(&mut self) -> Result<u16, String> {
+        let mut v = 0u16;
+        for _ in 0..4 { let c = self.next().ok_or("users json: \\u")?;
+            let d = match c { b'0'..=b'9' => c-b'0', b'a'..=b'f' => c-b'a'+10,
+                b'A'..=b'F' => c-b'A'+10, _ => return Err("users json: \\u".into()) };
+            v = (v<<4) | d as u16; }
+        Ok(v)
+    }
+    fn literal(&mut self, lit: &str) -> Result<(), String> {
+        for &c in lit.as_bytes() { if self.next() != Some(c) {
+            return Err("users json: literal".into()); } }
+        Ok(())
+    }
+    fn skip(&mut self, depth: u32) -> Result<(), String> {
+        if depth > 64 { return Err("users json: too deep".into()); }
+        self.ws();
+        match self.peek() {
+            Some(b'"') => { self.string()?; }
+            Some(b'{') => { self.next(); self.ws();
+                if self.peek() == Some(b'}') { self.next(); return Ok(()); }
+                loop { self.string()?; self.expect(b':')?; self.skip(depth+1)?;
+                    self.ws(); match self.next() { Some(b',') => {},
+                        Some(b'}') => break, _ => return Err("users json: }".into()) } } }
+            Some(b'[') => { self.next(); self.ws();
+                if self.peek() == Some(b']') { self.next(); return Ok(()); }
+                loop { self.skip(depth+1)?; self.ws();
+                    match self.next() { Some(b',') => {},
+                        Some(b']') => break, _ => return Err("users json: ]".into()) } } }
+            Some(b't') => self.literal("true")?,
+            Some(b'f') => self.literal("false")?,
+            Some(b'n') => self.literal("null")?,
+            Some(_) => { self.number()?; }
+            None => return Err("users json: eof".into()),
+        }
+        Ok(())
+    }
+    fn number(&mut self) -> Result<f64, String> {
+        self.ws(); let mut t = String::new();
+        while matches!(self.peek(), Some(c) if c.is_ascii_digit()
+            || matches!(c, b'-'|b'+'|b'.'|b'e'|b'E')) {
+            t.push(self.next().unwrap() as char); }
+        t.parse::<f64>().map_err(|_| "users json: number".to_string())
+    }
+    fn boolean(&mut self) -> Result<bool, String> {
+        self.ws();
+        match self.peek() { Some(b't') => { self.literal("true")?; Ok(true) }
+            Some(b'f') => { self.literal("false")?; Ok(false) }
+            _ => { self.skip(0)?; Ok(false) } }
+    }
+    fn user(&mut self) -> Result<UserRec, String> {
+        self.expect(b'{')?;
+        let mut u = UserRec { name: "".into(), uuid: "".into(), token: [0;32],
+            token_raw: "".into(), has_token: false, volume_gb: 0.0,
+            used_bytes: 0.0, up_bytes: 0.0, down_bytes: 0.0,
+            expiry_unix: 0.0, disabled: false };
+        self.ws();
+        if self.peek() == Some(b'}') { self.next(); return Ok(u); }
+        loop {
+            let k = self.string()?; self.expect(b':')?;
+            match k.as_str() {
+                "name" => u.name = self.string()?.into_boxed_str(),
+                "uuid" => u.uuid = self.string()?.into_boxed_str(),
+                "token_sha256" => { let t = self.string()?;
+                    u.has_token = true;
+                    match hex32(&t) { Some(h) => u.token = h,
+                        None => u.token_raw = t.into_boxed_str() } }
+                "volume_gb" => u.volume_gb = self.number().unwrap_or(0.0),
+                "used_bytes" => u.used_bytes = self.number().unwrap_or(0.0),
+                "up_bytes" => u.up_bytes = self.number().unwrap_or(0.0),
+                "down_bytes" => u.down_bytes = self.number().unwrap_or(0.0),
+                "expiry_unix" => u.expiry_unix = self.number().unwrap_or(0.0),
+                "disabled" => u.disabled = self.boolean()?,
+                _ => self.skip(0)?,
+            }
+            self.ws();
+            match self.next() { Some(b',') => {}, Some(b'}') => break,
+                _ => return Err("users json: user }".into()) }
+        }
+        Ok(u)
+    }
+}
+fn stream_users(path: &Path) -> Result<Vec<UserRec>, String> {
+    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut sc = Scan { r: std::io::BufReader::with_capacity(65536, f),
+        peeked: None };
+    sc.expect(b'{')?;
+    let mut users: Option<Vec<UserRec>> = None;
+    sc.ws();
+    if sc.peek() != Some(b'}') {
+        loop {
+            let k = sc.string()?; sc.expect(b':')?;
+            if k == "users" {
+                sc.expect(b'[')?;
+                // Reserve from file size (~200B/user) capped: avoids
+                // repeated doubling copies at 1M without over-alloc.
+                let est = std::fs::metadata(path).map(|m| (m.len()/160) as usize)
+                    .unwrap_or(0).min(2_000_000);
+                let mut v = Vec::with_capacity(est);
+                sc.ws();
+                if sc.peek() == Some(b']') { sc.next(); }
+                else { loop { v.push(sc.user()?); sc.ws();
+                    match sc.next() { Some(b',') => {},
+                        Some(b']') => break,
+                        _ => return Err("users json: ]".into()) } } }
+                users = Some(v);
+            } else { sc.skip(0)?; }
+            sc.ws();
+            match sc.next() { Some(b',') => {}, Some(b'}') => break,
+                _ => return Err("users json: top }".into()) }
+        }
+    }
+    let users = users.ok_or("users file: missing users[] array")?;
+    if users.iter().any(|u| u.name.is_empty()) {
+        return Err("users file: entry with empty name".into()); }
+    // Exact duplicate check by sorting indices (no extra strings).
+    let mut idx: Vec<u32> = (0..users.len() as u32).collect();
+    idx.sort_unstable_by(|&a, &b| users[a as usize].name.cmp(&users[b as usize].name));
+    if idx.windows(2).any(|w| users[w[0] as usize].name == users[w[1] as usize].name) {
+        return Err("users file: duplicate user name".into()); }
+    idx.retain(|&i| !users[i as usize].uuid.is_empty());
+    idx.sort_unstable_by(|&a, &b| users[a as usize].uuid.cmp(&users[b as usize].uuid));
+    if idx.windows(2).any(|w| users[w[0] as usize].uuid == users[w[1] as usize].uuid) {
+        return Err("users file: duplicate uuid".into()); }
+    Ok(users)
+}
+fn load_users_snap(root: &Path) -> Result<UsersSnap, String> {
     let path = users_path(root);
     let meta = std::fs::metadata(&path).ok();
     let (len, mtime) = meta.as_ref().map(|m| (m.len(),
@@ -1092,28 +1280,58 @@ fn load_users_cached(root: &Path) -> Result<UsersCacheSnapshot, String> {
     if let Ok(g) = USERS_CACHE.lock() {
         if let Some(c) = g.as_ref() {
             if c.path == path && c.len == len && c.mtime == mtime {
-                return Ok(UsersCacheSnapshot { users: c.users.clone(),
-                    by_token: c.by_token.clone(), by_name: c.by_name.clone() });
+                return Ok(UsersSnap { recs: c.snap.recs.clone(),
+                    by_token: c.snap.by_token.clone(),
+                    by_token_raw: c.snap.by_token_raw.clone() });
             }
         }
     }
-    let users = load_users_checked(root)?;
-    let mut by_token = HashMap::with_capacity(users.len());
-    let mut by_name = HashMap::with_capacity(users.len());
-    for (i, u) in users.iter().enumerate() {
-        if let Some(t) = u.get("token_sha256") { by_token.insert(t.as_str().to_string(), i); }
-        if let Some(n) = u.get("name") { by_name.insert(n.as_str().to_string(), i); }
+    let recs = if meta.is_none() {
+        if let Some(q) = helpers::users_recovery_required(&path) {
+            return Err(format!("users file missing but quarantined corrupt copy exists at {} — recovery required, refusing to start empty", q.display()));
+        }
+        Vec::new()
+    } else {
+        match stream_users(&path) {
+            Ok(u) => u,
+            Err(e) => {
+                let q = path.with_extension(format!("json.corrupt.{}",
+                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs()).unwrap_or(0)));
+                let _ = std::fs::rename(&path, &q);
+                return Err(format!("users file corrupt ({e}); quarantined to {}", q.display()));
+            }
+        }
+    };
+    let mut by_token = HashMap::with_capacity(recs.len());
+    let mut by_token_raw: HashMap<Box<str>, u32> = HashMap::new();
+    for (i, u) in recs.iter().enumerate() {
+        if u.has_token && u.token_raw.is_empty() {
+            by_token.insert(u.token, i as u32);
+        } else if u.has_token {
+            by_token_raw.insert(u.token_raw.clone(), i as u32);
+        }
     }
-    let snap = UsersCacheSnapshot { users: Arc::new(users),
-        by_token: Arc::new(by_token), by_name: Arc::new(by_name) };
+    let snap = UsersSnap { recs: Arc::new(recs),
+        by_token: Arc::new(by_token), by_token_raw: Arc::new(by_token_raw) };
     if let Ok(mut g) = USERS_CACHE.lock() {
-        *g = Some(UsersCache { path, len, mtime, users: snap.users.clone(),
-            by_token: snap.by_token.clone(), by_name: snap.by_name.clone() });
+        *g = Some(UsersCache { path, len, mtime, snap: UsersSnap {
+            recs: snap.recs.clone(), by_token: snap.by_token.clone(),
+            by_token_raw: snap.by_token_raw.clone() } });
     }
     Ok(snap)
 }
-struct UsersCacheSnapshot { users: Arc<Vec<helpers::J>>,
-    by_token: Arc<HashMap<String, usize>>, by_name: Arc<HashMap<String, usize>> }
+fn rec_public(u: &UserRec) -> helpers::J {
+    helpers::obj(vec![
+        ("name", helpers::J::s(&u.name)),
+        ("volume_gb", helpers::J::Num(u.volume_gb)),
+        ("used_bytes", helpers::J::Num(u.used_bytes)),
+        ("up_bytes", helpers::J::Num(u.up_bytes)),
+        ("down_bytes", helpers::J::Num(u.down_bytes)),
+        ("expiry_unix", helpers::J::Num(u.expiry_unix)),
+        ("disabled", helpers::J::Bool(u.disabled)),
+    ])
+}
 /// Corrupt user storage must never be silently treated as "no users"
 /// (the next store would erase every account). On parse failure the
 /// file is quarantined aside and an error is returned.
@@ -1147,9 +1365,25 @@ fn load_users_checked(root: &Path) -> Result<Vec<helpers::J>, String> {
 fn store_users(root: &Path, users: &[helpers::J]) -> Result<(), String> {
     let path = users_path(root);
     if let Some(dir) = path.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
-    let body = helpers::obj(vec![("users", helpers::J::Arr(users.to_vec()))]).render();
+    // Streaming write: never clone/render the whole DB in memory.
     let tmp = path.with_extension(format!("json.tmp.{}-{}", std::process::id(), crypto::token_urlsafe(6)));
-    helpers::write_secret_file(&tmp, &body)?;
+    {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
+        let f = opts.open(&tmp).map_err(|e| e.to_string())?;
+        let mut w = std::io::BufWriter::with_capacity(65536, f);
+        let staged = (|| -> Result<(), String> {
+            w.write_all(b"{\"users\":[ ").map_err(|e| e.to_string())?;
+            for (i, u) in users.iter().enumerate() {
+                if i > 0 { w.write_all(b",").map_err(|e| e.to_string())?; }
+                w.write_all(u.render().as_bytes()).map_err(|e| e.to_string())?;
+            }
+            w.write_all(b"]}").map_err(|e| e.to_string())?;
+            w.flush().map_err(|e| e.to_string())
+        })();
+        if let Err(e) = staged { let _ = std::fs::remove_file(&tmp); return Err(e); }
+    }
     std::fs::rename(&tmp, &path).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })?;
     if let Ok(mut g) = USERS_CACHE.lock() { *g = None; }
     Ok(())
@@ -1183,15 +1417,17 @@ fn user_by_token(root: &Path, tok: &str) -> Option<helpers::J> {
                  cap <= 0.0 || u.get("used_bytes").map(|v| v.as_f64()).unwrap_or(0.0)
                      < cap * 1073741824.0 } });
     }
-    let snap = load_users_cached(root).ok()?;
-    let u = snap.by_token.get(&hash).map(|&i| &snap.users[i])?;
-    Some(u.clone()).filter(|u| {
-            !u.get("disabled").map(|v| v.as_bool()).unwrap_or(false)
-            && !user_expired(u)
-            && { let cap = u.get("volume_gb").map(|v| v.as_f64()).unwrap_or(0.0);
-                 cap <= 0.0 || u.get("used_bytes").map(|v| v.as_f64()).unwrap_or(0.0)
-                     < cap * 1073741824.0 }
-    })
+    let snap = load_users_snap(root).ok()?;
+    let idx = hex32(&hash).and_then(|h| snap.by_token.get(&h).copied())
+        .or_else(|| snap.by_token_raw.get(hash.as_str()).copied())?;
+    let u = &snap.recs[idx as usize];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if u.disabled || (u.expiry_unix > 0.0 && (u.expiry_unix as u64) < now)
+        || (u.volume_gb > 0.0 && u.used_bytes >= u.volume_gb * 1073741824.0) {
+        return None;
+    }
+    Some(rec_public(u))
 }
 fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, (u16, String)> {
     if storage::mode(&users_path(root)) == storage::Mode::Sqlite {
@@ -1204,15 +1440,15 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
     let (path, query) = match path.split_once('?') {
         Some((p, q)) => (p, q), None => (path, "") };
     if method == "GET" && path == "/api/users" {
-        let snap = load_users_cached(root).map_err(|e| (500u16, e))?;
+        let snap = load_users_snap(root).map_err(|e| (500u16, e))?;
         let qnum = |k: &str, d: usize| query.split('&').find_map(|kv| {
             kv.split_once('=').filter(|(a, _)| *a == k)
                 .and_then(|(_, v)| v.parse::<usize>().ok()) }).unwrap_or(d);
-        let total = snap.users.len();
+        let total = snap.recs.len();
         let offset = qnum("offset", 0).min(total);
         let limit = qnum("limit", 1000).clamp(1, 10000);
-        let page: Vec<_> = snap.users[offset..(offset + limit).min(total)]
-            .iter().map(user_public).collect();
+        let end = (offset + limit).min(total);
+        let page: Vec<_> = snap.recs[offset..end].iter().map(rec_public).collect();
         return Ok(helpers::obj(vec![
             ("users", helpers::J::Arr(page)),
             ("total", helpers::J::Num(total as f64)),
@@ -1505,14 +1741,23 @@ fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
     let workers = std::env::var("GAK_WORKERS").ok().and_then(|v| v.parse::<usize>().ok())
         .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get().min(4)).unwrap_or(2))
         .clamp(1, 8);
-    let (tx, rx) = mpsc::sync_channel::<TcpStream>(128);
+    // Explicit connection cap: queue beyond this sheds with 503 +
+    // Retry-After instead of growing RAM/threads (backpressure).
+    let queue_cap = std::env::var("GAK_QUEUE").ok().and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(128).clamp(8, 1024);
+    metrics::WORKERS.store(workers as u64, std::sync::atomic::Ordering::Relaxed);
+    metrics::QUEUE_CAP.store(queue_cap as u64, std::sync::atomic::Ordering::Relaxed);
+    let (tx, rx) = mpsc::sync_channel::<TcpStream>(queue_cap);
     let rx = Arc::new(Mutex::new(rx));
     for _ in 0..workers { // fixed pool: no thread spawn / stack churn per request
         let (rx, root, cache, token) = (rx.clone(), root.clone(), cache.clone(), token.clone());
         std::thread::spawn(move || loop {
             let stream = { rx.lock().unwrap().recv() };
             match stream {
-                Ok(mut s) => { let peer = s.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default(); let _ = handle(&mut s, &root, &cache, &token, &peer); }
+                Ok(mut s) => { let peer = s.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+                    metrics::begin(); let t0 = Instant::now();
+                    let _ = handle(&mut s, &root, &cache, &token, &peer);
+                    metrics::finish(t0.elapsed().as_micros() as u64); }
                 Err(_) => break,
             }
         });
@@ -1524,7 +1769,8 @@ fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
             let _ = s.set_write_timeout(Some(Duration::from_secs(10)));
             if let Err(e) = tx.try_send(s) { // queue full: shed load, never grow RAM
                 let mut s = match e { mpsc::TrySendError::Full(s) | mpsc::TrySendError::Disconnected(s) => s };
-                let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy");
+                metrics::shed();
+                let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy");
             }
         }
     }
@@ -1800,6 +2046,9 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                 ("500 Internal Server Error", "application/json", Arc::new(m.into_bytes()), "no-store")
             }
         }
+    } else if path == "/api/metrics" {
+        let up = START.get().map(|t| t.elapsed().as_secs()).unwrap_or(0);
+        ("200 OK", "application/json", Arc::new(metrics::json(up).into_bytes()), "no-store")
     } else if path == "/api/system" {
         ("200 OK", "application/json", Arc::new(system_json().into_bytes()), "no-store")
     } else if path == "/api/health" {
@@ -2156,6 +2405,40 @@ mod tests {
         assert!(session_valid(&tok));
         revoke_session(&tok);
         assert!(!session_valid(&tok));
+    }
+
+    #[test] fn users_pagination_and_token_index() {
+        let dir = std::env::temp_dir().join(format!("gg-users-page-{}-{}",
+            std::process::id(), crypto::token_urlsafe(4)));
+        let root = dir.join("ui");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut body = String::from("{\"users\":[");
+        for i in 0..2500 {
+            if i > 0 { body.push(','); }
+            body.push_str(&format!("{{\"name\":\"u{i}\",\"token_sha256\":\"{}\",\"volume_gb\":0,\"used_bytes\":{i},\"expiry_unix\":0,\"disabled\":false,\"uuid\":\"uuid-{i}\",\"extra\":{{\"nested\":[1,2]}}}}",
+                crypto::sha256_hex(format!("tok{i}").as_bytes())));
+        }
+        body.push_str("]}");
+        std::fs::write(dir.join("users.json"), &body).unwrap();
+        let page = users_api(&root, "GET", "/api/users?offset=2490&limit=5", "").unwrap();
+        assert!(page.contains("\"total\":2500"), "{page}");
+        assert!(page.contains("\"name\":\"u2494\"") && !page.contains("\"name\":\"u2495\""), "{page}");
+        // Default page is bounded, never the whole DB.
+        let def = users_api(&root, "GET", "/api/users", "").unwrap();
+        assert!(def.contains("\"limit\":1000") && !def.contains("\"name\":\"u1500\""));
+        // O(1) token index finds the last user; wrong token does not.
+        assert!(user_by_token(&root, "tok2499").is_some());
+        assert!(user_by_token(&root, "tok9999").is_none());
+        // External rewrite (engine-sync) invalidates by len/mtime.
+        std::fs::write(dir.join("users.json"),
+            "{\"users\":[{\"name\":\"solo\",\"token_sha256\":\"x\",\"uuid\":\"u1\"}]}").unwrap();
+        let after = users_api(&root, "GET", "/api/users", "").unwrap();
+        assert!(after.contains("\"total\":1") && after.contains("solo"), "{after}");
+        // Duplicate names are rejected by the streaming loader.
+        std::fs::write(dir.join("users.json"),
+            "{\"users\":[{\"name\":\"a\"},{\"name\":\"a\"}]}").unwrap();
+        assert!(load_users_snap(&root).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test] fn corrupt_users_quarantined() {
         let dir = std::env::temp_dir().join(format!("gg-corrupt-test-{}", std::process::id()));

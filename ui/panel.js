@@ -650,7 +650,7 @@ function chartsSection() {
       const users = u.users || [], configs = c.configs || [];
       const usedGb = users.reduce((a, x) => a + (x.used_bytes || 0), 0) / 1073741824;
       const countries = new Set(configs.map((x) => x.country)).size;
-      stats.textContent = `کاربران: ${number.format(users.length)} · مصرف کل: ${number.format(usedGb)} GB · کانفیگ: ${number.format(configs.length)} · کشور: ${number.format(countries)}`;
+      stats.textContent = `کاربران: ${number.format(u.total ?? users.length)} · مصرف کل: ${number.format(usedGb)} GB · کانفیگ: ${number.format(configs.length)} · کشور: ${number.format(countries)}`;
       bars.replaceChildren();
       const top = [...users].sort((a, b) => (b.used_bytes || 0) - (a.used_bytes || 0)).slice(0, 8);
       const max = Math.max(0, ...top.map((x) => (x.used_bytes || 0) / 1073741824));
