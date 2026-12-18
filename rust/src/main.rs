@@ -1074,9 +1074,45 @@ fn users_path(root: &Path) -> PathBuf {
     if let Ok(p) = std::env::var("GAK_USERS_FILE") { return PathBuf::from(p); }
     root.parent().map(|d| d.join("users.json")).unwrap_or_else(|| root.join("users.json"))
 }
-fn load_users(root: &Path) -> Vec<helpers::J> {
-    load_users_checked(root).unwrap_or_default()
+// Scale cache: parsing a 1M-user users.json on every token check /
+// list request is the bottleneck. Cache the parsed vec plus
+// token-hash and name indexes, keyed by (path, len, mtime); any
+// external rewrite (engine-sync) changes len/mtime and reloads.
+struct UsersCache { path: PathBuf, len: u64, mtime: std::time::SystemTime,
+    users: Arc<Vec<helpers::J>>, by_token: Arc<HashMap<String, usize>>,
+    by_name: Arc<HashMap<String, usize>> }
+static USERS_CACHE: Mutex<Option<UsersCache>> = Mutex::new(None);
+fn load_users_cached(root: &Path) -> Result<UsersCacheSnapshot, String> {
+    let path = users_path(root);
+    let meta = std::fs::metadata(&path).ok();
+    let (len, mtime) = meta.as_ref().map(|m| (m.len(),
+        m.modified().unwrap_or(std::time::UNIX_EPOCH)))
+        .unwrap_or((0, std::time::UNIX_EPOCH));
+    if let Ok(g) = USERS_CACHE.lock() {
+        if let Some(c) = g.as_ref() {
+            if c.path == path && c.len == len && c.mtime == mtime {
+                return Ok(UsersCacheSnapshot { users: c.users.clone(),
+                    by_token: c.by_token.clone(), by_name: c.by_name.clone() });
+            }
+        }
+    }
+    let users = load_users_checked(root)?;
+    let mut by_token = HashMap::with_capacity(users.len());
+    let mut by_name = HashMap::with_capacity(users.len());
+    for (i, u) in users.iter().enumerate() {
+        if let Some(t) = u.get("token_sha256") { by_token.insert(t.as_str().to_string(), i); }
+        if let Some(n) = u.get("name") { by_name.insert(n.as_str().to_string(), i); }
+    }
+    let snap = UsersCacheSnapshot { users: Arc::new(users),
+        by_token: Arc::new(by_token), by_name: Arc::new(by_name) };
+    if let Ok(mut g) = USERS_CACHE.lock() {
+        *g = Some(UsersCache { path, len, mtime, users: snap.users.clone(),
+            by_token: snap.by_token.clone(), by_name: snap.by_name.clone() });
+    }
+    Ok(snap)
 }
+struct UsersCacheSnapshot { users: Arc<Vec<helpers::J>>,
+    by_token: Arc<HashMap<String, usize>>, by_name: Arc<HashMap<String, usize>> }
 /// Corrupt user storage must never be silently treated as "no users"
 /// (the next store would erase every account). On parse failure the
 /// file is quarantined aside and an error is returned.
@@ -1113,7 +1149,9 @@ fn store_users(root: &Path, users: &[helpers::J]) -> Result<(), String> {
     let body = helpers::obj(vec![("users", helpers::J::Arr(users.to_vec()))]).render();
     let tmp = path.with_extension(format!("json.tmp.{}-{}", std::process::id(), crypto::token_urlsafe(6)));
     helpers::write_secret_file(&tmp, &body)?;
-    std::fs::rename(&tmp, &path).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })
+    std::fs::rename(&tmp, &path).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })?;
+    if let Ok(mut g) = USERS_CACHE.lock() { *g = None; }
+    Ok(())
 }
 fn user_public(u: &helpers::J) -> helpers::J {
     helpers::obj(vec![
@@ -1134,9 +1172,10 @@ fn user_expired(u: &helpers::J) -> bool {
 fn user_by_token(root: &Path, tok: &str) -> Option<helpers::J> {
     if tok.is_empty() { return None; }
     let hash = crypto::sha256_hex(tok.as_bytes());
-    load_users(root).into_iter().find(|u| {
-        u.get("token_sha256").map(|v| ct_eq(v.as_str(), &hash)).unwrap_or(false)
-            && !u.get("disabled").map(|v| v.as_bool()).unwrap_or(false)
+    let snap = load_users_cached(root).ok()?;
+    let u = snap.by_token.get(&hash).map(|&i| &snap.users[i])?;
+    Some(u.clone()).filter(|u| {
+            !u.get("disabled").map(|v| v.as_bool()).unwrap_or(false)
             && !user_expired(u)
             && { let cap = u.get("volume_gb").map(|v| v.as_f64()).unwrap_or(0.0);
                  cap <= 0.0 || u.get("used_bytes").map(|v| v.as_f64()).unwrap_or(0.0)
@@ -1148,11 +1187,27 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
     // Cross-process lock: engine-sync rewrites the same file.
     let _file_lock = helpers::lock_file_for(&users_path(root))
         .map_err(|e| (503u16, e))?;
+    let (path, query) = match path.split_once('?') {
+        Some((p, q)) => (p, q), None => (path, "") };
+    if method == "GET" && path == "/api/users" {
+        let snap = load_users_cached(root).map_err(|e| (500u16, e))?;
+        let qnum = |k: &str, d: usize| query.split('&').find_map(|kv| {
+            kv.split_once('=').filter(|(a, _)| *a == k)
+                .and_then(|(_, v)| v.parse::<usize>().ok()) }).unwrap_or(d);
+        let total = snap.users.len();
+        let offset = qnum("offset", 0).min(total);
+        let limit = qnum("limit", 1000).clamp(1, 10000);
+        let page: Vec<_> = snap.users[offset..(offset + limit).min(total)]
+            .iter().map(user_public).collect();
+        return Ok(helpers::obj(vec![
+            ("users", helpers::J::Arr(page)),
+            ("total", helpers::J::Num(total as f64)),
+            ("offset", helpers::J::Num(offset as f64)),
+            ("limit", helpers::J::Num(limit as f64))]).render());
+    }
     let mut users = load_users_checked(root).map_err(|e| (500u16, e))?;
     let err = |m: &str| (400u16, m.to_string());
     match (method, path) {
-        ("GET", "/api/users") => Ok(helpers::obj(vec![
-            ("users", helpers::J::Arr(users.iter().map(user_public).collect()))]).render()),
         ("POST", "/api/users") => {
             let j = helpers::parse_json(body).map_err(|e| err(&e))?;
             let name = j.get("name").map(|v| v.as_str().trim().to_string()).unwrap_or_default();
@@ -1453,7 +1508,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
             ("415 Unsupported Media Type", "application/json",
              Arc::new(b"{\"error\":\"send Content-Type: application/json\"}".to_vec()), "no-store")
         } else {
-            match users_api(root, method, path, body) {
+            match users_api(root, method, req.split_whitespace().nth(1).unwrap_or(path), body) {
                 Ok(j) => {
                     // Saved != applied: if engine config regeneration
                     // fails, say so in the response instead of a bare
@@ -1892,6 +1947,9 @@ mod tests {
         assert!(user_by_token(&root, &tok).is_none(), "capped user must lose access");
         let list = users_api(&root, "GET", "/api/users", "").unwrap();
         assert!(!list.contains("token_sha256"), "hash must not leak: {list}");
+        assert!(list.contains("\"total\":1"), "{list}");
+        let page = users_api(&root, "GET", "/api/users?offset=1&limit=10", "").unwrap();
+        assert!(page.contains("\"users\":[]"), "{page}");
         users_api(&root, "POST", "/api/users/delete", "{\"name\":\"ali\"}").unwrap();
         assert!(users_api(&root, "GET", "/api/users", "").unwrap().contains("\"users\":[]"));
         let _ = std::fs::remove_dir_all(&dir);
