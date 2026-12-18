@@ -87,7 +87,7 @@ jobs:
         run: sudo bash tests/install-matrix.sh root
       - name: Install matrix (noroot)
         if: matrix.mode == 'noroot'
-          run: bash tests/install-matrix.sh noroot
+        run: bash tests/install-matrix.sh noroot
 
     compat:
       name: compat (${{ matrix.target }})
