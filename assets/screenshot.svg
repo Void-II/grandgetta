@@ -1,11 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675">
-<rect width="1200" height="675" fill="#0d1117"/>
-<rect x="60" y="60" width="1080" height="555" rx="24" fill="#161b22" stroke="#30363d" stroke-width="2"/>
-<text x="100" y="145" font-family="sans-serif" font-size="54" font-weight="bold" fill="#e6edf3">Grandgetta</text>
-<text x="100" y="195" font-family="sans-serif" font-size="30" fill="#8b949e">Fully free, smart, multilayer proxy/VPN panel</text>
-<g font-family="sans-serif" font-size="24">
-<rect x="100" y="240" width="1000" height="62" rx="12" fill="#0d1117" stroke="#30363d"/><text x="130" y="280" fill="#58a6ff">Core</text><text x="330" y="280" fill="#e6edf3">Rust · low RAM · zero dependencies</text>
-<rect x="100" y="318" width="1000" height="62" rx="12" fill="#0d1117" stroke="#30363d"/><text x="130" y="358" fill="#58a6ff">Configs</text><text x="330" y="358" fill="#e6edf3">15 auto-switching · health-checked</text>
-<rect x="100" y="396" width="1000" height="62" rx="12" fill="#0d1117" stroke="#30363d"/><text x="130" y="436" fill="#58a6ff">Privacy</text><text x="330" y="436" fill="#e6edf3">Encrypted inbounds · DoH/DoT · no-log by default</text>
-<rect x="100" y="474" width="1000" height="62" rx="12" fill="#0d1117" stroke="#30363d"/><text x="130" y="514" fill="#58a6ff">Install</text><text x="330" y="514" fill="#e6edf3">One command · weak / no-root servers</text>
-</g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675" role="img" aria-labelledby="title desc">
+<title id="title">Grandgetta dashboard</title><desc id="desc">A lightweight Rust VPN panel with the Grandgetta cube mark, routes, users and honest service health.</desc>
+<rect width="1200" height="675" fill="#F3F5EF"/>
+<rect x="54" y="46" width="1092" height="583" rx="28" fill="#FFFFFF" stroke="#D8DFCE"/>
+<path d="M54 74a28 28 0 0 1 28-28h196v583H82a28 28 0 0 1-28-28Z" fill="#173F3B"/>
+<defs><mask id="hole"><rect width="512" height="512" fill="#fff"/><circle cx="256" cy="282" r="64" fill="#000"/></mask></defs>
+<g transform="translate(92 70) scale(.13)"><g mask="url(#hole)"><polygon points="256,40 452,153 256,266 60,153" fill="#789A87"/><polygon points="60,153 256,266 256,472 60,359" fill="#2E5B54"/><polygon points="452,153 256,266 256,472 452,359" fill="#173F3B"/></g><path d="M256 218a64 64 0 1 0 64 64" fill="none" stroke="#D6E66A" stroke-width="30"/><circle cx="342" cy="282" r="22" fill="#F3F5EF"/></g>
+<text x="92" y="172" font-family="Inter,Arial,sans-serif" font-size="26" font-weight="700" fill="#FFFFFF">Grandgetta</text>
+<text x="92" y="198" font-family="Inter,Arial,sans-serif" font-size="13.5" fill="#A9C2B2">Beyond the ordinary.</text>
+<g font-family="Inter,Arial,sans-serif" font-size="17">
+<rect x="82" y="228" width="168" height="46" rx="13" fill="#D6E66A" fill-opacity=".16"/><text x="112" y="257" fill="#D6E66A" font-weight="700">Dashboard</text>
+<text x="112" y="306" fill="#C9D8CC">Users</text><text x="112" y="354" fill="#C9D8CC">Routes</text><text x="112" y="402" fill="#C9D8CC">Residential IP</text><text x="112" y="450" fill="#C9D8CC">Proxy</text><text x="112" y="498" fill="#C9D8CC">Settings</text>
+</g>
+<g fill="none" stroke="#D6E66A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="90" y="242" width="7" height="7" rx="2"/><rect x="100" y="242" width="7" height="7" rx="2"/><rect x="90" y="252" width="7" height="7" rx="2"/><rect x="100" y="252" width="7" height="7" rx="2"/></g>
+<text x="330" y="112" font-family="Inter,Arial,sans-serif" font-size="34" font-weight="750" fill="#202A27">Your network, clearly managed.</text>
+<text x="330" y="148" font-family="Inter,Arial,sans-serif" font-size="18" fill="#546E5F">A free, lightweight Rust panel for modest servers — including no-root installs.</text>
+<rect x="330" y="182" width="760" height="150" rx="22" fill="#173F3B"/>
+<circle cx="986" cy="257" r="52" fill="none" stroke="#FFFFFF" stroke-opacity=".18" stroke-width="13"/><path d="M986 205a52 52 0 0 1 45 78" fill="none" stroke="#D6E66A" stroke-width="13" stroke-linecap="round"/>
+<text x="986" y="266" text-anchor="middle" font-family="Inter,Arial,sans-serif" font-size="25" font-weight="750" fill="#FFFFFF">OK</text>
+<circle cx="372" cy="224" r="7" fill="#D6E66A"/><text x="392" y="233" font-family="Inter,Arial,sans-serif" font-size="27" font-weight="750" fill="#FFFFFF">Service health, honestly shown</text>
+<text x="372" y="268" font-family="Inter,Arial,sans-serif" font-size="17" fill="#B9CCC0">Panel, engine and DNS are checked separately.</text>
+<g font-family="Inter,Arial,sans-serif"><rect x="372" y="290" width="118" height="28" rx="14" fill="#FFFFFF" fill-opacity=".12"/><text x="390" y="309" font-size="14" fill="#E7F0E4">15 routes</text><rect x="502" y="290" width="132" height="28" rx="14" fill="#FFFFFF" fill-opacity=".12"/><text x="520" y="309" font-size="14" fill="#E7F0E4">Rust core</text><rect x="646" y="290" width="150" height="28" rx="14" fill="#FFFFFF" fill-opacity=".12"/><text x="664" y="309" font-size="14" fill="#E7F0E4">No-root mode</text></g>
+<g font-family="Inter,Arial,sans-serif"><rect x="330" y="360" width="238" height="118" rx="20" fill="#FFFFFF" stroke="#D8DFCE"/><rect x="591" y="360" width="238" height="118" rx="20" fill="#FFFFFF" stroke="#D8DFCE"/><rect x="852" y="360" width="238" height="118" rx="20" fill="#FFFFFF" stroke="#D8DFCE"/>
+<text x="358" y="402" font-size="15" fill="#546E5F">Users</text><text x="358" y="448" font-size="36" font-weight="750" fill="#202A27">Live</text>
+<text x="619" y="402" font-size="15" fill="#546E5F">Active routes</text><text x="619" y="448" font-size="36" font-weight="750" fill="#202A27">15</text>
+<text x="880" y="402" font-size="15" fill="#546E5F">Panel memory</text><text x="880" y="448" font-size="36" font-weight="750" fill="#202A27">~3 MB</text></g>
+<rect x="330" y="506" width="760" height="76" rx="20" fill="#EAF0E2" stroke="#D8DFCE"/>
+<path d="M374 544h72l24-30 38 58 28-28h438" fill="none" stroke="#173F3B" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="974" cy="544" r="8" fill="#D6E66A" stroke="#173F3B" stroke-width="3"/>
+</svg>
