@@ -347,6 +347,12 @@ grep -qF '/api/configs15' ui/panel.js && grep -qF '/api/system' ui/panel.js \
   && grep -qF 'data-preset="simple"' ui/panel-v27.css \
   && grep -qF 'getElementById("ads-slot")' ui/panel.js \
   && pass "v27 goal presets + auto runtime, no manual root switch" || fail "v27 goal/runtime restore"
+# Goal cards: bigger, per-goal exact-detail toggle, less text on mobile.
+grep -qF 'goal-detail-btn' ui/panel.js && grep -qF 'جزئیات دقیق' ui/panel.js \
+  && grep -qF 'minmax(240px,1fr)' ui/panel-v27.css \
+  && grep -qF '.goal-card span{display:none}' ui/panel-v27.css \
+  && grep -qF '.goal-overlay{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:18px;background:var(--bg)}' ui/panel-v27.css \
+  && pass "goal cards bigger + exact detail + less mobile text, no glass" || fail "goal card size/detail/mobile"
 # UI-remaining review fixes: zero chart bar stays 0%, charts reuse the
 # already-loaded state (no /api/users refetch+sort every 30s), login
 # dialog follows theme tokens, ad images send no referrer, site uses

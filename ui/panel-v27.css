@@ -231,13 +231,29 @@ html[data-theme="dark"] #vpngate a,html[data-theme="dark"] #proxy a{color:var(--
 .runtime-chip b{color:var(--ink)}
 .goal-overlay{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:18px;background:var(--bg)}
 .goal-overlay[hidden]{display:none}
-.goal-box{width:min(640px,100%);max-height:92vh;overflow:auto}
-.goal-box h2{font-size:21px;font-weight:700;margin-bottom:4px}
-.goal-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:16px 0}
-.goal-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:right;padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--surface2);transition:border-color .15s,transform .15s}
+.goal-box{width:min(880px,100%);max-height:94vh;overflow:auto;padding:28px}
+.goal-box h2{font-size:26px;font-weight:800;margin-bottom:6px}
+.goal-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin:20px 0}
+.goal-card{display:flex;flex-direction:column;align-items:stretch;gap:10px;text-align:right;padding:22px;border:1px solid var(--line);border-radius:16px;background:var(--surface2);transition:border-color .15s,transform .15s}
 .goal-card:hover{border-color:var(--brand-primary);transform:translateY(-2px)}
-.goal-card b{font-size:15px}
-.goal-card span{font-size:12.5px;color:var(--muted);line-height:1.6}
+.goal-pick{display:flex;flex-direction:column;align-items:flex-start;gap:8px;text-align:right;background:none;border:0;padding:0;cursor:pointer;color:inherit;font:inherit}
+.goal-card b{font-size:19px;font-weight:800}
+.goal-card span{font-size:14px;color:var(--muted);line-height:1.7}
+.goal-detail-btn{align-self:flex-start;background:none;border:1px solid var(--line);border-radius:999px;padding:6px 14px;font:inherit;font-size:13px;color:var(--brand-primary);cursor:pointer}
+.goal-detail-btn:hover{border-color:var(--brand-primary)}
+html[data-theme="dark"] .goal-detail-btn{color:var(--brand-signature)}
+html[data-theme="dark"] .goal-detail-btn:hover{border-color:var(--brand-signature)}
+.goal-detail{margin:0;padding-inline-start:18px;font-size:13.5px;line-height:1.9;color:var(--muted)}
+@media(max-width:640px){
+.goal-overlay{padding:10px}
+.goal-box{padding:18px}
+.goal-box h2{font-size:21px}
+.goal-box .card-sub{display:none}
+.goal-grid{grid-template-columns:1fr;gap:12px;margin:14px 0}
+.goal-card{padding:18px}
+.goal-card b{font-size:18px}
+.goal-card span{display:none}
+}
 /* simple preset (personal/team): no sales/commercial, calmer panel.
    Modules are preserved, only hidden until goal changes in Settings. */
 html[data-preset="simple"] [data-commercial],
