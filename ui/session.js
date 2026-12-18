@@ -15,8 +15,29 @@
   // fetch/sessionStorage/prompt on the global object.
   const hostFetch = (...args) =>
     global.fetch ? global.fetch(...args) : globalThis.fetch(...args);
-  const hostPrompt = (text) =>
-    global.prompt ? global.prompt(text) : globalThis.prompt(text);
+  // Dedicated in-page login dialog (no browser prompt()).
+  const hostPrompt = (text) => new Promise((resolve) => {
+    if (typeof document === "undefined") { resolve(null); return; }
+    let dlg = document.getElementById("gg-login");
+    if (!dlg) {
+      dlg = document.createElement("dialog"); dlg.id = "gg-login";
+      dlg.style.cssText = "border:1px solid #d8dfd2;border-radius:16px;padding:24px;max-width:min(92vw,380px);font-family:Inter,Vazirmatn,sans-serif;background:#F3F5EF;color:#202A27";
+      dlg.innerHTML = '<form method="dialog"><h2 style="margin:0 0 6px;font-size:19px">ورود به پنل Grandgetta</h2>' +
+        '<p style="margin:0 0 14px;color:#5b6a61;font-size:14px;line-height:1.9">توکن پنل را وارد کن.</p>' +
+        '<label style="display:block;font-size:13px;font-weight:600">توکن پنل<input id="gg-login-token" type="password" autocomplete="current-password" dir="ltr" style="display:block;width:100%;box-sizing:border-box;margin-top:6px;min-height:44px;border:1px solid #d8dfd2;border-radius:10px;padding:9px 12px;font:inherit"></label>' +
+        '<div style="display:flex;gap:10px;margin-top:16px"><button id="gg-login-ok" value="ok" style="flex:1;min-height:44px;border:0;border-radius:10px;background:#173F3B;color:#D6E66A;font:inherit;font-weight:700;cursor:pointer">ورود</button>' +
+        '<button id="gg-login-cancel" value="cancel" formnovalidate style="min-height:44px;border:1px solid #d8dfd2;border-radius:10px;background:#fff;font:inherit;cursor:pointer;padding:0 16px">لغو</button></div></form>';
+      document.body.append(dlg);
+    }
+    const input = dlg.querySelector("#gg-login-token");
+    input.value = "";
+    const done = (v) => { dlg.close(); resolve(v || null); };
+    dlg.querySelector("#gg-login-ok").onclick = (e) => { e.preventDefault(); done(input.value.trim()); };
+    dlg.querySelector("#gg-login-cancel").onclick = (e) => { e.preventDefault(); done(null); };
+    dlg.oncancel = () => resolve(null);
+    if (!dlg.open) dlg.showModal();
+    input.focus();
+  });
   const storage = () => global.sessionStorage || globalThis.sessionStorage;
 
   function get() {
@@ -44,7 +65,7 @@
     if (loginPromise) return loginPromise;
     let own;
     own = (async () => {
-      const entered = hostPrompt(promptText || "Panel token:");
+      const entered = await hostPrompt(promptText || "Panel token:");
       if (!entered) return null;
       let login;
       try {

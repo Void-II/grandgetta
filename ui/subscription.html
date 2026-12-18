@@ -3,6 +3,33 @@
 <link rel="stylesheet" href="/panel.css">
 <title>Grandgetta | اشتراک من</title>
 <link rel="stylesheet" href="/sub.css">
+  <style>
+/* beauty pass: brand hero, calmer hierarchy, no star CTA */
+body{background:radial-gradient(720px 340px at 85% -80px,var(--accent-soft),transparent 70%),var(--bg)}
+.sub-head .mark{box-shadow:0 6px 18px rgba(23,63,59,.28);border-radius:12px}
+.hero{background:linear-gradient(150deg,#1d4a44,var(--primary) 55%,#122f2c);
+ border-color:transparent;color:#F3F5EF;padding:26px;
+ box-shadow:0 14px 34px rgba(23,63,59,.30)}
+.hero .who b{font-size:18px}
+.hero .pill{background:rgba(214,230,106,.16);color:var(--sig)}
+.hero .big{color:#fff}.hero .big small{color:#B9CCC0}
+.hero .bar{background:rgba(255,255,255,.16)}
+.hero .bar i{background:linear-gradient(90deg,var(--soft),var(--sig))}
+.hero .chips .pill{background:rgba(255,255,255,.10);color:#E7F0E4;
+ border:1px solid rgba(255,255,255,.14);padding:3px 12px}
+.ring .track{stroke:rgba(255,255,255,.16)}
+.ring .arc{stroke:var(--sig);filter:drop-shadow(0 0 6px rgba(214,230,106,.45))}
+.ring text{fill:#fff}.ring .cap{fill:#B9CCC0}
+.stat{border-top:3px solid var(--accent-soft);transition:transform .18s,box-shadow .18s}
+.stat:hover{transform:translateY(-2px);box-shadow:0 10px 24px rgba(23,63,59,.12)}
+.stat .lbl{font-weight:600}
+.cfg-card{padding:20px}
+.row{transition:background .15s}
+.row .no{background:var(--accent-soft);color:var(--accent)}
+.note-line{text-align:center;max-width:560px;margin:18px auto 0}
+.row b{overflow-wrap:anywhere;min-width:0}.stat .val{overflow-wrap:anywhere;white-space:normal}.actions{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}.actions button{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--primary);color:#fff;padding:9px 18px;font:inherit;font-weight:700;cursor:pointer}.actions button.ghost{background:var(--surface);color:var(--ink)}#qr-box{max-width:220px;margin:10px auto}#qr-box svg{width:100%;height:auto;display:block;border-radius:12px}.guide{color:var(--muted);font-size:14px;line-height:2}.empty{color:var(--muted);padding:18px 2px;text-align:center}
+@media(max-width:640px){.hero{padding:20px}.stat:hover{transform:none}}
+</style>
 <main>
 <div data-ad-place="sub_title"></div>
 <div class="sub-head"><span class="mark">G</span><h1>اشتراک من</h1>
@@ -53,15 +80,16 @@
 <div class="sub" id="st-exp-sub">—</div></div>
 <div class="stat"><div class="lbl">سهم روزانه</div><div class="val" id="st-daily">—</div>
 <div class="sub" id="chart-note">میانگین اشتراک</div></div>
-<div class="stat"><div class="lbl">کانفیگ در اشتراک</div><div class="val" id="st-configs">—</div>
+<div class="stat"><div class="lbl">کانفیگ پیشنهادی</div><div class="val" id="st-configs">—</div>
 <div class="sub">سالم بودنشان روی شبکهٔ تو تست نشده</div></div>
 </div>
 
 <section class="cfg-card">
 <h2>کانفیگ‌ها</h2>
-<p class="hint">گروه <b>auto</b> اول اشتراک است و در برنامهٔ اتصال، مسیر کارآمد را خودش انتخاب می‌کند؛ سالم بودن تک‌تک مسیرها روی شبکهٔ تو اینجا تست نشده است.</p>
+<p class="hint">گروه <b>auto</b> اول اشتراک است؛ مسیرها پیشنهادی‌اند و سالم بودنشان روی شبکهٔ تو اینجا تست نشده؛ گروه auto در برنامهٔ اتصال، مسیر کارآمد را انتخاب می‌کند.</p>
 <div class="rows" id="rows"><div class="row">در حال بارگذاری…</div></div>
 </section>
+<section class="cfg-card" style="margin-top:14px"><h2>راهنمای اتصال</h2><ol class="guide"><li>لینک اشتراک را کپی کن یا QR را اسکن کن.</li><li>در برنامهٔ اتصال، «افزودن اشتراک از لینک/QR» را بزن.</li><li>گروه auto را انتخاب و وصل شو؛ اگر مسیری کار نکرد، مسیر دیگری را امتحان کن.</li></ol></section>
 <p class="note-line">آی‌پی خانگی و پروکسی خروجی را مدیر داخل پنل Grandgetta با یک کلیک فعال می‌کند؛
 کانفیگ خانگی فقط بعد از تأیید خروجی واقعی برچسب می‌خورد.</p>
 

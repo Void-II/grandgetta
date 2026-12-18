@@ -31,9 +31,20 @@ global.sessionStorage = {
   getItem: (k) => (store.has(k) ? store.get(k) : null),
   setItem: (k, v) => store.set(k, String(v)),
 };
-global.prompt = () => {
-  promptCount += 1;
-  return "panel-token";
+// Dedicated login dialog stub (no browser prompt anymore).
+global.document = {
+  getElementById: () => null,
+  createElement: () => {
+    const input = { value: "", focus() {} };
+    const okBtn = {}, cancelBtn = {};
+    return { style: {}, open: false,
+      set innerHTML(v) { this._h = v; }, get innerHTML() { return this._h; },
+      querySelector: (sel) => sel.includes("token") ? input : sel.includes("ok") ? okBtn : cancelBtn,
+      showModal() { this.open = true; promptCount += 1; input.value = "panel-token";
+        setTimeout(() => okBtn.onclick({ preventDefault() {} }), 0); },
+      close() { this.open = false; } };
+  },
+  body: { append() {} },
 };
 global.fetch = async (url, init = {}) => {
   const auth = (init.headers && init.headers.Authorization) || "";

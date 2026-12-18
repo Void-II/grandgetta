@@ -618,3 +618,57 @@ function proxySection() {
 }
 proxySection();
 
+// --- Charts & stats (real API data only) ---
+function chartsSection() {
+  if (!dashboard || byId("charts")) return;
+  const box = element("section", "", "card");
+  box.id = "charts";
+  box.append(element("h2", "نمودار و آمار"));
+  const stats = element("p", "آمار: —"); stats.id = "chart-stats";
+  const bars = element("div", ""); bars.id = "chart-bars";
+  const note = element("p", "نمودار از مصرف واقعی کاربران و کانفیگ‌های زنده کشیده می‌شود؛ دادهٔ ساختگی نیست. آی‌پی خانگی VPNGate و پروکسی خروجی در بخش‌های پایین همین پنل با یک کلیک فعال می‌شوند.");
+  box.append(stats, bars, note);
+  dashboard.append(box);
+  const bar = (label, value, max, suffix) => {
+    const row = element("div", "");
+    row.style.cssText = "display:grid;grid-template-columns:110px 1fr 90px;gap:10px;align-items:center;margin:6px 0;font-size:13px";
+    const track = element("div", "");
+    track.dir="ltr"; track.style.cssText = "background:var(--line,#dde5dc);border-radius:99px;height:12px;overflow:hidden";
+    const fill = element("div", "");
+    fill.style.cssText = "height:100%;border-radius:99px;background:#173F3B;width:" +
+      (max > 0 ? Math.max(2, Math.min(100, value / max * 100)) : 0) + "%";
+    track.append(fill);
+    row.append(element("span", label), track,
+      element("span", number.format(value) + suffix));
+    return row;
+  };
+  const draw = async () => {
+    try {
+      const [u, c] = await Promise.all([
+        request("/api/users"), request("/api/configs15"),
+      ]);
+      const users = u.users || [], configs = c.configs || [];
+      const usedGb = users.reduce((a, x) => a + (x.used_bytes || 0), 0) / 1073741824;
+      const countries = new Set(configs.map((x) => x.country)).size;
+      stats.textContent = `کاربران: ${number.format(users.length)} · مصرف کل: ${number.format(usedGb)} GB · کانفیگ: ${number.format(configs.length)} · کشور: ${number.format(countries)}`;
+      bars.replaceChildren();
+      const top = [...users].sort((a, b) => (b.used_bytes || 0) - (a.used_bytes || 0)).slice(0, 8);
+      const max = Math.max(0, ...top.map((x) => (x.used_bytes || 0) / 1073741824));
+      if (top.length) {
+        bars.append(element("h3", "مصرف کاربران (GB)"));
+        top.forEach((x) => bars.append(bar(x.name, (x.used_bytes || 0) / 1073741824, max, " GB")));
+      }
+      const byProto = {};
+      configs.forEach((x) => { const k = (x.protocol || "?").toUpperCase(); byProto[k] = (byProto[k] || 0) + 1; });
+      const pmax = Math.max(0, ...Object.values(byProto));
+      if (pmax) {
+        bars.append(element("h3", "کانفیگ‌ها بر اساس پروتکل"));
+        Object.entries(byProto).forEach(([k, v]) => bars.append(bar(k, v, pmax, "")));
+      }
+      if (!top.length && !pmax) bars.append(element("p", "هنوز داده‌ای برای نمودار نیست."));
+    } catch { stats.textContent = "آمار در دسترس نیست"; }
+  };
+  draw();
+  setInterval(() => { if (!document.hidden) draw(); }, 30000);
+}
+chartsSection();

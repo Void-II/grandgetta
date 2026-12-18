@@ -13,9 +13,9 @@
   "policy": "Every result carries test time, commit, environment, status and evidence. Experimental/RC results are labelled experimental and are never attributed to the public release. This file lives on the experimental branch only until reviewed merge; it is not published to the public site from this branch. As of the 2026-12-16 audit the public site is hand-written HTML and does not yet render from this file; until that wiring exists, site claims must be checked against this file and its evidence before publishing.",
   "public_release": {
     "channel": "public",
-    "evidence": "https://github.com/tastk90/grandgetta/releases/tag/v1.0.7",
+    "evidence": "https://github.com/tastk90/grandgetta/releases/tag/v1.0.8",
     "experimental": false,
-    "version": "1.0.7"
+    "version": "1.0.8"
   },
   "results": [
     {
