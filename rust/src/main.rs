@@ -1916,7 +1916,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                  Arc::new(b"{\"error\":\"unauthorized\"}".to_vec()), "no-store")
             }
         }
-    } else if !matches!(path, "/api/health" | "/" | "/admin" | "/panel.js" | "/session.js" | "/panel.css" | "/panel-v27.css" | "/preview.html" | "/subscription.html" | "/ads.js" | "/qr.js" | "/sub.css" | "/api/ads" | "/api/ads/click")
+    } else if !matches!(path, "/api/health" | "/" | "/admin" | "/panel.js" | "/session.js" | "/panel.css" | "/panel-v27.css" | "/preview.html" | "/subscription.html" | "/note.js" | "/ads.js" | "/qr.js" | "/sub.css" | "/api/note" | "/api/note/click" | "/api/note/report" | "/api/ads" | "/api/ads/click" | "/api/ads/report")
         && !authorized(req, token)
         && !(matches!(path, "/api/configs15" | "/api/me")
              && bearer_token(req).and_then(|t| user_by_token(root, &t)).is_some()) {
@@ -1978,7 +1978,11 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                 }
             }
         }
-    } else if path == "/api/ads" || path.starts_with("/api/ads/") {
+    } else if path == "/api/ads" || path.starts_with("/api/ads/")
+        || path == "/api/note" || path.starts_with("/api/note/") {
+        // Neutral first-party names (/api/note, /note.js, gg-note-*
+        // classes) so ad-blockers do not false-positive the owner's
+        // clearly-labelled sponsor; /api/ads stays as an alias.
         // Owner ads: public read/click, admin config needs panel auth
         // (the auth gate above already 401s /api/ads/admin).
         if method == "POST" && !json_content_type(req) {
@@ -1987,7 +1991,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
         } else {
             let target = req.split_whitespace().nth(1).unwrap_or("");
             let query = target.split('?').nth(1).unwrap_or("");
-            match ads::api(root, method, path, query, body, authorized(req, token)) {
+            match ads::api(root, method, &path.replacen("/api/note", "/api/ads", 1), query, body, authorized(req, token)) {
                 Ok(j) => ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store"),
                 Err((code, e)) => {
                     let mut m = String::from("{\"error\":\"");
@@ -2087,7 +2091,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
             ("200 OK", "application/json", Arc::new(PUBLIC_HEALTH_BODY.as_bytes().to_vec()), "no-store")
         }
     } else {
-        let rel = if path == "/" || path == "/admin" { "preview.html" } else { path.trim_start_matches('/') };
+        let rel = if path == "/" || path == "/admin" { "preview.html" } else if path == "/ads.js" { "note.js" } else { path.trim_start_matches('/') };
         // This server serves Grandgetta's standalone dashboard and subscription UI.
         let (key, file) = if let Some(asset) = rel.strip_prefix("assets/") {
             (rel.to_string(), root.join("../assets").join(asset))

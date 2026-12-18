@@ -31,8 +31,8 @@ body{background:radial-gradient(720px 340px at 85% -80px,var(--accent-soft),tran
 @media(max-width:640px){.hero{padding:20px}.stat:hover{transform:none}}
 </style>
 <main>
-<div data-ad-place="sub_title"></div>
-<div class="sub-head"><span class="mark">G</span><h1>اشتراک من</h1>
+<div data-gg-slot="sub_title"></div>
+<div class="sub-head"><span class="mark"><svg class="brand-mark" aria-hidden="true" focusable="false"><use href="#gg-mark"/></svg></span><h1>اشتراک من</h1>
 <span class="brand">Grandgetta</span></div>
 
 <section class="hero">
@@ -73,7 +73,7 @@ body{background:radial-gradient(720px 340px at 85% -80px,var(--accent-soft),tran
 <div class="apps"><span class="lbl" id="apps-lbl">برنامه‌های پیشنهادی:</span><span id="apps"></span></div>
 </section>
 
-<div data-ad-place="sub"></div>
+<div data-gg-slot="sub"></div>
 
 <div class="stat-row">
 <div class="stat"><div class="lbl">روز تا انقضا</div><div class="val" id="st-days">—</div>
@@ -193,4 +193,4 @@ document.getElementById('refresh').addEventListener('click',()=>{load();toast('�
  const update=()=>bar.classList.toggle('show',card.getBoundingClientRect().bottom<0);
  if('IntersectionObserver'in window)new IntersectionObserver(update).observe(card);
  addEventListener('scroll',update,{passive:true});addEventListener('resize',update);update();})();
-</script><script src="/qr.js"></script><script src="/ads.js" defer></script></html>
+</script><script src="/qr.js"></script><script src="/note.js" defer></script></html>

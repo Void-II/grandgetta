@@ -344,7 +344,7 @@ grep -qF 'value > 0 && max > 0 ? Math.max(2' ui/panel.js \
   && pass "chart zero bar + stats reuse loaded state" || fail "chart zero/stats polling"
 grep -qF 'var(--surface,#fff)' ui/session.js && grep -qF 'var(--brand-primary,#173F3B)' ui/session.js \
   && pass "login dialog follows theme tokens" || fail "login theme tokens"
-grep -qF 'referrerPolicy = "no-referrer"' ui/ads.js \
+grep -qF 'referrerPolicy = "no-referrer"' ui/note.js \
   && grep -q 'حریم خصوصی عکس' ui/panel.js \
   && pass "ad image no-referrer + privacy warning" || fail "ad image privacy"
 ! grep -q 'fonts.googleapis' site/index.html site/fa/index.html \

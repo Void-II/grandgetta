@@ -455,7 +455,7 @@ function vpngateSection() {
   on.addEventListener("click", () => vpngatePost("/api/vpngate/enable", { country: select.value }).then(show, poll));
   off.addEventListener("click", () => vpngatePost("/api/vpngate/disable").then(show, poll));
   box.append(title, hint, select, on, off, status, risks, star);
-  document.getElementById(box.id === "vpngate" ? "vpngate-slot" : box.id === "proxy" ? "proxy-slot" : "ads-slot")?.replaceChildren(box);
+  document.getElementById(box.id === "vpngate" ? "vpngate-slot" : box.id === "proxy" ? "proxy-slot" : "note-slot")?.replaceChildren(box);
   poll();
   setInterval(() => { if (!document.hidden) poll(); }, 10000);
 }
@@ -463,10 +463,10 @@ vpngateSection();
 
 // --- Owner ads (monetization): admin settings ---
 function adsSection() {
-  if (!dashboard || byId("ads-admin")) return;
+  if (!dashboard || byId("gg-note-admin")) return;
   const box = element("section", "", "card");
-  box.id = "ads-admin";
-  const title = element("h2", "تبلیغات و درآمدزایی");
+  box.id = "gg-note-admin";
+  const title = element("h2", "GrandSponsor — اسپانسر و درآمدزایی");
   const hint = element("p", "تبلیغ خودت را اینجا بگذار؛ پیش‌فرض خاموش است. هرجا روشنش کنی با برچسب «تبلیغ» یا «اسپانسر» نشان داده می‌شود و کاربر می‌تواند ببنددش. آمار فقط مجموع نمایش و کلیک است، بدون ردیابی کاربر.", "hint");
   const field = (label, input, wide) => {
     const wrap = element("label", "", "f" + (wide ? " full" : ""));
@@ -487,6 +487,11 @@ function adsSection() {
   });
   const starts = document.createElement("input"); starts.type = "datetime-local"; starts.id = "ad-starts";
   const ends = document.createElement("input"); ends.type = "datetime-local"; ends.id = "ad-ends";
+  const sponsors = document.createElement("textarea"); sponsors.id = "note-sponsors"; sponsors.rows = 4;
+  sponsors.placeholder = "هر خط یک اسپانسر: نام | متن | لینک https (حداکثر ۱۰، چرخشی)";
+  const rotateH = document.createElement("input"); rotateH.type = "number"; rotateH.min = "1"; rotateH.max = "24"; rotateH.value = "1";
+  const freeGb = document.createElement("input"); freeGb.type = "number"; freeGb.min = "0"; freeGb.placeholder = "۱۰۰";
+  const freeDays = document.createElement("input"); freeDays.type = "number"; freeDays.min = "0"; freeDays.placeholder = "۳۰";
   const enabled = document.createElement("input"); enabled.type = "checkbox"; enabled.id = "ad-enabled";
   const switchRow = element("div", "", "set-row");
   const switchTx = element("div", "", "tx");
@@ -517,13 +522,13 @@ function adsSection() {
   const actions = element("div", "", "row");
   actions.append(save, live, msg);
   // Live preview: exactly the banner users will see.
-  const preview = element("div", "", "ads-preview");
-  const previewBanner = element("aside", "", "gg-ad");
-  const previewLabel = element("span", "تبلیغ", "pill gg-ad-label");
-  const previewBody = element("div", "", "gg-ad-body");
-  const previewText = element("div", "متن تبلیغ تو اینجا دیده می‌شود", "gg-ad-text");
-  const previewCta = element("span", "مشاهده", "gg-ad-cta");
-  const previewCol = element("div", "", "gg-ad-col");
+  const preview = element("div", "", "note-preview");
+  const previewBanner = element("aside", "", "gg-note");
+  const previewLabel = element("span", "تبلیغ", "pill gg-note-label");
+  const previewBody = element("div", "", "gg-note-body");
+  const previewText = element("div", "متن تبلیغ تو اینجا دیده می‌شود", "gg-note-text");
+  const previewCta = element("span", "مشاهده", "gg-note-cta");
+  const previewCol = element("div", "", "gg-note-col");
   previewCol.append(previewLabel, previewText);
   previewBody.append(previewCol, previewCta);
   previewBanner.append(previewBody);
@@ -543,42 +548,84 @@ function adsSection() {
     label.value = ad.label || "تبلیغ";
     starts.value = toLocal(ad.starts_unix); ends.value = toLocal(ad.ends_unix);
     Object.keys(places).forEach((k) => { places[k].checked = !!ad.places?.[k]; });
+    sponsors.value = (ad.sponsors || []).map((sp) =>
+      [sp.name, sp.text, sp.link].filter(Boolean).join(" | ")).join("\n");
+    rotateH.value = Math.max(1, Math.round((ad.rotate_seconds || 3600) / 3600));
+    freeGb.value = ad.free_quota_gb || ""; freeDays.value = ad.free_days || "";
     stats.replaceChildren(
       statCard(number.format(ad.views || 0), "نمایش"),
-      statCard(number.format(ad.clicks || 0), "کلیک"));
+      statCard(number.format(ad.clicks || 0), "کلیک"),
+      statCard(number.format(ad.reports || 0), "گزارش تبلیغ"));
     live.className = "pill" + (data?.live_now ? " ok" : "");
     live.textContent = data?.live_now ? "الان زنده است" : "الان نشان داده نمی‌شود";
     paintPreview();
   };
-  request("/api/ads/admin").then(show, () => paintPreview());
+  request("/api/note/admin").then(show, () => paintPreview());
   save.addEventListener("click", async () => {
     const payload = {
       enabled: enabled.checked, text: text.value, link: link.value, image: image.value,
       name_template: template.value, label: label.value,
       places: Object.fromEntries(Object.entries(places).map(([k, c]) => [k, c.checked])),
+      sponsors: sponsors.value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+        const [name, text2, link2] = l.split("|").map((x) => (x || "").trim());
+        return { name, text: text2 || "", link: link2 || "" };
+      }),
+      rotate_seconds: Math.min(24, Math.max(1, Number(rotateH.value) || 1)) * 3600,
+      free_quota_gb: Number(freeGb.value) || 0,
+      free_days: Number(freeDays.value) || 0,
       starts_unix: starts.value ? Math.floor(new Date(starts.value).getTime() / 1000) : 0,
       ends_unix: ends.value ? Math.floor(new Date(ends.value).getTime() / 1000) : 0,
     };
     try {
-      const response = await GGSession.request("/api/ads/admin", {
+      const response = await GGSession.request("/api/note/admin", {
         method: "POST", cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       }, "Panel token (GAK_PANEL_TOKEN):");
       if (!response.ok) throw new Error("save failed");
       msg.textContent = "ذخیره شد ✅";
-      request("/api/ads/admin").then(show, () => {});
+      request("/api/note/admin").then(show, () => {});
     } catch { msg.textContent = "خطا: متن و لینک https را بررسی کن"; }
   });
   const grid = element("div", "", "form-grid");
   grid.append(field("متن تبلیغ", text, true), field("لینک", link), field("عکس (اختیاری)", image),
     field("برچسب", label), field("قالب نام کانفیگ — {name} و {text}", template),
-    field("شروع (اختیاری)", starts), field("پایان (اختیاری)", ends));
+    field("شروع (اختیاری)", starts), field("پایان (اختیاری)", ends),
+    field("اسپانسرهای محلی چرخشی — هر خط: نام | متن | لینک", sponsors, true),
+    field("چرخش اسپانسر (ساعت)", rotateH),
+    field("اشتراک رایگان اسپانسری — حجم گیگ (۰ = خاموش)", freeGb),
+    field("اشتراک رایگان — روز", freeDays));
+  // Revenue simulator (hypothetical numbers, not market rates).
+  const sim = element("div", "", "form-grid");
+  const simIn = {};
+  [["users", "کاربران فعال", 1000], ["server_cost", "هزینهٔ ماهانهٔ سرور ($)", 20],
+   ["sponsors", "تعداد اسپانسر", 3], ["pay_each", "پرداخت هر اسپانسر ($)", 5]
+  ].forEach(([k, name, v]) => {
+    const i = document.createElement("input"); i.type = "number"; i.min = "0"; i.value = v;
+    simIn[k] = i; sim.append(field(name, i));
+  });
+  const simOut = element("p", "شبیه‌ساز درآمد اسپانسر — اعداد فرضی‌اند، نرخ واقعی بازار نیستند.", "hint");
+  const simBtn = element("button", "محاسبهٔ شبیه‌ساز", "btn"); simBtn.type = "button";
+  simBtn.addEventListener("click", async () => {
+    try {
+      const r = await GGSession.request("/api/note/simulate", {
+        method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.fromEntries(
+          Object.entries(simIn).map(([k, i]) => [k, Number(i.value) || 0]))),
+      }, "Panel token (GAK_PANEL_TOKEN):");
+      const d = await r.json();
+      simOut.textContent = r.ok
+        ? `درآمد ماهانه $${d.revenue} · مازاد $${d.surplus} · پوشش هزینه ${Math.round(d.coverage_pct)}٪ · به‌ازای هزار کاربر $${d.per_1000_users.toFixed(2)} (فرضی)`
+        : "خطا در شبیه‌ساز";
+    } catch { simOut.textContent = "خطا در شبیه‌ساز"; }
+  });
   box.append(title, hint, switchRow, grid,
     element("p", "⚠️ حریم خصوصی عکس: اگر عکس تبلیغ روی سرور دیگری باشد، مرورگر کاربر مستقیم از همان‌جا دانلودش می‌کند و میزبان عکس آی‌پی بازدیدکننده را می‌بیند. برای جلوگیری، عکس را روی دامنهٔ خودت بگذار.", "hint"),
     element("p", "کجاها نشان داده شود؟", "lbl"), placeRow,
-    stats, actions, preview);
-  document.getElementById(box.id === "vpngate" ? "vpngate-slot" : box.id === "proxy" ? "proxy-slot" : "ads-slot")?.replaceChildren(box);
+    stats, actions, preview,
+    element("p", "شبیه‌ساز درآمد", "lbl"), sim, simBtn, simOut);
+  document.getElementById(box.id === "vpngate" ? "vpngate-slot" : box.id === "proxy" ? "proxy-slot" : "note-slot")?.replaceChildren(box);
 }
 adsSection();
 // --- Proxy outbound (SOCKS5 / HTTP, automatic test) ---
@@ -627,7 +674,7 @@ function proxySection() {
   off.addEventListener("click", () => vpngatePost("/api/proxy/disable").then(show, poll));
   remove.addEventListener("click", () => vpngatePost("/api/proxy/remove").then(show, poll));
   box.append(title, hint, input, country, adLabel, on, test, off, remove, status, risks, star);
-  document.getElementById(box.id === "vpngate" ? "vpngate-slot" : box.id === "proxy" ? "proxy-slot" : "ads-slot")?.replaceChildren(box);
+  document.getElementById(box.id === "vpngate" ? "vpngate-slot" : box.id === "proxy" ? "proxy-slot" : "note-slot")?.replaceChildren(box);
   poll();
 }
 proxySection();

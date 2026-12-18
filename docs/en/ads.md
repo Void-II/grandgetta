@@ -33,3 +33,14 @@ Start/end are optional; outside the window the ad is not served. Views and click
 ⭐ If Grandgetta helps you, star it on GitHub: https://github.com/tastk90/grandgetta
 
 > ⚠️ Image privacy: the visitor browser downloads an external ad image directly from its host, so that host sees the visitor IP (the page URL is not sent). Self-host the image on your own domain to avoid this.
+
+## GrandSponsor — local sponsors and free subscription
+
+Each server owner gets their own sponsors independently; there is no central market and no user-data sale.
+
+- Up to 10 local sponsors, rotating hourly; everyone sees the same sponsor inside a window so config names and saved client selection stay stable. The original config name always remains.
+- Sponsored free subscription: configurable quota/days (e.g. 100 GB / 30 days) shown on the subscription banner.
+- Revenue simulator in the panel: users, server cost, sponsor count and pay per sponsor; outputs revenue, surplus, cost coverage and cost per 1,000 users. Numbers are hypothetical, not market rates.
+- Fixed principles: no user-data sale, no traffic manipulation, no tracking, aggregate counters only, harmful-ad report button, module fully optional and off by default.
+- Display inside external clients cannot be guaranteed; users can rename configs.
+- Internal technical names are neutral and first-party (`/api/note`, `gg-note`) so ad-blockers do not false-positive the owner's clearly labelled sponsor; the visible «Sponsor/Ad» label always stays in front of the user and nothing is hidden.

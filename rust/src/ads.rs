@@ -43,6 +43,13 @@ fn default_ad() -> J {
         ("ends_unix", J::Num(0.0)),
         ("clicks", J::Num(0.0)),
         ("views", J::Num(0.0)),
+        // GrandSponsor: local independent sponsors (no central
+        // market, no user data sale). Empty = legacy single ad.
+        ("sponsors", J::Arr(vec![])),
+        ("rotate_seconds", J::Num(3600.0)),
+        ("free_quota_gb", J::Num(0.0)),
+        ("free_days", J::Num(0.0)),
+        ("reports", J::Num(0.0)),
     ])
 }
 fn load(root: &Path) -> J {
@@ -50,7 +57,8 @@ fn load(root: &Path) -> J {
     if let Ok(text) = std::fs::read_to_string(ads_path(root)) {
         if let Ok(saved) = helpers::parse_json(&text) {
             for k in ["enabled", "text", "link", "image", "places", "name_template", "label",
-                      "starts_unix", "ends_unix", "clicks", "views"] {
+                      "starts_unix", "ends_unix", "clicks", "views",
+                      "sponsors", "rotate_seconds", "free_quota_gb", "free_days", "reports"] {
                 if let Some(v) = saved.get(k) { ad.set(k, v.clone()); }
             }
             // A tampered ads.json must not smuggle a fake label,
@@ -66,6 +74,13 @@ fn load(root: &Path) -> J {
             if ad.get("text").map(|v| v.as_str().chars().count()).unwrap_or(0) > 280 {
                 ad.set("enabled", J::Bool(false));
             }
+            // Tampered sponsor list: drop anything invalid, cap 10.
+            let clean: Vec<J> = match ad.get("sponsors") {
+                Some(J::Arr(list)) => list.iter().take(10)
+                    .filter_map(|sp| validate_sponsor(sp).ok()).collect(),
+                _ => vec![],
+            };
+            ad.set("sponsors", J::Arr(clean));
         }
     }
     ad
@@ -91,6 +106,64 @@ fn https_url(v: &str) -> bool {
         && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' ))
         && (host.contains('.') || host.starts_with("localhost"))
 }
+fn validate_sponsor(sp: &J) -> Result<J, String> {
+    let name = sp.get("name").map(|v| v.as_str().trim().to_string()).unwrap_or_default();
+    let text = sp.get("text").map(|v| v.as_str().trim().to_string()).unwrap_or_default();
+    let link = sp.get("link").map(|v| v.as_str().trim().to_string()).unwrap_or_default();
+    let image = sp.get("image").map(|v| v.as_str().trim().to_string()).unwrap_or_default();
+    if name.is_empty() || name.chars().count() > 60
+        || name.chars().any(|c| c.is_control()) {
+        return Err("sponsor name required, max 60 chars".into());
+    }
+    if text.chars().count() > 280 || text.chars().any(|c| c.is_control()) {
+        return Err("sponsor text max 280 chars".into());
+    }
+    if !https_url(&link) || !https_url(&image) {
+        return Err("sponsor link/image must be https:// or empty".into());
+    }
+    if text.is_empty() && image.is_empty() {
+        return Err("a sponsor needs text or an image".into());
+    }
+    Ok(helpers::obj(vec![
+        ("name", J::s(&name)), ("text", J::s(&text)),
+        ("link", J::s(&link)), ("image", J::s(&image)),
+    ]))
+}
+/// Deterministic rotation: same sponsor for everyone in a window,
+/// so config names stay stable inside the window (no per-user
+/// tracking, no random reshuffle breaking saved client selection).
+fn pick_sponsor(ad: &J, now: u64) -> Option<J> {
+    let list = match ad.get("sponsors") { Some(J::Arr(l)) if !l.is_empty() => l, _ => return None };
+    let rotate = ad.get("rotate_seconds").map(|v| v.as_f64() as u64)
+        .filter(|r| (60..=86400).contains(r)).unwrap_or(3600);
+    Some(list[((now / rotate) as usize) % list.len()].clone())
+}
+fn effective_text(ad: &J, now: u64) -> String {
+    if let Some(sp) = pick_sponsor(ad, now) {
+        let t = sp.get("text").map(|v| v.as_str().trim().to_string()).unwrap_or_default();
+        if !t.is_empty() { return t; }
+    }
+    ad.get("text").map(|v| v.as_str().trim().to_string()).unwrap_or_default()
+}
+/// Revenue simulator: hypothetical numbers only, never market rates.
+fn simulate(input: &J) -> Result<J, String> {
+    let num = |k: &str| -> Result<f64, String> {
+        match input.get(k) {
+            Some(J::Num(n)) if n.is_finite() && *n >= 0.0 && *n <= 1e12 => Ok(*n),
+            _ => Err(format!("{k} must be a number between 0 and 1e12")),
+        }
+    };
+    let (users, cost, sponsors, pay) =
+        (num("users")?, num("server_cost")?, num("sponsors")?, num("pay_each")?);
+    let revenue = sponsors * pay;
+    Ok(helpers::obj(vec![
+        ("hypothetical", J::Bool(true)),
+        ("revenue", J::Num(revenue)),
+        ("surplus", J::Num(revenue - cost)),
+        ("per_1000_users", J::Num(if users > 0.0 { revenue / users * 1000.0 } else { 0.0 })),
+        ("coverage_pct", J::Num(if cost > 0.0 { revenue / cost * 100.0 } else { 0.0 })),
+    ]))
+}
 /// Validate an admin save. Returns the cleaned config (stats kept).
 fn validate(input: &J, current: &J) -> Result<J, String> {
     let text = input.get("text").map(|v| v.as_str().trim().to_string()).unwrap_or_default();
@@ -102,8 +175,16 @@ fn validate(input: &J, current: &J) -> Result<J, String> {
     if !https_url(&link) { return Err("link must be https:// or empty".into()); }
     if !https_url(&image) { return Err("image must be https:// or empty".into()); }
     let enabled = matches!(input.get("enabled"), Some(J::Bool(true)));
-    if enabled && text.is_empty() && image.is_empty() {
-        return Err("an enabled ad needs text or an image".into());
+    let sponsors: Vec<J> = match input.get("sponsors") {
+        None => vec![],
+        Some(J::Arr(list)) => {
+            if list.len() > 10 { return Err("max 10 sponsors".into()); }
+            list.iter().map(validate_sponsor).collect::<Result<_, _>>()?
+        }
+        _ => return Err("sponsors must be an array".into()),
+    };
+    if enabled && text.is_empty() && image.is_empty() && sponsors.is_empty() {
+        return Err("an enabled ad needs text, an image or a sponsor".into());
     }
     let num = |k: &str| -> Result<f64, String> {
         match input.get(k) {
@@ -147,9 +228,20 @@ fn validate(input: &J, current: &J) -> Result<J, String> {
     ad.set("label", J::s(label));
     ad.set("starts_unix", J::Num(starts));
     ad.set("ends_unix", J::Num(ends));
+    ad.set("sponsors", J::Arr(sponsors));
+    let rotate = num("rotate_seconds")?;
+    ad.set("rotate_seconds", J::Num(if rotate == 0.0 { 3600.0 }
+        else if (60.0..=86400.0).contains(&rotate) { rotate }
+        else { return Err("rotate_seconds must be 60..86400".into()) }));
+    let (quota, days) = (num("free_quota_gb")?, num("free_days")?);
+    if quota > 100000.0 || days > 3650.0 {
+        return Err("free_quota_gb/free_days out of range".into());
+    }
+    ad.set("free_quota_gb", J::Num(quota));
+    ad.set("free_days", J::Num(days));
     // Stats survive a config edit; only an explicit reset zeroes them.
     let reset = matches!(input.get("reset_stats"), Some(J::Bool(true)));
-    for k in ["clicks", "views"] {
+    for k in ["clicks", "views", "reports"] {
         ad.set(k, if reset { J::Num(0.0) }
             else { current.get(k).cloned().unwrap_or(J::Num(0.0)) });
     }
@@ -166,11 +258,21 @@ fn live(ad: &J, place: &str, now: u64) -> bool {
     (starts == 0 || now >= starts) && (ends == 0 || now < ends)
 }
 fn public_ad(ad: &J) -> J {
+    let now = now_unix();
+    let sp = pick_sponsor(ad, now);
+    let pick = |k: &str| sp.as_ref().and_then(|s| s.get(k).cloned())
+        .filter(|v| !v.as_str().is_empty())
+        .unwrap_or_else(|| ad.get(k).cloned().unwrap_or(J::s("")));
     helpers::obj(vec![
-        ("label", ad.get("label").cloned().unwrap_or(J::s("تبلیغ"))),
-        ("text", ad.get("text").cloned().unwrap_or(J::s(""))),
-        ("link", ad.get("link").cloned().unwrap_or(J::s(""))),
-        ("image", ad.get("image").cloned().unwrap_or(J::s(""))),
+        ("label", if sp.is_some() { J::s("اسپانسر") }
+            else { ad.get("label").cloned().unwrap_or(J::s("تبلیغ")) }),
+        ("sponsor_name", sp.as_ref().and_then(|s| s.get("name").cloned())
+            .unwrap_or(J::s(""))),
+        ("text", pick("text")),
+        ("link", pick("link")),
+        ("image", pick("image")),
+        ("free_quota_gb", ad.get("free_quota_gb").cloned().unwrap_or(J::Num(0.0))),
+        ("free_days", ad.get("free_days").cloned().unwrap_or(J::Num(0.0))),
     ])
 }
 
@@ -180,17 +282,17 @@ fn public_ad(ad: &J) -> J {
 pub fn decorate_name(root: &Path, name: &str) -> String {
     let ad = load(root);
     if !live(&ad, "config_name", now_unix()) { return name.to_string(); }
-    let text = ad.get("text").map(|v| v.as_str()).unwrap_or("");
+    let text = effective_text(&ad, now_unix());
     if text.is_empty() { return name.to_string(); }
     let template = ad.get("name_template").map(|v| v.as_str())
         .filter(|v| v.contains("{name}")).unwrap_or("{name} | {text}");
-    template.replace("{name}", name).replace("{text}", text)
+    template.replace("{name}", name).replace("{text}", &text)
 }
 /// Subscription-title ad text, when that place is live.
 pub fn sub_title(root: &Path) -> Option<String> {
     let ad = load(root);
     if live(&ad, "sub_title", now_unix()) {
-        let text = ad.get("text").map(|v| v.as_str().trim().to_string()).unwrap_or_default();
+        let text = effective_text(&ad, now_unix());
         if !text.is_empty() { return Some(text); }
     }
     None
@@ -232,6 +334,20 @@ pub fn api(root: &Path, method: &str, path: &str, query: &str, body: &str, admin
                 ("clicks", J::Num(clicks)),
                 ("link", ad.get("link").cloned().unwrap_or(J::s(""))),
             ]).render())
+        }
+        ("POST", "/api/ads/report") => {
+            // Aggregate-only harmful-ad report: no user id/IP stored.
+            if !PLACES.iter().any(|p| live(&ad, p, now_unix())) {
+                return Ok("{\"ok\":false}".into());
+            }
+            let reports = ad.get("reports").map(|v| v.as_f64()).unwrap_or(0.0) + 1.0;
+            ad.set("reports", J::Num(reports));
+            store(root, &ad).map_err(|e| (500u16, e))?;
+            Ok("{\"ok\":true}".into())
+        }
+        ("POST", "/api/ads/simulate") if admin => {
+            let input = helpers::parse_json(body).map_err(|e| (400u16, e))?;
+            Ok(simulate(&input).map_err(|e| (400u16, e))?.render())
         }
         ("GET", "/api/ads/admin") if admin => Ok(helpers::obj(vec![
             ("ad", ad.clone()),
@@ -336,6 +452,55 @@ mod tests {
         api(&root, "POST", "/api/ads/admin", "",
             "{\"enabled\":true,\"text\":\"تمام\",\"places\":{\"sub\":true},\"ends_unix\":1}",
             true).unwrap();
+        assert_eq!(api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap(),
+            "{\"ad\":null}");
+    }
+    #[test]
+    fn grandsponsor_rotation_simulator_report() {
+        let root = tmp_root();
+        let _ = std::fs::remove_file(ads_path(&root));
+        // Two local sponsors, hourly rotation, free plan 100GB/30d.
+        api(&root, "POST", "/api/ads/admin", "",
+            "{\"enabled\":true,\"label\":\"اسپانسر\",\"places\":{\"sub\":true,\"config_name\":true},\
+              \"rotate_seconds\":3600,\"free_quota_gb\":100,\"free_days\":30,\
+              \"sponsors\":[{\"name\":\"آوا\",\"text\":\"با حمایت آوا\",\"link\":\"https://ava.example.com\"},\
+                             {\"name\":\"ب\",\"text\":\"با حمایت ب\"}]}", true).unwrap();
+        let ad = load(&root);
+        // Deterministic rotation, stable inside the window.
+        assert_eq!(pick_sponsor(&ad, 0).unwrap().get("name").unwrap().as_str(), "آوا");
+        assert_eq!(pick_sponsor(&ad, 3599).unwrap().get("name").unwrap().as_str(), "آوا");
+        assert_eq!(pick_sponsor(&ad, 3600).unwrap().get("name").unwrap().as_str(), "ب");
+        assert_eq!(pick_sponsor(&ad, 7200).unwrap().get("name").unwrap().as_str(), "آوا");
+        // Public view: sponsor label + name + free plan, no stats leak.
+        let r = api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap();
+        assert!(r.contains("اسپانسر") && r.contains("free_quota_gb\":100"), "{r}");
+        assert!(!r.contains("clicks") && !r.contains("reports"), "{r}");
+        // Config name keeps the original name (stable id in client).
+        assert!(decorate_name(&root, "آلمان ۱").contains("آلمان ۱"));
+        // Simulator math (hypothetical) + negative controls.
+        let sim = api(&root, "POST", "/api/ads/simulate", "",
+            "{\"users\":1000,\"server_cost\":20,\"sponsors\":3,\"pay_each\":5}", true).unwrap();
+        assert!(sim.contains("\"revenue\":15") && sim.contains("\"surplus\":-5")
+            && sim.contains("\"coverage_pct\":75") && sim.contains("hypothetical"), "{sim}");
+        assert!(api(&root, "POST", "/api/ads/simulate", "",
+            "{\"users\":-1,\"server_cost\":20,\"sponsors\":3,\"pay_each\":5}", true).is_err());
+        assert!(api(&root, "POST", "/api/ads/simulate", "",
+            "{\"users\":1000,\"server_cost\":20,\"sponsors\":3,\"pay_each\":5}", false).is_err());
+        // Report counts aggregate only.
+        assert_eq!(api(&root, "POST", "/api/ads/report", "", "{}", false).unwrap(),
+            "{\"ok\":true}");
+        let admin = api(&root, "GET", "/api/ads/admin", "", "", true).unwrap();
+        assert!(admin.contains("\"reports\":1"), "{admin}");
+        // Negative controls: bad sponsor link, too many, bad rotate.
+        for bad in ["{\"enabled\":true,\"sponsors\":[{\"name\":\"x\",\"text\":\"y\",\"link\":\"javascript:alert(1)\"}]}",
+                    "{\"enabled\":true,\"text\":\"x\",\"rotate_seconds\":5}",
+                    "{\"enabled\":true,\"sponsors\":[{\"name\":\"\",\"text\":\"y\"}]}"] {
+            assert!(api(&root, "POST", "/api/ads/admin", "", bad, true).is_err(), "{bad}");
+        }
+        // Off: report and public view both closed.
+        api(&root, "POST", "/api/ads/admin", "", "{\"enabled\":false}", true).unwrap();
+        assert_eq!(api(&root, "POST", "/api/ads/report", "", "{}", false).unwrap(),
+            "{\"ok\":false}");
         assert_eq!(api(&root, "GET", "/api/ads", "place=sub", "", false).unwrap(),
             "{\"ad\":null}");
     }
