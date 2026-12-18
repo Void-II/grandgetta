@@ -383,6 +383,20 @@ grep -q 'Sitemap: https://grandgetta.xmx.lat/sitemap.xml' site/robots.txt \
   && grep -q 'hreflang="fa"' site/index.html && grep -q 'application/ld+json' site/index.html \
   && grep -q 'id="compare"' site/index.html && grep -q 'پنل VPN سبک Rust' site/index.html \
   && pass "site presentation + SEO robots/sitemap/hreflang/JSON-LD" || fail "site presentation/SEO"
+# GrandBridge executable contract: real binary + real TCP
+# adapter; default OFF, capability truth, fail-closed resolve,
+# group isolation, 3-fail unhealthy.
+if [ -n "$BIN" ] && command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  GG_BIN="$BIN" bash tests/bridge-contract.sh \
+    && pass "GrandBridge executable contract (caps/fail-closed/groups/health)" \
+    || fail "GrandBridge executable contract"
+else
+  gg_mandatory_skip "GrandBridge executable contract" "binary/curl/python3 missing; bridge HTTP contract NOT verified" || FAIL=$((FAIL + 1))
+  DEGRADED=1
+fi
+grep -q 'bridgeSection' ui/panel.js && grep -q 'GrandBridge' docs/fa/bridge.md \
+  && grep -q 'GrandBridge' docs/en/bridge.md && grep -q 'OFF by default' rust/src/bridge.rs \
+  && pass "GrandBridge panel section + fa/en docs + default off" || fail "GrandBridge UI/docs"
 grep -q 'id="rescue-slot"' ui/preview.html && grep -q 'rescueSection' ui/panel.js \
   && grep -q 'GrandRescue' docs/fa/rescue.md && grep -q 'GrandRescue' docs/en/rescue.md \
   && grep -q 'OFF by default' rust/src/rescue.rs \

@@ -28,6 +28,7 @@ mod vpngate;
 mod proxy;
 mod ads;
 mod rescue;
+mod bridge;
 mod metrics;
 mod storage;
 use std::collections::HashMap;
@@ -1977,12 +1978,15 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
             }
         }
     } else if path == "/api/vpngate" || path.starts_with("/api/vpngate/")
-        || path == "/api/proxy" || path.starts_with("/api/proxy/") {
+        || path == "/api/proxy" || path.starts_with("/api/proxy/")
+        || path == "/api/bridge" || path.starts_with("/api/bridge/") {
         if method == "POST" && !json_content_type(req) {
             ("415 Unsupported Media Type", "application/json",
              Arc::new(b"{\"error\":\"send Content-Type: application/json\"}".to_vec()), "no-store")
         } else {
-            match if path.starts_with("/api/proxy") {
+            match if path.starts_with("/api/bridge") {
+                bridge::api(root, method, path, body)
+            } else if path.starts_with("/api/proxy") {
                 proxy::api(root, method, path, body)
             } else {
                 vpngate::api(root, method, path, body)
