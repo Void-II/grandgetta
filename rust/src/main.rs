@@ -1079,17 +1079,34 @@ fn users_path(root: &Path) -> PathBuf {
 
 // ---- Scale path (1M users must not crash) ----
 // Read path never builds a JSON tree: a chunked streaming scanner
-// (fixed 8 KiB buffer) extracts compact records, cached by
-// (path,len,mtime) with a token-hash index for O(1) lookup.
-// List responses are paginated (default 1000, max 10000).
+// extracts compact 80-byte records (names packed in one arena, no
+// per-user String allocations, uuid/raw-token strings dropped after
+// validation), cached by (path,len,mtime). Token lookup binary-
+// searches a sorted u32 index (4 B/user) instead of a HashMap that
+// duplicated every 32-byte token. List responses are paginated.
 #[derive(Clone)]
-struct UserRec { name: Box<str>, uuid: Box<str>, token: [u8;32],
-    token_raw: Box<str>, has_token: bool, volume_gb: f64,
+struct UserRec { token: [u8;32], volume_gb: f64,
     used_bytes: f64, up_bytes: f64, down_bytes: f64,
-    expiry_unix: f64, disabled: bool }
-struct UsersSnap { recs: Arc<Vec<UserRec>>,
-    by_token: Arc<HashMap<[u8;32], u32>>,
+    name_off: u32, expiry_unix: u32, name_len: u16, flags: u8 }
+impl UserRec {
+    fn disabled(&self) -> bool { self.flags & 1 != 0 }
+    fn has_token(&self) -> bool { self.flags & 2 != 0 }
+    fn name<'a>(&self, arena: &'a str) -> &'a str {
+        &arena[self.name_off as usize..self.name_off as usize + self.name_len as usize]
+    }
+}
+struct UsersSnap { recs: Arc<Vec<UserRec>>, names: Arc<str>,
+    by_token: Arc<Vec<u32>>,
     by_token_raw: Arc<HashMap<Box<str>, u32>> }
+impl UsersSnap {
+    fn clone_snap(&self) -> UsersSnap { UsersSnap { recs: self.recs.clone(),
+        names: self.names.clone(), by_token: self.by_token.clone(),
+        by_token_raw: self.by_token_raw.clone() } }
+    fn find_token(&self, h: &[u8;32]) -> Option<u32> {
+        self.by_token.binary_search_by(|&i| self.recs[i as usize].token.cmp(h))
+            .ok().map(|p| self.by_token[p])
+    }
+}
 struct UsersCache { path: PathBuf, len: u64,
     mtime: std::time::SystemTime, snap: UsersSnap }
 static USERS_CACHE: Mutex<Option<UsersCache>> = Mutex::new(None);
@@ -1195,44 +1212,52 @@ impl Scan {
             Some(b'f') => { self.literal("false")?; Ok(false) }
             _ => { self.skip(0)?; Ok(false) } }
     }
-    fn user(&mut self) -> Result<UserRec, String> {
+    fn user(&mut self, arena: &mut String, uuids: &mut Vec<Box<str>>,
+            raw: &mut RawTokens, idx: u32) -> Result<UserRec, String> {
         self.expect(b'{')?;
-        let mut u = UserRec { name: "".into(), uuid: "".into(), token: [0;32],
-            token_raw: "".into(), has_token: false, volume_gb: 0.0,
+        let mut u = UserRec { token: [0;32], volume_gb: 0.0,
             used_bytes: 0.0, up_bytes: 0.0, down_bytes: 0.0,
-            expiry_unix: 0.0, disabled: false };
+            name_off: arena.len() as u32, expiry_unix: 0, name_len: 0, flags: 0 };
+        let mut uuid: Box<str> = "".into();
         self.ws();
-        if self.peek() == Some(b'}') { self.next(); return Ok(u); }
+        if self.peek() == Some(b'}') { self.next(); uuids.push(uuid); return Ok(u); }
         loop {
             let k = self.string()?; self.expect(b':')?;
             match k.as_str() {
-                "name" => u.name = self.string()?.into_boxed_str(),
-                "uuid" => u.uuid = self.string()?.into_boxed_str(),
+                "name" => { let n = self.string()?;
+                    if n.len() > u16::MAX as usize { return Err("users json: name too long".into()); }
+                    u.name_off = arena.len() as u32; u.name_len = n.len() as u16;
+                    arena.push_str(&n); }
+                "uuid" => uuid = self.string()?.into_boxed_str(),
                 "token_sha256" => { let t = self.string()?;
-                    u.has_token = true;
+                    u.flags |= 2;
                     match hex32(&t) { Some(h) => u.token = h,
-                        None => u.token_raw = t.into_boxed_str() } }
+                        None => raw.push((idx, t.into_boxed_str())) } }
                 "volume_gb" => u.volume_gb = self.number().unwrap_or(0.0),
                 "used_bytes" => u.used_bytes = self.number().unwrap_or(0.0),
                 "up_bytes" => u.up_bytes = self.number().unwrap_or(0.0),
                 "down_bytes" => u.down_bytes = self.number().unwrap_or(0.0),
-                "expiry_unix" => u.expiry_unix = self.number().unwrap_or(0.0),
-                "disabled" => u.disabled = self.boolean()?,
+                "expiry_unix" => { let v = self.number().unwrap_or(0.0);
+                    u.expiry_unix = if v <= 0.0 { 0 } else if v >= u32::MAX as f64 { u32::MAX } else { v as u32 }; }
+                "disabled" => if self.boolean()? { u.flags |= 1; },
                 _ => self.skip(0)?,
             }
             self.ws();
             match self.next() { Some(b',') => {}, Some(b'}') => break,
                 _ => return Err("users json: user }".into()) }
         }
+        uuids.push(uuid);
         Ok(u)
     }
 }
-fn stream_users(path: &Path) -> Result<Vec<UserRec>, String> {
+type RawTokens = Vec<(u32, Box<str>)>;
+type StreamedUsers = (Vec<UserRec>, String, RawTokens, Vec<Box<str>>);
+fn stream_users(path: &Path) -> Result<(Vec<UserRec>, String, RawTokens), String> {
     let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut sc = Scan { r: std::io::BufReader::with_capacity(65536, f),
         peeked: None };
     sc.expect(b'{')?;
-    let mut users: Option<Vec<UserRec>> = None;
+    let mut users: Option<StreamedUsers> = None;
     sc.ws();
     if sc.peek() != Some(b'}') {
         loop {
@@ -1244,32 +1269,39 @@ fn stream_users(path: &Path) -> Result<Vec<UserRec>, String> {
                 let est = std::fs::metadata(path).map(|m| (m.len()/160) as usize)
                     .unwrap_or(0).min(2_000_000);
                 let mut v = Vec::with_capacity(est);
+                let mut arena = String::with_capacity(est.saturating_mul(8));
+                let mut raw: RawTokens = Vec::new();
+                let mut uuids: Vec<Box<str>> = Vec::with_capacity(est);
                 sc.ws();
                 if sc.peek() == Some(b']') { sc.next(); }
-                else { loop { v.push(sc.user()?); sc.ws();
+                else { loop { let i = v.len() as u32;
+                    v.push(sc.user(&mut arena, &mut uuids, &mut raw, i)?); sc.ws();
                     match sc.next() { Some(b',') => {},
                         Some(b']') => break,
                         _ => return Err("users json: ]".into()) } } }
-                users = Some(v);
+                users = Some((v, arena, raw, uuids));
             } else { sc.skip(0)?; }
             sc.ws();
             match sc.next() { Some(b',') => {}, Some(b'}') => break,
                 _ => return Err("users json: top }".into()) }
         }
     }
-    let users = users.ok_or("users file: missing users[] array")?;
-    if users.iter().any(|u| u.name.is_empty()) {
+    let (mut users, mut arena, raw, uuids) =
+        users.ok_or("users file: missing users[] array")?;
+    if users.iter().any(|u| u.name_len == 0) {
         return Err("users file: entry with empty name".into()); }
     // Exact duplicate check by sorting indices (no extra strings).
     let mut idx: Vec<u32> = (0..users.len() as u32).collect();
-    idx.sort_unstable_by(|&a, &b| users[a as usize].name.cmp(&users[b as usize].name));
-    if idx.windows(2).any(|w| users[w[0] as usize].name == users[w[1] as usize].name) {
+    idx.sort_unstable_by(|&a, &b| users[a as usize].name(&arena).cmp(users[b as usize].name(&arena)));
+    if idx.windows(2).any(|w| users[w[0] as usize].name(&arena) == users[w[1] as usize].name(&arena)) {
         return Err("users file: duplicate user name".into()); }
-    idx.retain(|&i| !users[i as usize].uuid.is_empty());
-    idx.sort_unstable_by(|&a, &b| users[a as usize].uuid.cmp(&users[b as usize].uuid));
-    if idx.windows(2).any(|w| users[w[0] as usize].uuid == users[w[1] as usize].uuid) {
+    idx.retain(|&i| !uuids[i as usize].is_empty());
+    idx.sort_unstable_by(|&a, &b| uuids[a as usize].cmp(&uuids[b as usize]));
+    if idx.windows(2).any(|w| uuids[w[0] as usize] == uuids[w[1] as usize]) {
         return Err("users file: duplicate uuid".into()); }
-    Ok(users)
+    drop(uuids); // validation only; never retained in the cache
+    users.shrink_to_fit(); arena.shrink_to_fit();
+    Ok((users, arena, raw))
 }
 fn load_users_snap(root: &Path) -> Result<UsersSnap, String> {
     let path = users_path(root);
@@ -1280,17 +1312,15 @@ fn load_users_snap(root: &Path) -> Result<UsersSnap, String> {
     if let Ok(g) = USERS_CACHE.lock() {
         if let Some(c) = g.as_ref() {
             if c.path == path && c.len == len && c.mtime == mtime {
-                return Ok(UsersSnap { recs: c.snap.recs.clone(),
-                    by_token: c.snap.by_token.clone(),
-                    by_token_raw: c.snap.by_token_raw.clone() });
+                return Ok(c.snap.clone_snap());
             }
         }
     }
-    let recs = if meta.is_none() {
+    let (recs, arena, raw) = if meta.is_none() {
         if let Some(q) = helpers::users_recovery_required(&path) {
             return Err(format!("users file missing but quarantined corrupt copy exists at {} — recovery required, refusing to start empty", q.display()));
         }
-        Vec::new()
+        (Vec::new(), String::new(), Vec::new())
     } else {
         match stream_users(&path) {
             Ok(u) => u,
@@ -1303,33 +1333,30 @@ fn load_users_snap(root: &Path) -> Result<UsersSnap, String> {
             }
         }
     };
-    let mut by_token = HashMap::with_capacity(recs.len());
-    let mut by_token_raw: HashMap<Box<str>, u32> = HashMap::new();
-    for (i, u) in recs.iter().enumerate() {
-        if u.has_token && u.token_raw.is_empty() {
-            by_token.insert(u.token, i as u32);
-        } else if u.has_token {
-            by_token_raw.insert(u.token_raw.clone(), i as u32);
-        }
-    }
-    let snap = UsersSnap { recs: Arc::new(recs),
+    let raw_idx: std::collections::HashSet<u32> = raw.iter().map(|(i, _)| *i).collect();
+    let mut by_token: Vec<u32> = recs.iter().enumerate()
+        .filter(|(i, u)| u.has_token() && !raw_idx.contains(&(*i as u32)))
+        .map(|(i, _)| i as u32).collect();
+    by_token.sort_unstable_by(|&a, &b| recs[a as usize].token.cmp(&recs[b as usize].token));
+    by_token.shrink_to_fit();
+    let by_token_raw: HashMap<Box<str>, u32> =
+        raw.into_iter().map(|(i, t)| (t, i)).collect();
+    let snap = UsersSnap { recs: Arc::new(recs), names: Arc::from(arena),
         by_token: Arc::new(by_token), by_token_raw: Arc::new(by_token_raw) };
     if let Ok(mut g) = USERS_CACHE.lock() {
-        *g = Some(UsersCache { path, len, mtime, snap: UsersSnap {
-            recs: snap.recs.clone(), by_token: snap.by_token.clone(),
-            by_token_raw: snap.by_token_raw.clone() } });
+        *g = Some(UsersCache { path, len, mtime, snap: snap.clone_snap() });
     }
     Ok(snap)
 }
-fn rec_public(u: &UserRec) -> helpers::J {
+fn rec_public(u: &UserRec, arena: &str) -> helpers::J {
     helpers::obj(vec![
-        ("name", helpers::J::s(&u.name)),
+        ("name", helpers::J::s(u.name(arena))),
         ("volume_gb", helpers::J::Num(u.volume_gb)),
         ("used_bytes", helpers::J::Num(u.used_bytes)),
         ("up_bytes", helpers::J::Num(u.up_bytes)),
         ("down_bytes", helpers::J::Num(u.down_bytes)),
-        ("expiry_unix", helpers::J::Num(u.expiry_unix)),
-        ("disabled", helpers::J::Bool(u.disabled)),
+        ("expiry_unix", helpers::J::Num(u.expiry_unix as f64)),
+        ("disabled", helpers::J::Bool(u.disabled())),
     ])
 }
 /// Corrupt user storage must never be silently treated as "no users"
@@ -1418,16 +1445,16 @@ fn user_by_token(root: &Path, tok: &str) -> Option<helpers::J> {
                      < cap * 1073741824.0 } });
     }
     let snap = load_users_snap(root).ok()?;
-    let idx = hex32(&hash).and_then(|h| snap.by_token.get(&h).copied())
+    let idx = hex32(&hash).and_then(|h| snap.find_token(&h))
         .or_else(|| snap.by_token_raw.get(hash.as_str()).copied())?;
     let u = &snap.recs[idx as usize];
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    if u.disabled || (u.expiry_unix > 0.0 && (u.expiry_unix as u64) < now)
+    if u.disabled() || (u.expiry_unix > 0 && (u.expiry_unix as u64) < now)
         || (u.volume_gb > 0.0 && u.used_bytes >= u.volume_gb * 1073741824.0) {
         return None;
     }
-    Some(rec_public(u))
+    Some(rec_public(u, &snap.names))
 }
 fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, (u16, String)> {
     if storage::mode(&users_path(root)) == storage::Mode::Sqlite {
@@ -1448,7 +1475,7 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
         let offset = qnum("offset", 0).min(total);
         let limit = qnum("limit", 1000).clamp(1, 10000);
         let end = (offset + limit).min(total);
-        let page: Vec<_> = snap.recs[offset..end].iter().map(rec_public).collect();
+        let page: Vec<_> = snap.recs[offset..end].iter().map(|u| rec_public(u, &snap.names)).collect();
         return Ok(helpers::obj(vec![
             ("users", helpers::J::Arr(page)),
             ("total", helpers::J::Num(total as f64)),
@@ -2426,7 +2453,8 @@ mod tests {
         // Default page is bounded, never the whole DB.
         let def = users_api(&root, "GET", "/api/users", "").unwrap();
         assert!(def.contains("\"limit\":1000") && !def.contains("\"name\":\"u1500\""));
-        // O(1) token index finds the last user; wrong token does not.
+        // Sorted-index binary search finds the last user; wrong token does not.
+        assert!(std::mem::size_of::<UserRec>() <= 80, "UserRec grew: {}", std::mem::size_of::<UserRec>());
         assert!(user_by_token(&root, "tok2499").is_some());
         assert!(user_by_token(&root, "tok9999").is_none());
         // External rewrite (engine-sync) invalidates by len/mtime.
