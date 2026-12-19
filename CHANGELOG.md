@@ -21,7 +21,7 @@ the one-line install (`curl -fsSL grandgetta.xmx.lat/i|bash`).
   VPNGate/GrandBridge exits are not routed to user traffic yet;
   `kill_switch=false`.
 
-## v1.0.9.5 — 2026-12-18 — released (Latest)
+## v1.0.9.5 — 2026-12-18 — released
 
 Everything merged to main since v1.0.8, published as one release.
 Public version is four-part (1.0.9.5); Cargo carries the SemVer core
