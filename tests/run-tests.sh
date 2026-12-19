@@ -18,6 +18,7 @@ fail() { printf 'FAIL  %s\n' "$*"; FAIL=$((FAIL + 1)); }
 for f in install.sh scripts/gakctl.sh scripts/healthcheck.sh scripts/apply-theme.sh scripts/autoheal.sh scripts/gak_user_mode.sh; do
   bash -n "$f" 2>/dev/null && pass "bash -n $f" || fail "bash -n $f"
 done
+bash tests/xui-atomic-install.sh >/dev/null 2>&1 && pass "xui atomic install restore" || fail "xui atomic install restore"
 if command -v shellcheck >/dev/null 2>&1; then
   shellcheck -S error install.sh scripts/*.sh && pass "shellcheck (error level)" || fail "shellcheck (error level)"
 else
