@@ -101,6 +101,34 @@ curl -I https://relay.YOUR_DOMAIN/
 ⚠️ Never hand users the raw `*.gcorecdn.com` address; it is filtered in
 Iran. Always front it with your own domain. WS/XHTTP only, no REALITY/UDP.
 
+### Free CDNs like Gcore
+
+![Free CDN step](images/relay/step2.svg)
+
+| Site | Free cap (checked December 2026) | Relay note |
+|---|---|---|
+| Gcore | 1 TB CDN traffic/month | section above; your domain in front, never the raw address |
+| Tencent EdgeOne | Free limited beta: unmetered traffic/requests, no SLA, 1 site, Edge Functions up to 3M | Cloudflare-like; WS/XHTTP, read the proxy terms |
+| QUIC.cloud | Free plan: unmetered bandwidth on the restricted US/EU network | mostly WordPress sites; test WS before trusting it |
+| ArvanCloud | free plan around 50 GB traffic and 1M requests/month (exact figure in panel) | Iranian CDN, good domestic ping; its own terms/verification |
+| Amazon CloudFront | always free: 1 TB data transfer out + 10M requests/month | AWS account requires a card; no card = path closed |
+| Bunny.net / Fastly / KeyCDN / CDN77 | no permanent free tier; trial/limited credit | short tests only |
+| jsDelivr / Statically | free static files from GitHub | not a relay; subscription page/files only |
+
+Every CDN follows the same steps: register `relay.YOUR_DOMAIN` in the
+CDN panel, set the origin to the main server on 443, disable cache for
+the WS/XHTTP path, put the record the CDN gives you in DNS, and test:
+
+```bash
+dig +short relay.YOUR_DOMAIN
+curl -I https://relay.YOUR_DOMAIN/
+# User config: Address/SNI/Host = relay.YOUR_DOMAIN, Port = 443
+# Path = main server WS/XHTTP path; REALITY and UDP never pass a CDN
+```
+
+Check traffic weekly; a free CDN either cuts off or bills when the cap
+ends. Turn the usage alert on the first day.
+
 ---
 
 ## 3) Linux relay on a free server (TCP/UDP)
