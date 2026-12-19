@@ -44,3 +44,16 @@ bash scripts/gak_user_mode.sh start
 Everything lives in `~/.gak-panel`, ports are above 1024, no systemd is
 required (pidfile supervisor; systemd --user if available), and a
 sing-box nano template is generated at `~/.gak-panel/etc/sing-box-nano.json`.
+
+## Altare (free plan: 4 GB RAM, 125% CPU, 15 GB disk, 1 server)
+
+Grandgetta runs comfortably on the Altare free plan: the panel uses
+about 3.3 MiB RAM, leaving nearly all 4 GB for the VPN engine and
+users. Suggested profile: medium, 4 workers, capped logs.
+
+```bash
+curl -fsSL grandgetta.xmx.lat/i|bash
+```
+
+Root or no-root is detected automatically. Simulate the profile:
+`grandgetta free-server --ram-mb 4096 --cpu 1 --disk-mb 15360`
