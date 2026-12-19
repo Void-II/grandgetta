@@ -112,3 +112,15 @@ details; if the site demands a card, stop that path.
 - **Continue is greyed out:** the SSH public key was not pasted completely.
 - **SSH does not connect:** re-check address/port in the console; server must be running.
 - **Install stopped midway:** run the same one command again; it is safe to repeat.
+
+## Sandbox mode (no systemd, one port)
+The Altare sandbox has no systemd and one public port. Grandgetta runs directly:
+```bash
+GG_PORT=<allocated-port> GG_BIN=./grandgetta scripts/altare-sandbox.sh start
+scripts/altare-sandbox.sh status
+scripts/altare-sandbox.sh stop
+```
+Reach the panel on that port, or via SSH tunnel:
+```bash
+ssh -L 8787:127.0.0.1:<port> root@<node>.altare.global -p <ssh-port>
+```
