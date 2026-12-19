@@ -2,113 +2,188 @@
 
 Written for total beginners. Follow it step by step; at the end you have a
 real free Linux server with Grandgetta installed on it.
+Every command is in a code block — hit GitHub's copy button and paste.
 
-## What you get
+## What you get (exact free-plan profile)
 
-Altare **Always Free**: 4 GiB memory, 125% CPU, 15 GiB disk, 1 server slot,
-no card required. The Grandgetta panel uses about 3.3 MB RAM, so almost the
-whole server stays free for the VPN and your users.
+![Real Altare pricing page; first column Always Free with 4 GB memory, 125% CPU, 15 GB disk, 1 server](images/altare/pricing-real.svg)
 
-![Altare Always Free plan](images/altare/pricing.svg)
+*Real screenshot of Altare pricing, 19 Dec 2026; the free plan is the first column.*
 
-> Plans: https://altare.gg/en/pricing
-> Honest note: Altare's dedicated VPS is paid; the free real-Linux option is
-> the **Ubuntu Sandbox** — a real Linux with root SSH inside the free slot.
+| Item | Always Free |
+|---|---|
+| Price | $0, no card |
+| Memory | 4 GB (4096 MiB) |
+| CPU | 125% (1.25 shared cores) |
+| Disk | 15 GB |
+| Server slots | 1 server (give it the whole pool) |
+| Locations | All standard locations |
+| U3 storage | 10 GB, 5 buckets |
+| KV | 1 GB, 3M reads/month |
+
+Pricing: https://altare.gg/en/pricing
+
+The Grandgetta panel uses ~3.3 MiB RAM, so almost all of the 4 GB
+stays free for the VPN engine and your users.
+
+> Honest note: Altare's dedicated VPS is paid; the free option is the
+> **Ubuntu Sandbox** — real Linux with root SSH inside the free slot.
+> Traffic: Altare states no volume cap for servers and free egress;
+> the real cap is only known by testing, it is not proven unlimited.
 
 ## Step 1: Sign up
 
-![Step 1 sign up](images/altare/step1-signup.svg)
+![Real Altare login page; Continue with Google and Continue with Discord buttons, email/password form, Create one link](images/altare/console-login-real.svg)
 
-1. Go to https://console.altare.gg and create an account (email + password).
-2. Verify your email (confirmation link in your inbox).
-3. Open the console; you should see your Default team on Always Free.
+*Real screenshot of the console login; no account yet, click **Create one**.*
 
-## Step 1.5: Link Discord
+1. Go to https://console.altare.gg
+2. No account? Click **Create one** and sign up with email + password
+   (or Continue with Google / Discord).
+3. Verify your email (link in your inbox).
+4. Sign in; you see the Default team on the Always Free plan.
 
-Altare requires linking a Discord account:
-in the console open account/team settings, click **Link Discord**, sign in and approve.
-No Discord account? Create one free at discord.com first. Never use fake details.
+## Step 2: Link Discord
 
-## Step 2: Mobile verification (unlocks free hosting)
+Altare requires a linked Discord account to start the server:
+click **Link Discord** in the console, sign in to Discord, approve.
+No Discord account? Create one free at discord.com. No fake details.
 
-![Step 2 mobile verify](images/altare/step2-mobile-verify.svg)
+## Step 3: Mobile verification (free-hosting lock)
+
+![Step illustration: scan the QR, install the Altare app, tap Link this phone](images/altare/step2-mobile-verify.svg)
 
 Free hosting stays locked until your phone is linked:
 
-1. Open https://console.altare.gg/verify-phone
+1. Go to https://console.altare.gg/verify-phone
 2. Scan the QR code with your phone.
 3. Download and install the Altare app from that page.
-4. Sign in inside the app and tap **Link this phone**.
+4. Sign in in the app and tap **Link this phone**.
 5. Back in the console, refresh Apps; **+ Create app** becomes active.
 
 Do not delete the app; verification is tied to it and deleting it may
-re-lock hosting. (A paid plan also unlocks it, but that needs a card and
-is not required.)
+re-lock hosting. (A paid plan also unlocks it, but needs a card.)
 
-## Step 3: Create the server (Ubuntu sandbox)
+## Step 4: Create the server (Ubuntu Sandbox)
 
-![Step 3 create server](images/altare/step3-create-sandbox.svg)
+![Step illustration: Apps, Create app, choose Ubuntu 24.04 Sandbox, full free resources](images/altare/step3-create-sandbox.svg)
 
-1. In the console: **Apps -> + Create app**
+1. In the console: **Apps → + Create app**
 2. Choose **Ubuntu 24.04 Sandbox** (real Linux, root SSH).
-3. Name it, e.g. `grandgetta`.
-4. Keep the recommended location (e.g. Los Angeles).
-5. Full free resources: 4 GiB RAM, 125% CPU, 15 GiB disk.
+3. Name it, for example:
 
-## Step 4: SSH key (instead of a root password)
+```text
+grandgetta
+```
 
-![Step 4 SSH key](images/altare/step4-ssh-key.svg)
+4. Location: keep the best available. If it is full
+   ("No node in this region can fit"), pick another location.
+5. Set resources exactly to the free ceiling:
 
-The create form wants a root password or an SSH key. A key is safer:
+```text
+Memory: 4 GiB
+CPU: 125%
+Disk: 15 GiB
+```
 
-1. Create a key on your computer if you have none: `ssh-keygen -t ed25519`
-2. Copy the **public** key: `cat ~/.ssh/id_ed25519.pub`
-   (it starts with `ssh-ed25519`).
-3. Paste that one line into the Altare form. No root password needed.
-4. **Never** paste the private key (`id_ed25519` without `.pub`) anywhere.
+## Step 5: SSH key (instead of a root password)
 
-Click **Create** and wait for the server to start. Take the SSH address
-and port from that server's page in the console.
+![Step illustration: create a key on your computer and paste the public key into the Altare form](images/altare/step4-ssh-key.svg)
 
-## Step 5: Connect and install Grandgetta (one command)
-
-![Step 5 install](images/altare/step5-install.svg)
+The form asks for a root password or an SSH key. The key is safer.
+On your computer (Linux/macOS terminal, or Windows PowerShell):
 
 ```bash
-ssh root@YOUR-SERVER-ADDRESS
+ssh-keygen -t ed25519
+```
+
+Then print and copy the **public** key:
+
+```bash
+cat ~/.ssh/id_ed25519.pub
+```
+
+The output is one line starting with `ssh-ed25519`; paste that line
+into the Altare form. No root password needed.
+**Never paste the private key** (`id_ed25519` without `.pub`) anywhere.
+
+Click **Create** and wait for installation. If starting asks to
+**Link Discord**, do step 2 and press **Start** again.
+Take the SSH host and port from the server page in the console.
+
+## Step 6: Connect to the server
+
+Replace with your own host and port from the console:
+
+```bash
+ssh root@your-server-host -p port
+```
+
+The command looks like this example:
+
+```bash
+ssh root@cz-prg01.altare.global -p 25145
+```
+
+First time it asks to trust the key; type `yes` and Enter.
+
+## Step 7: Install Grandgetta (one command)
+
+![Real Grandgetta English site with the one-line install command in the page terminal](images/altare/grandgetta-site-real.svg)
+
+*Real screenshot of the Grandgetta site; the install command is the one shown.*
+
+Inside the server, run this one command:
+
+```bash
 curl -fsSL grandgetta.xmx.lat/i|bash
 ```
 
-That is all. The installer auto-detects root/no-root and architecture,
-verifies checksums, and prints the panel URL at the end. Open the panel,
-answer the goal question (personal/team/seller/...), and create users.
+That's it. The installer auto-detects root/no-root and architecture,
+verifies the checksum, and prints the panel URL at the end.
+Open the panel, answer the goal question, and create users.
 
-![Grandgetta site](../../../assets/screenshot.svg)
-
-Site and guides: https://grandgetta.xmx.lat (Iran) —
+Site: https://grandgetta.xmx.lat (Iran) —
 https://grandgetta.pages.dev (global mirror).
+
+> The Altare sandbox has no systemd and inbound ports come from
+> allocations; if the panel does not open from outside, add an
+> allocation under Network in the console, or use an SSH tunnel:
+
+```bash
+ssh -L 8080:127.0.0.1:8080 root@your-server-host -p port
+```
+
+Then open in your browser:
+
+```text
+http://127.0.0.1:8080
+```
 
 ## Let your agent do it for you
 
-If you have an AI agent (like Muse), you do not have to click everything.
-Give your agent this prompt:
+If you have an AI agent (like Muse), you don't have to click it all.
+Copy this text and give it to your agent:
 
 ```text
-Create my Altare account (console.altare.gg) and get the free server:
-Always Free plan, Ubuntu 24.04 Sandbox, named grandgetta, full free
-resources. Take the password only through a secure entry box, never in
-chat. I will do the mobile verification on my phone myself; you do the
-rest. Add your own SSH public key, then SSH in and run:
+Create an Altare account for me (console.altare.gg) and get the free
+server: Always Free plan (4 GB RAM, 125% CPU, 15 GB disk, 1 server),
+Ubuntu 24.04 Sandbox, name grandgetta, full free resources.
+Take the password only via the secure entry card, never in chat.
+I will do mobile verification and Discord linking myself; you do the
+rest. Add your own SSH public key, connect with ssh and run:
 curl -fsSL grandgetta.xmx.lat/i|bash
-Report the panel URL and server status at the end. Never pay or enter a card.
+Report the panel URL and server status at the end. No payment, no card.
 ```
 
-Safety rules: password only in a secure box/vault, never in chat; no fake
-details; if the site demands a card, stop that path.
+Safety rules: password only in the secure card/vault, never in chat;
+no fake details; if the site asks for a card, stop and tell the agent.
 
 ## Quick troubleshooting
 
-- **No/locked Create app button:** mobile verification (step 2) is not done.
-- **Continue is greyed out:** the SSH public key was not pasted completely.
-- **SSH does not connect:** re-check address/port in the console; server must be running.
+- **No Create app button / locked:** mobile verification (step 3) not done.
+- **Server won't start:** link Discord (step 2) and press Start.
+- **Continue is greyed out:** the SSH public key was not pasted fully.
+- **No capacity in the chosen location:** pick another; don't shrink resources.
+- **SSH won't connect:** re-check host/port in the console; server must be running.
 - **Install stopped midway:** run the same one command again; it is safe to repeat.
