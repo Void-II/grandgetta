@@ -44,11 +44,12 @@ fn rollback_file(src: &Path, dest: &Path, orig_mode: Option<u32>) -> Result<(), 
 /// GG-13: enumeration errors are fatal, never silently skipped — a
 /// backup that quietly omitted an unreadable users.json or key file
 /// is worse than no backup, because it looks healthy.
-fn collect_files(paths: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+fn collect_files(paths: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<PathBuf>, u64), String> {
     let mut out = Vec::new();
     let mut skipped_symlinks = Vec::new();
+    let mut excluded_bytes = 0u64;
     fn walk(dir: &Path, out: &mut Vec<PathBuf>,
-            skipped: &mut Vec<PathBuf>) -> Result<(), String> {
+            skipped: &mut Vec<PathBuf>, excluded: &mut u64) -> Result<(), String> {
         let rd = std::fs::read_dir(dir)
             .map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
         for e in rd {
@@ -60,8 +61,19 @@ fn collect_files(paths: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<PathBuf>), Stri
             // But skipping one SILENTLY makes an incomplete backup
             // look complete — record it in the manifest + warn.
             if p.is_symlink() { skipped.push(p); continue; }
-            if p.is_dir() && name != "__pycache__" && name != ".git" { walk(&p, out, skipped)?; }
-            else if p.is_file() { out.push(p); }
+            // Lighter backups: caches/logs/temp are rebuildable junk,
+            // never panel state. Explicitly included files bypass this.
+            let low = name.to_ascii_lowercase();
+            if p.is_dir() && matches!(low.as_str(), "__pycache__"|".git"|"cache"|".cache"|"logs"|"log"|"tmp"|"temp"|"node_modules") {
+                fn size(d:&Path)->u64{std::fs::read_dir(d).map(|r|r.flatten().map(|e|{let p=e.path();if p.is_dir()&&!p.is_symlink(){size(&p)}else{e.metadata().map(|m|m.len()).unwrap_or(0)}}).sum()).unwrap_or(0)}
+                *excluded += size(&p); continue;
+            }
+            if p.is_dir() { walk(&p, out, skipped, excluded)?; }
+            else if p.is_file() {
+                if low.ends_with(".log")||low.ends_with(".tmp")||low.ends_with(".cache")||low.ends_with(".pyc") {
+                    *excluded += p.metadata().map(|m|m.len()).unwrap_or(0);
+                } else { out.push(p); }
+            }
         }
         Ok(())
     }
@@ -70,12 +82,12 @@ fn collect_files(paths: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<PathBuf>), Stri
             return Err(format!("refusing to back up symlink {}", p.display()));
         }
         if p.is_file() { out.push(p.clone()); }
-        else if p.is_dir() { walk(p, &mut out, &mut skipped_symlinks)?; }
+        else if p.is_dir() { walk(p, &mut out, &mut skipped_symlinks, &mut excluded_bytes)?; }
         else { return Err(format!("backup path does not exist: {}", p.display())); }
     }
     out.sort(); out.dedup();
     skipped_symlinks.sort(); skipped_symlinks.dedup();
-    Ok((out, skipped_symlinks))
+    Ok((out, skipped_symlinks, excluded_bytes))
 }
 fn stamp() -> String {
     // UTC stamp without chrono: days->date conversion
@@ -102,7 +114,7 @@ fn tar_extract_to(archive: &Path, dest: &Path) -> Result<(), String> {
     // Inspect BEFORE extracting: a crafted archive with symlink/hardlink
     // or ../ entries could otherwise write outside dest during extract,
     // long before the manifest check runs.
-    let listing = std::process::Command::new("tar").args(["-tvzf"]).arg(archive)
+    let listing = std::process::Command::new("tar").args(["-tvf"]).arg(archive)
         .output().map_err(|e| e.to_string())?;
     if !listing.status.success() { return Err("tar list failed (corrupt archive?)".into()); }
     for line in String::from_utf8_lossy(&listing.stdout).lines() {
@@ -126,7 +138,7 @@ fn tar_extract_to(archive: &Path, dest: &Path) -> Result<(), String> {
     }
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let out = std::process::Command::new("tar")
-        .args(["-xzf"]).arg(archive).arg("-C").arg(dest)
+        .args(["-xf"]).arg(archive).arg("-C").arg(dest)
         .args(["--no-same-owner", "--no-same-permissions"])
         .output().map_err(|e| e.to_string())?;
     if out.status.success() { Ok(()) } else { Err("tar extract failed".into()) }
@@ -326,14 +338,39 @@ pub fn backup_run(args: &[String]) -> i32 {
                 }
             } else { None };
             let keep: usize = match arg(args, "--keep") {
-                None => 7,
+                None => 30,
                 Some(v) => match v.parse::<usize>() {
                     // --keep 0 used to prune EVERY backup incl. the new one.
                     Ok(n) if n >= 1 => n,
                     _ => { eprintln!("--keep must be >= 1 (got {v}); nothing created"); return 2; }
                 },
             };
-            let (files, skipped_symlinks) = match collect_files(&paths) {
+            let retention_days: u64 = match arg(args, "--retention-days") {
+                None => 30,
+                Some(v) => match v.parse::<u64>() {
+                    Ok(n) if (1..=3650).contains(&n) => n,
+                    _ => { eprintln!("--retention-days must be 1-3650 (got {v}); nothing created"); return 2; }
+                },
+            };
+            let compression_req = arg(args, "--compression").map(|s| s.to_string())
+                .or_else(|| std::env::var("GAK_AUTO_BACKUP_COMPRESSION").ok())
+                .unwrap_or_else(|| "auto".into()).to_ascii_lowercase();
+            if !matches!(compression_req.as_str(), "auto"|"zstd"|"xz"|"gzip") {
+                eprintln!("--compression must be auto|zstd|xz|gzip"); return 2;
+            }
+            let have = |cmd:&str| std::process::Command::new(cmd).arg("--version")
+                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                .status().map(|s|s.success()).unwrap_or(false);
+            let compression = match compression_req.as_str() {
+                "zstd" if have("zstd") => "zstd",
+                "xz" if have("xz") => "xz",
+                "gzip" => "gzip",
+                _ if have("zstd") => "zstd",
+                _ if have("xz") => "xz",
+                _ => "gzip",
+            };
+            let ext = match compression { "zstd"=>"tar.zst", "xz"=>"tar.xz", _=>"tar.gz" };
+            let (files, skipped_symlinks, excluded_bytes) = match collect_files(&paths) {
                 Ok(f) => f,
                 Err(e) => { eprintln!("backup: {e} — aborting, no archive written"); return 1; }
             };
@@ -343,20 +380,20 @@ pub fn backup_run(args: &[String]) -> i32 {
             }
             let out_arg = arg(args, "--out");
             let archive = match out_arg {
-                Some(o) if o.ends_with(".tar.gz") || o.ends_with(".tgz") => PathBuf::from(o),
+                Some(o) if o.ends_with(".tar.gz") || o.ends_with(".tgz") || o.ends_with(".tar.xz") || o.ends_with(".tar.zst") => PathBuf::from(o),
                 Some(o) => { let _ = std::fs::create_dir_all(o);
                     if let Err(e) = chmod_path(Path::new(o), 0o700) {
                         eprintln!("backup: {e} — aborting, no archive written"); return 1;
                     }
-                    PathBuf::from(o).join(format!("gak-backup-{}-{}-{}.tar.gz",
-                        stamp(), std::process::id(), token_urlsafe(6))) }
+                    PathBuf::from(o).join(format!("gak-backup-{}-{}-{}.{}",
+                        stamp(), std::process::id(), token_urlsafe(6), ext)) }
                 None => { let d = expand_home("~/gak-backups");
                     let _ = std::fs::create_dir_all(&d);
                     if let Err(e) = chmod_path(&d, 0o700) {
                         eprintln!("backup: {e} — aborting, no archive written"); return 1;
                     }
-                    d.join(format!("gak-backup-{}-{}-{}.tar.gz",
-                        stamp(), std::process::id(), token_urlsafe(6))) }
+                    d.join(format!("gak-backup-{}-{}-{}.{}",
+                        stamp(), std::process::id(), token_urlsafe(6), ext)) }
             };
             // Stage in a private dir; any copy failure aborts the whole
             // backup instead of silently producing an incomplete archive.
@@ -461,7 +498,12 @@ pub fn backup_run(args: &[String]) -> i32 {
                     Ok(c) => c, Err(_) => return false,
                 };
                 let tar_out = match tar.stdout.take() { Some(o) => o, None => return false };
-                let gzip = Command::new("nice").args(["-n", "19", "gzip", "-9", "-c"])
+                let comp_args: &[&str] = match compression {
+                    "zstd" => &["-n","19","zstd","-19","--long=27","-q","-c"],
+                    "xz" => &["-n","19","xz","-9e","-T1","-c"],
+                    _ => &["-n","19","gzip","-9","-c"],
+                };
+                let gzip = Command::new("nice").args(comp_args)
                     .stdin(tar_out).stdout(out_file).stderr(Stdio::null()).status();
                 let tar_status = tar.wait().map(|s| s.success()).unwrap_or(false);
                 match gzip {
@@ -555,9 +597,10 @@ pub fn backup_run(args: &[String]) -> i32 {
             let raw_bytes: u64 = files.iter()
                 .filter_map(|f| std::fs::metadata(f).ok().map(|m| m.len())).sum();
             let out_bytes = std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
-            println!("backup: {} ({} files, raw {} bytes -> {} bytes, gzip-9{})",
-                final_path.display(), files.len(), raw_bytes, out_bytes,
-                if encrypt_pass.is_some() { " + encrypted" } else { "" });
+            println!("backup: {} ({} files, raw {} bytes -> {} bytes, {}{}, excluded junk {} bytes, retention {} days / keep {})",
+                final_path.display(), files.len(), raw_bytes, out_bytes, compression,
+                if encrypt_pass.is_some() { " + encrypted" } else { "" },
+                excluded_bytes, retention_days, keep);
             if let Some(dir) = final_path.parent() {
                 let mut backs: Vec<PathBuf> = std::fs::read_dir(dir).map(|rd| rd.flatten()
                     .map(|e| e.path())
@@ -566,7 +609,12 @@ pub fn backup_run(args: &[String]) -> i32 {
                     .collect()).unwrap_or_default();
                 backs.sort_by_key(|p| std::cmp::Reverse(
                     p.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH)));
-                for old in backs.iter().skip(keep).filter(|old| *old != &final_path) {
+                let cutoff = std::time::SystemTime::now()
+                    - std::time::Duration::from_secs(retention_days.saturating_mul(86400));
+                for (idx, old) in backs.iter().enumerate().filter(|(idx, old)| {
+                    *old != &final_path && (*idx >= keep
+                        || old.metadata().and_then(|m| m.modified()).map(|t| t < cutoff).unwrap_or(false))
+                }) { let _ = idx;
                     let _ = std::fs::remove_file(old);
                     println!("   pruned old backup {}", old.file_name().unwrap().to_string_lossy());
                 }

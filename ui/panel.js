@@ -446,6 +446,26 @@ function renderSettings() {
     return '<div class="switch-row"><div class="switch-text"><b>' + esc(title) + "</b><span>" +
       esc(desc) + '</span></div><button class="switch" role="switch" aria-checked="' + on +
       '" data-setting="' + key + '" aria-label="' + esc(title) + '"></button></div>';
+  }).join("") + backupFieldsHtml();
+}
+const BACKUP_FIELDS = [
+  ["auto_backup_interval_hours","فاصلهٔ بکاپ (ساعت)","24","number"],
+  ["auto_backup_retention_days","نگهداری بکاپ (روز)","30","number"],
+  ["auto_backup_keep","حداکثر تعداد بکاپ","30","number"],
+  ["auto_backup_compression","فشرده‌سازی","auto","select:auto,zstd,xz,gzip"],
+  ["auto_backup_max_delay_hours","حداکثر تعویق هنگام شلوغی (ساعت)","6","number"],
+  ["auto_backup_idle_load","آستانهٔ بار خلوت","1","number"],
+  ["auto_backup_destination","مقصد بکاپ","local","select:local,drive,s3,webdav"],
+  ["auto_backup_dir","پوشهٔ بکاپ","","text"],
+];
+function backupFieldsHtml(){
+  const fields = state.fields || {};
+  return '<h3>بکاپ خودکار</h3>' + BACKUP_FIELDS.map(([key,title,def,kind])=>{
+    const v = fields[key] != null && fields[key] !== "" ? fields[key] : def;
+    const input = kind.startsWith("select:")
+      ? '<select data-backup-field="'+key+'">'+kind.slice(7).split(",").map(o=>'<option value="'+o+'"'+(o===v?" selected":"")+'>'+o+'</option>').join("")+'</select>'
+      : '<input data-backup-field="'+key+'" type="'+kind+'" value="'+esc(v)+'" placeholder="'+esc(def)+'">';
+    return '<label class="switch-row"><span class="switch-text"><b>'+esc(title)+'</b></span>'+input+'</label>';
   }).join("");
 }
 $("#settings-rows").addEventListener("click", (e) => {
@@ -457,7 +477,9 @@ $("#settings-rows").addEventListener("click", (e) => {
 });
 $("#save-settings").addEventListener("click", async () => {
   try {
-    await api("/api/settings", { method: "POST", body: draftSettings });
+    const body = { ...draftSettings };
+    document.querySelectorAll("[data-backup-field]").forEach((el)=>{ body[el.dataset.backupField] = el.value; });
+    await api("/api/settings", { method: "POST", body });
     await loadSettings(); renderSettings();
     toast("ذخیره شد؛ با ری‌استارت یا نصب بعدی اعمال می‌شود.");
   } catch (err) { toast(err.message || "ذخیرهٔ تنظیمات ناموفق بود.", true); }
@@ -492,6 +514,7 @@ async function loadUsers() {
 async function loadSettings() {
   const s = await api("/api/settings");
   state.settings = (s && typeof s === "object") ? (s.toggles || s.settings || s) : {};
+  state.fields = (s && s.fields) || {};
 }
 function renderAll() {
   renderRuntime();

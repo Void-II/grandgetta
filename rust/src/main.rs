@@ -242,6 +242,8 @@ static FIELDS: &[Field] = &[
     f("workers", "GAK_WORKERS", Kind::Num),
     f("auto_backup_interval_hours", "GAK_AUTO_BACKUP_INTERVAL_HOURS", Kind::Num),
     f("auto_backup_keep", "GAK_AUTO_BACKUP_KEEP", Kind::Num),
+    f("auto_backup_retention_days", "GAK_AUTO_BACKUP_RETENTION_DAYS", Kind::Num),
+    f("auto_backup_compression", "GAK_AUTO_BACKUP_COMPRESSION", Kind::Choice(&["", "auto", "zstd", "xz", "gzip"])),
     f("auto_backup_max_delay_hours", "GAK_AUTO_BACKUP_MAX_DELAY_HOURS", Kind::Num),
     f("auto_backup_idle_load", "GAK_AUTO_BACKUP_IDLE_LOAD", Kind::Num),
     f("auto_backup_dir", "GAK_AUTO_BACKUP_DIR", Kind::Text),
@@ -483,7 +485,7 @@ fn validate_field(field: &Field, raw: &str) -> Result<String, String> {
             // GG-62: structured numeric fields get real bounds, not
             // "any non-negative float" (1e308 GB, 0.5 workers...).
             if n > 1e9 { return Err(format!("{}: unreasonably large", field.name)); }
-            if matches!(field.name, "workers" | "user_days" | "budget_ram_mb" | "auto_backup_interval_hours" | "auto_backup_keep")
+            if matches!(field.name, "workers" | "user_days" | "budget_ram_mb" | "auto_backup_interval_hours" | "auto_backup_keep" | "auto_backup_retention_days" | "auto_backup_max_delay_hours")
                 && n.fract() != 0.0 {
                 return Err(format!("{}: must be a whole number", field.name));
             }
@@ -495,6 +497,9 @@ fn validate_field(field: &Field, raw: &str) -> Result<String, String> {
             }
             if field.name == "auto_backup_keep" && !(1.0..=365.0).contains(&n) {
                 return Err("auto_backup_keep: must be 1-365".into());
+            }
+            if field.name == "auto_backup_retention_days" && !(1.0..=3650.0).contains(&n) {
+                return Err("auto_backup_retention_days: must be 1-3650".into());
             }
             if field.name == "auto_backup_max_delay_hours" && !(0.0..=168.0).contains(&n) {
                 return Err("auto_backup_max_delay_hours: must be 0-168".into());
@@ -1989,7 +1994,12 @@ fn auto_backup_once(root: &Path) -> Result<bool, String> {
     let interval: u64 = settings_store_get("GAK_AUTO_BACKUP_INTERVAL_HOURS")
         .and_then(|v| v.parse().ok()).filter(|n| (1..=8760).contains(n)).unwrap_or(24);
     let keep: u64 = settings_store_get("GAK_AUTO_BACKUP_KEEP")
-        .and_then(|v| v.parse().ok()).filter(|n| (1..=365).contains(n)).unwrap_or(7);
+        .and_then(|v| v.parse().ok()).filter(|n| (1..=365).contains(n)).unwrap_or(30);
+    let retention_days: u64 = settings_store_get("GAK_AUTO_BACKUP_RETENTION_DAYS")
+        .and_then(|v| v.parse().ok()).filter(|n| (1..=3650).contains(n)).unwrap_or(30);
+    let compression = settings_store_get("GAK_AUTO_BACKUP_COMPRESSION")
+        .filter(|v| matches!(v.trim(), "auto"|"zstd"|"xz"|"gzip"))
+        .unwrap_or_else(|| "auto".into());
     let dir = settings_store_get("GAK_AUTO_BACKUP_DIR")
         .filter(|v| !v.trim().is_empty())
         .map(PathBuf::from)
@@ -2008,7 +2018,8 @@ fn auto_backup_once(root: &Path) -> Result<bool, String> {
         return auto_backup_upload_pending(&dir);
     }
     let mut args: Vec<String> = vec!["backup".into(), "create".into(), "--encrypt".into(),
-        "--keep".into(), keep.to_string(), "--out".into(), dir.to_string_lossy().into_owned(),
+        "--keep".into(), keep.to_string(), "--retention-days".into(), retention_days.to_string(),
+        "--compression".into(), compression, "--out".into(), dir.to_string_lossy().into_owned(),
         "--include".into()];
     let mut includes: Vec<PathBuf> = vec![users_path(root), settings_path(root)];
     for p in ["/etc/x-ui", "/etc/gak-panel", "/etc/tor/torrc", "/etc/haproxy"] {
@@ -2627,7 +2638,7 @@ mod tests {
         assert_eq!(url_encode("a b/c"), "a%20b/c");
     }
     #[test] fn settings_fields_complete_and_secret_free() {
-        assert_eq!(FIELDS.len(), 44);
+        assert_eq!(FIELDS.len(), 46);
         for x in FIELDS {
             assert!(!x.env.contains("TOKEN") && !x.env.contains("PASS")
                 && !x.env.contains("SECRET") && !x.env.contains("KEY"), "{}", x.env);

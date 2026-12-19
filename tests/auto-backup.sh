@@ -15,18 +15,18 @@ printf 'GAK_BRAND='"'"'Gak'"'"'\n' > "$TMP/panel/settings.env"
 for n in 1 2; do printf 'stale%s' "$n" > "$TMP/backups/gak-backup-old$n.tar.gz.enc"; touch -d "@$(( $(date +%s) - 90000 - n ))" "$TMP/backups/gak-backup-old$n.tar.gz.enc"; done
 PORT=$((24000 + $$ % 20000))
 GAK_BACKUP_PASSPHRASE='auto-backup-test-passphrase' \
-GAK_AUTO_BACKUP=1 GAK_AUTO_BACKUP_INTERVAL_HOURS=24 GAK_AUTO_BACKUP_KEEP=2 \
+GAK_AUTO_BACKUP=1 GAK_AUTO_BACKUP_INTERVAL_HOURS=24 GAK_AUTO_BACKUP_KEEP=2 GAK_AUTO_BACKUP_IDLE_LOAD=64 \
 GAK_AUTO_BACKUP_DIR="$TMP/backups" GAK_SETTINGS_FILE="$TMP/panel/settings.env" \
   "$BIN" serve --bind 127.0.0.1 --port "$PORT" --root "$TMP/panel/ui" >"$TMP/panel.log" 2>&1 &
 PANEL_PID=$!
 for _ in $(seq 1 30); do
-  ls "$TMP"/backups/gak-backup-*.tar.gz.enc 2>/dev/null | grep -v old && break
+  ls "$TMP"/backups/gak-backup-*.enc 2>/dev/null | grep -v old && break
   sleep 1
 done
 kill "$PANEL_PID" 2>/dev/null || true; PANEL_PID=
-NEW="$(ls -t "$TMP"/backups/gak-backup-*.tar.gz.enc | grep -v old | head -1)"
+NEW="$(ls -t "$TMP"/backups/gak-backup-*.enc | grep -v old | head -1)"
 [ -n "$NEW" ] || { echo "FAIL: scheduled backup not created"; cat "$TMP/panel.log"; exit 1; }
-COUNT="$(ls "$TMP"/backups/gak-backup-*.tar.gz.enc | wc -l)"
+COUNT="$(ls "$TMP"/backups/gak-backup-*.enc | wc -l)"
 [ "$COUNT" = "2" ] || { echo "FAIL: retention keep=2 left $COUNT backups"; exit 1; }
 export GAK_BACKUP_PASSPHRASE='auto-backup-test-passphrase'
 "$BIN" backup verify "$NEW" >/dev/null
@@ -62,11 +62,26 @@ RAW=$(stat -c%s "$TMP/big/users.json")
 START=$(date +%s%N)
 OUT=$(GAK_BACKUP_PASSPHRASE='auto-backup-test-passphrase' "$BIN" backup create --encrypt --keep 7 --out "$TMP/backups7" --include "$TMP/big/users.json")
 END=$(date +%s%N); MS=$(( (END-START)/1000000 ))
-NEW7=$(ls -t "$TMP"/backups7/gak-backup-*.tar.gz.enc | grep -v old | head -1)
+NEW7=$(ls -t "$TMP"/backups7/gak-backup-*.enc | grep -v old | head -1)
 ENC=$(stat -c%s "$NEW7")
-COUNT7=$(ls "$TMP"/backups7/gak-backup-*.tar.gz.enc | wc -l)
+COUNT7=$(ls "$TMP"/backups7/gak-backup-*.enc | wc -l)
 echo "retention7: count=$COUNT7 raw=${RAW}B enc=${ENC}B time=${MS}ms :: $OUT"
 [ "$COUNT7" = "7" ] || { echo "FAIL: retention 7 left $COUNT7"; exit 1; }
 [ "$ENC" -lt $((RAW/3)) ] || { echo "FAIL: gzip-9 enc $ENC not < raw/3 $((RAW/3))"; exit 1; }
 GAK_BACKUP_PASSPHRASE='auto-backup-test-passphrase' "$BIN" backup verify "$NEW7" >/dev/null
 echo "PASS auto-backup scheduled encrypted backup + retention + verify + restore + webdav upload + retention7 + gzip-9 size/timing"
+# Lighter + 1-month retention: junk excluded, >30d pruned even under keep cap
+mkdir -p "$TMP/light/logs" "$TMP/backups30"
+printf '{"users":[]}' > "$TMP/light/users.json"
+python3 -c "open('$TMP/light/logs/big.log','w').write('x'*2000000)"
+printf 'old' > "$TMP/backups30/gak-backup-31days.tar.gz.enc"; touch -d "@$(( $(date +%s) - 31*86400 ))" "$TMP/backups30/gak-backup-31days.tar.gz.enc"
+printf 'recent' > "$TMP/backups30/gak-backup-2days.tar.gz.enc"; touch -d "@$(( $(date +%s) - 2*86400 ))" "$TMP/backups30/gak-backup-2days.tar.gz.enc"
+OUT30=$(GAK_BACKUP_PASSPHRASE='auto-backup-test-passphrase' "$BIN" backup create --encrypt --out "$TMP/backups30" --include "$TMP/light")
+echo "retention30: $OUT30"
+[ ! -e "$TMP/backups30/gak-backup-31days.tar.gz.enc" ] || { echo "FAIL: >30d backup kept"; exit 1; }
+[ -e "$TMP/backups30/gak-backup-2days.tar.gz.enc" ] || { echo "FAIL: 2d backup pruned"; exit 1; }
+echo "$OUT30" | grep -q "excluded junk 2000000 bytes" || { echo "FAIL: junk not excluded"; exit 1; }
+echo "$OUT30" | grep -q "retention 30 days / keep 30" || { echo "FAIL: defaults not 30/30"; exit 1; }
+NEW30=$(ls -t "$TMP"/backups30/gak-backup-*.enc | grep -v days | head -1)
+GAK_BACKUP_PASSPHRASE='auto-backup-test-passphrase' "$BIN" backup verify "$NEW30" >/dev/null
+echo "PASS lighter junk-excluded + retention30 default"
