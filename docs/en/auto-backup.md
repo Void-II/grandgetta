@@ -20,9 +20,11 @@ Without this passphrase no auto-backup is created. There is **no plaintext fallb
 | Auto-backup on/off | `GAK_AUTO_BACKUP` | on |
 | Interval (hours, 1–8760) | `GAK_AUTO_BACKUP_INTERVAL_HOURS` | 24 |
 | Keep newest N backups (1–365) | `GAK_AUTO_BACKUP_KEEP` | 7 |
+| Max defer while busy (hours, 0–168) | `GAK_AUTO_BACKUP_MAX_DELAY_HOURS` | 6 |
+| Idle load threshold (per core) | `GAK_AUTO_BACKUP_IDLE_LOAD` | 1.0 |
 | Backup directory | `GAK_AUTO_BACKUP_DIR` | `gak-backups/` beside the panel files |
 
-The scheduler checks every minute and reads the live settings, so toggling auto-backup in the UI applies without a restart. A backup is due when no encrypted backup exists yet or the newest one is older than the interval. Each new archive is verified before older ones are pruned, so retention never deletes the last healthy backup in favour of a corrupt new one. Archives are AES-256 encrypted with an encrypt-then-MAC tag, mode `0600`, in a `0700` directory.
+The scheduler checks every minute and reads the live settings, so toggling auto-backup in the UI applies without a restart. A backup is due when no encrypted backup exists yet or the newest one is older than the interval. Each new archive is verified before older ones are pruned, so retention never deletes the last healthy backup in favour of a corrupt new one. Backups are **strongly compressed first (gzip -9 at idle CPU priority), then encrypted** — ciphertext does not compress, so order matters. The daily schedule is idle-aware: a due backup defers while the server is busy (1-minute load per core above the threshold) and runs at a quiet moment, but never later than interval + max delay. Retention keeps the newest **7** by default. Archives are AES-256 encrypted with an encrypt-then-MAC tag, mode `0600`, in a `0700` directory.
 
 Included: panel users and settings, plus the standard server paths (`/etc/x-ui`, `/etc/gak-panel`, `/etc/tor/torrc`, `/etc/haproxy`, `~/.gak-panel`) when present.
 

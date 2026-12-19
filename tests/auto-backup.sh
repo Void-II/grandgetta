@@ -52,4 +52,21 @@ kill "$PANEL_PID" 2>/dev/null || true; PANEL_PID=
 grep -q 'https://dav.example.com/backups/gak-backup-.*\.enc' "$TMP/curl.argv"
 ! grep -q 'webdav-secret' "$TMP/curl.argv"
 grep -q 'webdav-secret' "$TMP/curl.stdin"
-echo "PASS auto-backup scheduled encrypted backup + retention + verify + restore + webdav upload"
+# Retention 7 (default) + strong compression size/timing: 8 stale
+# backups + 1 fresh compressible 4MB file, keep=7 must leave 7, and
+# gzip-9-before-encrypt must shrink the .enc well under raw size.
+mkdir -p "$TMP/big" "$TMP/backups7"
+python3 -c "open('$TMP/big/users.json','w').write('{\"users\":[' + ','.join('{\"name\":\"user%06d\",\"note\":\"grandgetta-backup\"}'%i for i in range(60000)) + ']}')"
+for n in 1 2 3 4 5 6 7 8; do printf 'stale%s' "$n" > "$TMP/backups7/gak-backup-old$n.tar.gz.enc"; touch -d "@$(( $(date +%s) - 90000 - n ))" "$TMP/backups7/gak-backup-old$n.tar.gz.enc"; done
+RAW=$(stat -c%s "$TMP/big/users.json")
+START=$(date +%s%N)
+OUT=$(GAK_BACKUP_PASSPHRASE='auto-backup-test-passphrase' "$BIN" backup create --encrypt --keep 7 --out "$TMP/backups7" --include "$TMP/big/users.json")
+END=$(date +%s%N); MS=$(( (END-START)/1000000 ))
+NEW7=$(ls -t "$TMP"/backups7/gak-backup-*.tar.gz.enc | grep -v old | head -1)
+ENC=$(stat -c%s "$NEW7")
+COUNT7=$(ls "$TMP"/backups7/gak-backup-*.tar.gz.enc | wc -l)
+echo "retention7: count=$COUNT7 raw=${RAW}B enc=${ENC}B time=${MS}ms :: $OUT"
+[ "$COUNT7" = "7" ] || { echo "FAIL: retention 7 left $COUNT7"; exit 1; }
+[ "$ENC" -lt $((RAW/3)) ] || { echo "FAIL: gzip-9 enc $ENC not < raw/3 $((RAW/3))"; exit 1; }
+GAK_BACKUP_PASSPHRASE='auto-backup-test-passphrase' "$BIN" backup verify "$NEW7" >/dev/null
+echo "PASS auto-backup scheduled encrypted backup + retention + verify + restore + webdav upload + retention7 + gzip-9 size/timing"

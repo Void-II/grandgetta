@@ -446,8 +446,31 @@ pub fn backup_run(args: &[String]) -> i32 {
             }
             let dest_archive = archive.clone();
             let archive = work_archive;
-            let tar_ok = std::process::Command::new("tar").args(["-czf"]).arg(&archive)
+            // Strong compression BEFORE encryption (ciphertext does
+            // not compress): stream tar -> gzip -9 at idle priority
+            // (nice 19) so a daily backup never fights user traffic.
+            // Falls back to plain tar -czf when gzip/nice are absent.
+            let tar_ok = (|| -> bool {
+                use std::process::{Command, Stdio};
+                let out_file = match std::fs::OpenOptions::new().write(true).open(&archive) {
+                    Ok(f) => f, Err(_) => return false,
+                };
+                let mut tar = match Command::new("tar").args(["-cf", "-", "-C"])
+                    .arg(&stage).arg(".").stdout(Stdio::piped())
+                    .stderr(Stdio::null()).spawn() {
+                    Ok(c) => c, Err(_) => return false,
+                };
+                let tar_out = match tar.stdout.take() { Some(o) => o, None => return false };
+                let gzip = Command::new("nice").args(["-n", "19", "gzip", "-9", "-c"])
+                    .stdin(tar_out).stdout(out_file).stderr(Stdio::null()).status();
+                let tar_status = tar.wait().map(|s| s.success()).unwrap_or(false);
+                match gzip {
+                    Ok(s) => s.success() && tar_status,
+                    Err(_) => false,
+                }
+            })() || std::process::Command::new("tar").args(["-czf"]).arg(&archive)
                 .arg("-C").arg(&stage).arg(".")
+                .env("GZIP", "-9")
                 .status().map(|s| s.success()).unwrap_or(false);
             let _ = std::fs::remove_dir_all(&stage);
             if !tar_ok {
@@ -529,7 +552,12 @@ pub fn backup_run(args: &[String]) -> i32 {
                 }
                 final_path = dest_final;
             }
-            println!("backup: {} ({} files)", final_path.display(), files.len());
+            let raw_bytes: u64 = files.iter()
+                .filter_map(|f| std::fs::metadata(f).ok().map(|m| m.len())).sum();
+            let out_bytes = std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
+            println!("backup: {} ({} files, raw {} bytes -> {} bytes, gzip-9{})",
+                final_path.display(), files.len(), raw_bytes, out_bytes,
+                if encrypt_pass.is_some() { " + encrypted" } else { "" });
             if let Some(dir) = final_path.parent() {
                 let mut backs: Vec<PathBuf> = std::fs::read_dir(dir).map(|rd| rd.flatten()
                     .map(|e| e.path())
