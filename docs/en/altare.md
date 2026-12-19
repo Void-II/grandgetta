@@ -23,6 +23,12 @@ whole server stays free for the VPN and your users.
 2. Verify your email (confirmation link in your inbox).
 3. Open the console; you should see your Default team on Always Free.
 
+## Step 1.5: Link Discord
+
+Altare requires linking a Discord account:
+in the console open account/team settings, click **Link Discord**, sign in and approve.
+No Discord account? Create one free at discord.com first. Never use fake details.
+
 ## Step 2: Mobile verification (unlocks free hosting)
 
 ![Step 2 mobile verify](images/altare/step2-mobile-verify.svg)
