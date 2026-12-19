@@ -41,3 +41,16 @@ bash scripts/gak_user_mode.sh start
 همه‌چیز در `~/.gak-panel` است، پورت‌ها بالای ۱۰۲۴، systemd لازم نیست
 (ناظر pidfile؛ systemd --user اگر باشد) و قالب sing-box nano در
 `~/.gak-panel/etc/sing-box-nano.json` ساخته می‌شود.
+
+## Altare (پلن رایگان: ۴ گیگ رم، ۱۲۵٪ CPU، ۱۵ گیگ دیسک، ۱ سرور)
+
+Grandgetta روی پلن رایگان Altare راحت اجرا می‌شود: پنل حدود ۳٫۳ مگ رم
+می‌گیرد، پس تقریباً همهٔ ۴ گیگ برای موتور VPN و کاربرها می‌ماند.
+پروفایل پیشنهادی: medium، ورکر ۴، لاگ محدود.
+
+```bash
+curl -fsSL grandgetta.xmx.lat/i|bash
+```
+
+روت یا بدون روت خودش تشخیص داده می‌شود. شبیه‌سازی پروفایل:
+`grandgetta free-server --ram-mb 4096 --cpu 1 --disk-mb 15360`

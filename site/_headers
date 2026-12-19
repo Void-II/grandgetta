@@ -1,0 +1,6 @@
+/*.css
+  Cache-Control: public, max-age=31536000, immutable
+/*.txt
+  Cache-Control: public, max-age=3600
+/i
+  Cache-Control: public, max-age=300
