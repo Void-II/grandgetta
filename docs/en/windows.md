@@ -1,7 +1,7 @@
 # Grandgetta on Windows Server
 
 Grandgetta's Rust core builds and runs on Windows (x86_64) as a single
-`grandgetta.exe` — same panel, same 41 toggles, same configs as Linux.
+`grandgetta.exe` — same panel, same 42 toggles, same configs as Linux.
 No runtime to install: the exe only uses Windows system DLLs.
 
 ## Install (Windows Server 2016+ / Windows 10-11 x64)

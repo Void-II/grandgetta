@@ -2,12 +2,12 @@
 //! shell agent logic.
 //!
 //! Optimized: static toggle registry (zero allocation to build it),
-//! `&'static str` choices, env read only for the 41 known keys,
+//! `&'static str` choices, env read only for the 42 known keys,
 //! allocation-free parsing, pre-sized JSON buffers, a fixed 4-thread
 //! panel server with a small static-file cache.
 //!
 //! Commands:
-//!   grandgetta toggles [--json]     resolve all 41 toggles from env
+//!   grandgetta toggles [--json]     resolve all 42 toggles from env
 //!   grandgetta intake --budget 0 --users 5 --goal personal [--root] [--domain]
 //!   grandgetta plan [--privacy] [--ultra tor|two-server|auto]
 //!   grandgetta cdn --uuid U --host H   CDN configs (origin IP absent)
@@ -79,7 +79,7 @@ const fn c(name: &'static str, env: &'static str, def: &'static str, choices: &'
     Spec { name, env, def: Some(Val::Choice(def)), choices: Some(choices) }
 }
 /// Static registry: built at compile time, zero runtime allocation.
-static REGISTRY: [Spec; 41] = [
+static REGISTRY: [Spec; 42] = [
     b("privacy", "GAK_PRIVACY", Some(false)),
     b("block_http", "GAK_BLOCK_HTTP", None),
     b("dns_encrypted_only", "GAK_DNS_ENCRYPTED_ONLY", None),
@@ -98,6 +98,7 @@ static REGISTRY: [Spec; 41] = [
     b("per_user_cap", "GAK_PER_USER_CAP", Some(true)),
     b("rate_limit", "GAK_RATE_LIMIT", Some(true)),
     b("encrypted_backup", "GAK_ENCRYPTED_BACKUP", Some(true)),
+    b("auto_backup", "GAK_AUTO_BACKUP", Some(true)),
     b("update_rollback", "GAK_UPDATE_ROLLBACK", Some(true)),
     b("cdn_fronting", "GAK_CDN_FRONTING", Some(true)),
     b("clean_ip_scan", "GAK_CLEAN_IP_SCAN", Some(true)),
@@ -136,7 +137,7 @@ fn parse(spec: &Spec, raw: &str) -> Result<Val, String> {
         Err(format!("{}: not a boolean: {raw:?}", spec.name))
     }
 }
-/// `env` is a lookup so production reads only the 41 known keys
+/// `env` is a lookup so production reads only the 42 known keys
 /// instead of collecting the whole process environment.
 fn resolve(env: &dyn Fn(&str) -> Option<String>, overrides: &HashMap<String, String>)
     -> Result<Vec<(&'static str, Val)>, String> {
@@ -204,7 +205,7 @@ fn toggles_json(t: &[(&'static str, Val)]) -> String {
     s
 }
 
-// ---------- settings (complete: 41 toggles + every non-toggle field) ----------
+// ---------- settings (complete: 42 toggles + every non-toggle field) ----------
 // The UI settings page must cover ALL configuration, not only toggles.
 // Non-secret fields only: secrets (panel token, proxy password, WG key,
 // signing key, backup passphrase) are NEVER accepted or returned here.
@@ -239,6 +240,17 @@ static FIELDS: &[Field] = &[
     f("reality_dest", "GAK_REALITY_DEST", Kind::HostPort),
     f("panel_port", "GAK_PANEL_PORT", Kind::Port),
     f("workers", "GAK_WORKERS", Kind::Num),
+    f("auto_backup_interval_hours", "GAK_AUTO_BACKUP_INTERVAL_HOURS", Kind::Num),
+    f("auto_backup_keep", "GAK_AUTO_BACKUP_KEEP", Kind::Num),
+    f("auto_backup_dir", "GAK_AUTO_BACKUP_DIR", Kind::Text),
+    f("auto_backup_destination", "GAK_AUTO_BACKUP_DESTINATION", Kind::Choice(&["", "local", "drive", "s3", "webdav"])),
+    f("auto_backup_drive_folder_id", "GAK_AUTO_BACKUP_DRIVE_FOLDER_ID", Kind::Text),
+    f("auto_backup_s3_endpoint", "GAK_AUTO_BACKUP_S3_ENDPOINT", Kind::Text),
+    f("auto_backup_s3_bucket", "GAK_AUTO_BACKUP_S3_BUCKET", Kind::Text),
+    f("auto_backup_s3_region", "GAK_AUTO_BACKUP_S3_REGION", Kind::Text),
+    f("auto_backup_s3_prefix", "GAK_AUTO_BACKUP_S3_PREFIX", Kind::Text),
+    f("auto_backup_webdav_url", "GAK_AUTO_BACKUP_WEBDAV_URL", Kind::Text),
+    f("auto_backup_webdav_user", "GAK_AUTO_BACKUP_WEBDAV_USER", Kind::Text),
     f("ipv4_tunnel_engine", "GAK_IPV4_TUNNEL_ENGINE", Kind::Choice(&["", "auto", "warp", "jool", "tayga"])),
     f("nat64_prefix", "GAK_NAT64_PREFIX", Kind::Prefix),
     f("ipv6_tunnel_engine", "GAK_IPV6_TUNNEL_ENGINE", Kind::Choice(&["", "auto", "warp", "broker"])),
@@ -469,12 +481,18 @@ fn validate_field(field: &Field, raw: &str) -> Result<String, String> {
             // GG-62: structured numeric fields get real bounds, not
             // "any non-negative float" (1e308 GB, 0.5 workers...).
             if n > 1e9 { return Err(format!("{}: unreasonably large", field.name)); }
-            if matches!(field.name, "workers" | "user_days" | "budget_ram_mb")
+            if matches!(field.name, "workers" | "user_days" | "budget_ram_mb" | "auto_backup_interval_hours" | "auto_backup_keep")
                 && n.fract() != 0.0 {
                 return Err(format!("{}: must be a whole number", field.name));
             }
             if field.name == "workers" && !(1.0..=8.0).contains(&n) {
                 return Err("workers: must be 1-8".into());
+            }
+            if field.name == "auto_backup_interval_hours" && !(1.0..=8760.0).contains(&n) {
+                return Err("auto_backup_interval_hours: must be 1-8760".into());
+            }
+            if field.name == "auto_backup_keep" && !(1.0..=365.0).contains(&n) {
+                return Err("auto_backup_keep: must be 1-365".into());
             }
             if field.name == "user_days" && n > 36500.0 {
                 return Err("user_days: must be <= 36500".into());
@@ -1758,6 +1776,228 @@ fn users_regen_response(j: &str, regen: &Result<bool, String>) -> String {
         }
     }
 }
+
+// ---------- auto-backup scheduler ----------
+// Runs inside `serve`: every minute it re-reads the live settings
+// store (UI toggle applies without restart) and, when due, creates
+// an ENCRYPTED backup via the same verified path as
+// `grandgetta backup create --encrypt --keep N`. No passphrase in
+// GAK_BACKUP_PASSPHRASE = no backup and never a plaintext fallback.
+fn auto_backup_due(last_unix: Option<u64>, now_unix: u64, interval_hours: u64) -> bool {
+    match last_unix {
+        None => true,
+        Some(last) => now_unix.saturating_sub(last) >= interval_hours.saturating_mul(3600),
+    }
+}
+fn auto_backup_latest_unix(dir: &Path) -> Option<u64> {
+    std::fs::read_dir(dir).ok()?.flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("gak-backup-")
+            && e.file_name().to_string_lossy().ends_with(".enc"))
+        .filter_map(|e| e.metadata().ok()?.modified().ok()?
+            .duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs()))
+        .max()
+}
+
+fn auto_backup_latest_path(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().map(|n| {
+            let n = n.to_string_lossy();
+            n.starts_with("gak-backup-") && n.ends_with(".enc")
+        }).unwrap_or(false))
+        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH))
+}
+fn curl_config_escape(v: &str) -> String { v.replace('\\', "\\\\").replace('"', "\\\"") }
+fn run_curl(args: &[String], config: &str) -> Result<String, String> {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("curl")
+        .args(["-fsS", "--max-time", "600", "-K", "-"]).args(args)
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped()).spawn()
+        .map_err(|e| format!("curl unavailable for backup upload: {e}"))?;
+    child.stdin.take().unwrap().write_all(config.as_bytes())
+        .map_err(|e| format!("curl config: {e}"))?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) }
+    else { Err(format!("backup upload failed: {}", String::from_utf8_lossy(&out.stderr).trim())) }
+}
+fn env_secret(name: &str) -> Result<String, String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+        .ok_or_else(|| format!("{name} not set on server; encrypted backup kept locally, upload skipped"))
+}
+fn setting(name: &str) -> String { settings_store_get(name).unwrap_or_default().trim().to_string() }
+fn url_encode(s: &str) -> String {
+    s.bytes().map(|b| match b {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' =>
+            (b as char).to_string(),
+        _ => format!("%{b:02X}"),
+    }).collect()
+}
+fn utc_date_stamp(now: u64) -> (String, String) {
+    // Reuse the backup stamp algorithm shape via civil conversion.
+    let days = (now / 86400) as i64; let rem = now % 86400;
+    let z = days + 719468; let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400; let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153; let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (format!("{y:04}{m:02}{d:02}"),
+     format!("{y:04}{m:02}{d:02}T{:02}{:02}{:02}Z", rem / 3600, (rem % 3600) / 60, rem % 60))
+}
+/// Upload an already-ENCRYPTED (.enc) archive to the user's own
+/// destination. Plaintext is never uploaded: non-.enc is refused.
+/// Credentials come from server env only, never panel settings.
+fn auto_backup_upload(file: &Path) -> Result<String, String> {
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if !name.ends_with(".enc") { return Err("refusing to upload a non-encrypted backup".into()); }
+    let dest = setting("GAK_AUTO_BACKUP_DESTINATION");
+    let dest = if dest.is_empty() { "local".to_string() } else { dest.to_ascii_lowercase() };
+    match dest.as_str() {
+        "local" => Ok("local".into()),
+        "webdav" => {
+            let base = setting("GAK_AUTO_BACKUP_WEBDAV_URL");
+            if !base.starts_with("https://") { return Err("WebDAV URL must start with https://".into()); }
+            let user = setting("GAK_AUTO_BACKUP_WEBDAV_USER");
+            let pass = env_secret("GAK_WEBDAV_PASSWORD")?;
+            let url = format!("{}/{}", base.trim_end_matches('/'), url_encode(&name));
+            let config = format!("user = \"{}:{}\"\n", curl_config_escape(&user), curl_config_escape(&pass));
+            run_curl(&["-T".into(), file.to_string_lossy().into_owned(), url], &config)?;
+            Ok("webdav".into())
+        }
+        "s3" => {
+            let endpoint = setting("GAK_AUTO_BACKUP_S3_ENDPOINT");
+            let bucket = setting("GAK_AUTO_BACKUP_S3_BUCKET");
+            let region = { let r = setting("GAK_AUTO_BACKUP_S3_REGION");
+                if r.is_empty() { "us-east-1".to_string() } else { r } };
+            if !endpoint.starts_with("https://") || bucket.is_empty() {
+                return Err("S3 needs an https:// endpoint and a bucket".into());
+            }
+            let access = env_secret("GAK_S3_ACCESS_KEY")?;
+            let secret = env_secret("GAK_S3_SECRET_KEY")?;
+            let prefix = setting("GAK_AUTO_BACKUP_S3_PREFIX").trim_matches('/').to_string();
+            let key = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+            let host = endpoint.trim_start_matches("https://").trim_end_matches('/').to_string();
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs()).unwrap_or(0);
+            let (date, amzdate) = utc_date_stamp(now);
+            let (payload_hash, _) = helpers::sha256_file_hex(file, None)?;
+            let canonical = format!("PUT\n/{}/{}\n\nhost:{}\nx-amz-content-sha256:{}\nx-amz-date:{}\n\nhost;x-amz-content-sha256;x-amz-date\n{}",
+                url_encode(&bucket), url_encode(&key), host, payload_hash, amzdate, payload_hash);
+            // Sign with the real timestamp, not midnight.
+            let scope = format!("{date}/{region}/s3/aws4_request");
+            let hex = |h: &str| -> Vec<u8> { (0..h.len() / 2)
+                .filter_map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).ok()).collect() };
+            let to_sign = format!("AWS4-HMAC-SHA256\n{amzdate}\n{scope}\n{}",
+                helpers::sha256_hex(canonical.as_bytes()));
+            let k1 = hex(&helpers::hmac_sha256_hex(format!("AWS4{secret}").as_bytes(), date.as_bytes()));
+            let k2 = hex(&helpers::hmac_sha256_hex(&k1, region.as_bytes()));
+            let k3 = hex(&helpers::hmac_sha256_hex(&k2, b"s3"));
+            let k4 = hex(&helpers::hmac_sha256_hex(&k3, b"aws4_request"));
+            let signature = helpers::hmac_sha256_hex(&k4, to_sign.as_bytes());
+            let auth = format!("AWS4-HMAC-SHA256 Credential={access}/{scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}");
+            let url = format!("{}/{}/{}", endpoint.trim_end_matches('/'), url_encode(&bucket), url_encode(&key));
+            let config = format!("header = \"Authorization: {}\"\nheader = \"x-amz-content-sha256: {}\"\nheader = \"x-amz-date: {}\"\n",
+                curl_config_escape(&auth), payload_hash, amzdate);
+            run_curl(&["-T".into(), file.to_string_lossy().into_owned(), url], &config)?;
+            Ok("s3".into())
+        }
+        "drive" => {
+            let client_id = env_secret("GAK_DRIVE_CLIENT_ID")?;
+            let client_secret = env_secret("GAK_DRIVE_CLIENT_SECRET")?;
+            let refresh = env_secret("GAK_DRIVE_REFRESH_TOKEN")?;
+            let form = format!("client_id={}&client_secret={}&refresh_token={}&grant_type=refresh_token",
+                url_encode(&client_id), url_encode(&client_secret), url_encode(&refresh));
+            let token_json = run_curl(&["-X".into(), "POST".into(),
+                "https://oauth2.googleapis.com/token".into()],
+                &format!("data = \"{}\"\nheader = \"Content-Type: application/x-www-form-urlencoded\"\n",
+                    curl_config_escape(&form)))?;
+            let access = helpers::parse_json(&token_json).ok()
+                .and_then(|j| j.get("access_token").map(|v| v.as_str().to_string()))
+                .filter(|v| !v.is_empty())
+                .ok_or("Google Drive token refresh failed; encrypted backup kept locally")?;
+            let folder = setting("GAK_AUTO_BACKUP_DRIVE_FOLDER_ID");
+            let metadata = if folder.is_empty() {
+                format!("{{\"name\":\"{name}\"}}")
+            } else {
+                format!("{{\"name\":\"{name}\",\"parents\":[\"{folder}\"]}}")
+            };
+            let config = format!("header = \"Authorization: Bearer {}\"\n", curl_config_escape(&access));
+            run_curl(&["-X".into(), "POST".into(),
+                "-F".into(), format!("metadata={metadata};type=application/json;charset=UTF-8"),
+                "-F".into(), format!("file=@{};type=application/octet-stream", file.display()),
+                "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart".into()],
+                &config)?;
+            Ok("drive".into())
+        }
+        other => Err(format!("unknown auto-backup destination: {other}")),
+    }
+}
+fn auto_backup_upload_pending(dir: &Path) -> Result<bool, String> {
+    let Some(latest) = auto_backup_latest_path(dir) else { return Ok(false) };
+    let marker = dir.join(".last-uploaded");
+    let done = std::fs::read_to_string(&marker).unwrap_or_default();
+    let name = latest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if done.trim() == name { return Ok(false); }
+    let dest = auto_backup_upload(&latest)?;
+    if dest != "local" {
+        std::fs::write(&marker, &name).map_err(|e| e.to_string())?;
+        eprintln!("auto-backup: encrypted backup uploaded to {dest}");
+    }
+    Ok(true)
+}
+fn auto_backup_once(root: &Path) -> Result<bool, String> {
+    let toggles = resolve_env()?;
+    if !matches!(get(&toggles, "auto_backup"), Some(Val::Bool(true))) { return Ok(false); }
+    if std::env::var("GAK_BACKUP_PASSPHRASE").map(|v| v.is_empty()).unwrap_or(true) {
+        return Err("GAK_BACKUP_PASSPHRASE not set; auto-backup skipped (no plaintext fallback)".into());
+    }
+    let interval: u64 = settings_store_get("GAK_AUTO_BACKUP_INTERVAL_HOURS")
+        .and_then(|v| v.parse().ok()).filter(|n| (1..=8760).contains(n)).unwrap_or(24);
+    let keep: u64 = settings_store_get("GAK_AUTO_BACKUP_KEEP")
+        .and_then(|v| v.parse().ok()).filter(|n| (1..=365).contains(n)).unwrap_or(7);
+    let dir = settings_store_get("GAK_AUTO_BACKUP_DIR")
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.parent().map(|d| d.join("gak-backups"))
+            .unwrap_or_else(|| PathBuf::from("gak-backups")));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs()).unwrap_or(0);
+    if !auto_backup_due(auto_backup_latest_unix(&dir), now, interval) {
+        return auto_backup_upload_pending(&dir);
+    }
+    let mut args: Vec<String> = vec!["backup".into(), "create".into(), "--encrypt".into(),
+        "--keep".into(), keep.to_string(), "--out".into(), dir.to_string_lossy().into_owned(),
+        "--include".into()];
+    let mut includes: Vec<PathBuf> = vec![users_path(root), settings_path(root)];
+    for p in ["/etc/x-ui", "/etc/gak-panel", "/etc/tor/torrc", "/etc/haproxy"] {
+        includes.push(PathBuf::from(p));
+    }
+    if let Ok(home) = std::env::var("HOME") { includes.push(PathBuf::from(home).join(".gak-panel")); }
+    let mut seen = std::collections::HashSet::new();
+    for p in includes.into_iter().filter(|p| p.exists()) {
+        if seen.insert(p.clone()) { args.push(p.to_string_lossy().into_owned()); }
+    }
+    if args.last().map(|a| a == "--include").unwrap_or(false) {
+        return Err("auto-backup: no panel files found to back up".into());
+    }
+    match helpers::backup_run(&args) {
+        0 => { auto_backup_upload_pending(&dir)?; Ok(true) }
+        code => Err(format!("auto-backup failed (exit {code}); previous backups kept")),
+    }
+}
+fn auto_backup_background(root: PathBuf) {
+    let mut warned = String::new();
+    loop {
+        match auto_backup_once(&root) {
+            Ok(true) => { warned.clear(); eprintln!("auto-backup: encrypted backup created"); }
+            Ok(false) => {}
+            Err(e) => if e != warned { eprintln!("{e}"); warned = e; },
+        }
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
 fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
     let _ = START.get_or_init(Instant::now);
     let token = std::env::var("GAK_PANEL_TOKEN").unwrap_or_default();
@@ -1792,6 +2032,10 @@ fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
     {   // GrandRescue health/sync loop; idle-cheap while off.
         let root = root.clone();
         std::thread::spawn(move || rescue::background((*root).clone()));
+    }
+    {   // Auto-backup scheduler; idle-cheap while off / not due.
+        let root = root.clone();
+        std::thread::spawn(move || auto_backup_background((*root).clone()));
     }
     // Bounded queue + profile-sized pool: weak servers stay alive under load.
     let workers = std::env::var("GAK_WORKERS").ok().and_then(|v| v.parse::<usize>().ok())
@@ -2317,9 +2561,20 @@ mod tests {
         let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         move |k: &str| map.get(k).cloned()
     }
-    #[test] fn registry_has_41() { assert_eq!(REGISTRY.len(), 41); }
+    #[test] fn registry_has_42() { assert_eq!(REGISTRY.len(), 42); }
+    #[test] fn auto_backup_schedule_due_logic() {
+        assert!(auto_backup_due(None, 1_000, 24));
+        assert!(!auto_backup_due(Some(1_000), 1_000 + 23 * 3600, 24));
+        assert!(auto_backup_due(Some(1_000), 1_000 + 24 * 3600, 24));
+        assert!(!auto_backup_due(Some(2_000), 1_000, 24));
+    }
+    #[test] fn auto_backup_upload_refuses_plaintext() {
+        assert!(auto_backup_upload(Path::new("/tmp/gak-backup-x.tar.gz")).is_err());
+        assert_eq!(utc_date_stamp(0), ("19700101".into(), "19700101T000000Z".into()));
+        assert_eq!(url_encode("a b/c"), "a%20b/c");
+    }
     #[test] fn settings_fields_complete_and_secret_free() {
-        assert_eq!(FIELDS.len(), 31);
+        assert_eq!(FIELDS.len(), 42);
         for x in FIELDS {
             assert!(!x.env.contains("TOKEN") && !x.env.contains("PASS")
                 && !x.env.contains("SECRET") && !x.env.contains("KEY"), "{}", x.env);
