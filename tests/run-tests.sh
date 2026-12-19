@@ -120,8 +120,8 @@ if [ -n "$BIN" ]; then
   [ -z "$(ls -A /tmp/gak-bk | grep -v '^src$' || true)" ] \
     && pass "failed backup left no plaintext archive" || fail "plaintext archive left behind"
   GAK_BACKUP_PASSPHRASE=test-pass-123 "$BIN" backup create --include /tmp/gak-bk/src --out /tmp/gak-bk --encrypt >/dev/null 2>&1 \
-    && ls /tmp/gak-bk/*.tar.gz.enc >/dev/null 2>&1 \
-    && GAK_BACKUP_PASSPHRASE=test-pass-123 "$BIN" backup verify /tmp/gak-bk/*.tar.gz.enc >/dev/null 2>&1 \
+    && ls /tmp/gak-bk/*.enc >/dev/null 2>&1 \
+    && GAK_BACKUP_PASSPHRASE=test-pass-123 "$BIN" backup verify /tmp/gak-bk/*.enc >/dev/null 2>&1 \
     && pass "backup encrypt+verify roundtrip" || fail "backup encrypt roundtrip"
   # Ultra DNS must detour through ultra, never proxy/direct
   "$BIN" gen --sub-file /tmp/gak-links.txt --privacy --ultra tor --out-dir /tmp/gak-gen-ultra >/dev/null 2>&1 \
