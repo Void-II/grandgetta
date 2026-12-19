@@ -187,3 +187,15 @@ curl -fsSL grandgetta.xmx.lat/i|bash
 - **در مکان انتخابی جا نیست:** مکان دیگری انتخاب کن؛ منابع را کم نکن.
 - **SSH وصل نمی‌شود:** آدرس/پورت را از کنسول دوباره بردار؛ سرور باید روشن باشد.
 - **نصب وسط راه ماند:** همان یک دستور را دوباره اجرا کن؛ نصب‌کننده امن تکرار می‌شود.
+
+## حالت سندباکس (بدون systemd، تک‌پورت)
+سندباکس Altare systemd ندارد و فقط یک پورت عمومی دارد. Grandgetta مستقیم اجرا می‌شود:
+```bash
+GG_PORT=<پورت تخصیص‌یافته> GG_BIN=./grandgetta scripts/altare-sandbox.sh start
+scripts/altare-sandbox.sh status
+scripts/altare-sandbox.sh stop
+```
+دسترسی به پنل از همان پورت، یا با تونل SSH:
+```bash
+ssh -L 8787:127.0.0.1:<پورت> root@<node>.altare.global -p <پورت-ssh>
+```

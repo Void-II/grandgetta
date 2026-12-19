@@ -187,3 +187,15 @@ no fake details; if the site asks for a card, stop and tell the agent.
 - **No capacity in the chosen location:** pick another; don't shrink resources.
 - **SSH won't connect:** re-check host/port in the console; server must be running.
 - **Install stopped midway:** run the same one command again; it is safe to repeat.
+
+## Sandbox mode (no systemd, one port)
+The Altare sandbox has no systemd and one public port. Grandgetta runs directly:
+```bash
+GG_PORT=<allocated-port> GG_BIN=./grandgetta scripts/altare-sandbox.sh start
+scripts/altare-sandbox.sh status
+scripts/altare-sandbox.sh stop
+```
+Reach the panel on that port, or via SSH tunnel:
+```bash
+ssh -L 8787:127.0.0.1:<port> root@<node>.altare.global -p <ssh-port>
+```
