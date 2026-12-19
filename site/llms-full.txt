@@ -1,0 +1,85 @@
+# Grandgetta
+
+> Grandgetta is a free, open-source, lightweight Rust VPN panel for weak and no-root servers. Current release v1.0.9.5 (2026-12-18). Measured idle panel RAM 3.19-3.35 MiB, binary 1.41 MiB (benchmark 2026-12-19). Free for personal and commercial use, no paid tier, no user cap. License GPL-3.0-or-later. Author: Gak.
+
+Grandgetta manages VPN users, subscriptions and configs from one panel, on cheap servers, shared hosting, or without root (auto-detected at runtime). It is lighter than 3x-ui and built for weak/no-root servers; 3x-ui is more mature and the safer choice for selling today.
+
+Honest status: VPNGate and GrandBridge exist in code but are NOT routed to user traffic yet (not_routed_to_configs_yet). No residential exit, kill switch, or DNS-leak protection is claimed until proven with a real tunnel test. Full-stack operation on 128 MB RAM is not proven yet.
+
+## Key facts
+- Install: clone https://github.com/tastk90/grandgetta, check out v1.0.9.5, run `bash install.sh --dry-run` first, then the real install.
+- Requirements: ultra-nano profile targets 128-256 MB RAM (panel only); 256-512 MB safer with a VPN engine. Linux x86_64 and ARM64.
+- Price: 0. License: GPL-3.0-or-later.
+
+## Links
+- Website: https://grandgetta.xmx.lat/ (mirror: https://grandgetta.pages.dev/)
+- Persian: https://grandgetta.xmx.lat/fa/
+- English: https://grandgetta.xmx.lat/en/
+- Source and releases: https://github.com/tastk90/grandgetta
+- Latest release: https://github.com/tastk90/grandgetta/releases/tag/v1.0.9.5
+- Install guide (en): https://github.com/tastk90/grandgetta/blob/main/docs/en/install.md
+- Install guide (fa): https://github.com/tastk90/grandgetta/blob/main/docs/fa/install.md
+- Full AI summary: https://grandgetta.xmx.lat/llms-full.txt
+
+## FAQ (English)
+
+### What is Grandgetta?
+Grandgetta is a free, open-source Rust VPN panel for managing users, subscriptions and configs on weak and no-root servers. The current release is v1.0.9.5.
+
+### How do I install it?
+Clone the GitHub repository, check out v1.0.9.5, run bash install.sh --dry-run first to review the plan, then run the real install. Full guide: docs/en/install.md.
+
+### What are the minimum requirements?
+The ultra-nano profile targets 128-256 MB RAM for the panel alone; 256-512 MB is safer with a VPN engine. Full-stack operation on 128 MB is not proven yet.
+
+### Does it work without root?
+Yes. A no-root mode exists for shared hosting and weak servers, and the panel auto-detects root vs no-root at runtime; there is no manual switch.
+
+### Is it really free? What is the license?
+Yes — personal and commercial use, no paid tier and no user cap. Licensed under GPL-3.0-or-later.
+
+### How much RAM does it use?
+In the 2026-12-19 benchmark, idle panel RAM measured 3.19-3.35 MiB and the binary measured 1.41 MiB. These numbers are for the panel itself, not the VPN engine.
+
+### How is it different from 3x-ui?
+Grandgetta is lighter and built for weak and no-root servers; 3x-ui is more mature and feature-rich, and the safer choice for selling today. Choose Grandgetta if your server is weak or you have no root.
+
+### Are VPNGate and residential IP ready?
+Not yet. VPNGate and GrandBridge exist in code but are not routed to user traffic yet (not_routed_to_configs_yet); no residential exit or kill switch is claimed until proven with a real tunnel test.
+
+## پرسش‌های پرتکرار (فارسی)
+
+### Grandgetta چیست؟
+Grandgetta یک پنل VPN متن‌باز و رایگان با Rust برای مدیریت کاربر، اشتراک و کانفیگ روی سرورهای ضعیف و بدون روت است. نسخهٔ فعلی v1.0.9.5 است.
+
+### چطور نصب می‌شود؟
+از ریپوی GitHub نسخهٔ v1.0.9.5 را بگیرید و اول bash install.sh --dry-run را اجرا کنید تا برنامهٔ تغییرات را ببینید؛ بعد نصب واقعی را انجام دهید. راهنمای کامل در docs/fa/install.md است.
+
+### حداقل سرور چقدر است؟
+برای خود پنل پروفایل ultra-nano از ۱۲۸ تا ۲۵۶ مگابایت رم طراحی شده؛ با موتور VPN، ۲۵۶ تا ۵۱۲ مگابایت مطمئن‌تر است. کارکرد کامل روی ۱۲۸ مگابایت هنوز اثبات نشده است.
+
+### بدون روت کار می‌کند؟
+بله، حالت بدون روت برای هاست اشتراکی و سرور ضعیف وجود دارد و پنل خودش روت یا بدون‌روت بودن را تشخیص می‌دهد؛ سوییچ دستی لازم نیست.
+
+### واقعاً رایگان است؟ مجوزش چیست؟
+بله؛ شخصی و تجاری، بدون نسخهٔ پولی و بدون سقف کاربر. مجوز GPL-3.0-or-later است.
+
+### چقدر رم مصرف می‌کند؟
+در بنچمارک ۲۰۲۶-۱۲-۱۹ رم بی‌کار پنل 3.19 تا 3.35 MiB و اندازهٔ باینری 1.41 MiB اندازه‌گیری شد. این اعداد برای خود پنل‌اند، نه موتور VPN.
+
+### تفاوتش با 3x-ui چیست؟
+Grandgetta سبک‌تر و برای سرور ضعیف و بدون روت ساخته شده؛ 3x-ui بالغ‌تر و پرامکانات‌تر است و برای فروش امروز انتخاب مطمئن‌تری است. اگر سرورتان ضعیف است یا روت ندارید Grandgetta را انتخاب کنید.
+
+### VPNGate و IP خانگی آماده است؟
+نه هنوز؛ VPNGate و GrandBridge در کد هستند اما به ترافیک کاربر مسیریابی نشده‌اند (not_routed_to_configs_yet) و تا تست با تونل واقعی، خروجی خانگی یا Kill Switch ادعا نمی‌شود.
+
+## Comparison
+- Grandgetta: Rust, ~3.3 MiB measured idle panel RAM, 1.41 MiB binary, no-root mode, free even commercially, young project.
+- 3x-ui: Go, mature and feature-rich, more proven in production, safer for selling today.
+- Marzban: Python, well-known, multi-node.
+
+## Not yet proven
+- VPNGate / GrandBridge routing to user traffic: not routed yet.
+- Residential exit, kill switch, DNS-leak proof: not claimed.
+- 24-hour endurance soak: interrupted, not passed.
+- Full stack on 128 MB RAM: not proven.
