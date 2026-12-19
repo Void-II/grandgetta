@@ -31,7 +31,9 @@ the port on the relay.
 | CDN front | Cloudflare / Gcore | WS and XHTTP configs over TLS | REALITY, UDP, Hysteria2 |
 | Linux relay | Altare / Solare / Vertex / KataBump / switched.cloud | TCP (UDP if the host allows) | whatever the host blocks |
 | Worker | Cloudflare Workers | HTTP and WebSocket | raw TCP, UDP, REALITY |
-| Shared hosting | PythonAnywhere | subscription page / redirect only | the VPN itself |
+| Shared hosting | PythonAnywhere / alwaysdata / InfinityFree / HelioHost / Serv00 | subscription page / redirect only | the VPN itself |
+| Serverless HTTP | Cloudflare Pages / Deno Deploy / Vercel / Netlify / Render | limited HTTP and WebSocket | raw TCP, UDP, REALITY |
+| Static page | GitHub Pages / Cloudflare Pages / Netlify / Vercel | subscription page and download links | any VPN traffic |
 | cPanel + Grandgetta C | PHP hosting | XHTTP, TCP only (beta) | UDP, REALITY |
 
 ---
@@ -64,14 +66,37 @@ domain is steadier than `workers.dev`.
 ## 2) CDN front with Gcore (free up to 1 TB/month)
 
 Gcore's free allowance (checked December 2026): **1 TB** of CDN traffic
-per month, no card to start. Beyond that it bills; set a usage alert.
+per month, no card to start. That usually covers a personal relay or a
+few light users; heavy users burn it fast. Beyond 1 TB it bills, so set
+a usage alert and check consumption weekly in the Gcore panel; near the
+cap, swap the relay or stop the traffic.
 
-1. Create an account at gcore.com and open **CDN**.
-2. **Create CDN resource**: enter your domain, set Origin to `ORIGIN_IP`
-   (or the main server domain) on port 443, enable SSL.
-3. In your domain DNS add a CNAME: `relay` → the address Gcore gives you.
-4. User config as with Cloudflare: Address, SNI and Host =
-   `relay.YOUR_DOMAIN`, port 443.
+Step by step:
+
+1. Create an account at gcore.com (email + password; if it demands a
+   card, that path is closed) and open **CDN → Resources**.
+2. Click **Create CDN resource**:
+   - Domain: `relay.YOUR_DOMAIN`
+   - Origin: `ORIGIN_IP` or the main server domain, port `443`
+   - Origin protocol HTTPS; enable **SSL** between user and Gcore
+     (Gcore's Let's Encrypt certificate or your own).
+3. Turn cache off for the config path: **Cache → Cache rules**, set the
+   WS/XHTTP path (e.g. `/ws*`) to **Bypass / No cache** — caching a
+   WebSocket breaks the connection. Keep the `Host` header as
+   `relay.YOUR_DOMAIN` and enable WebSocket in the resource settings.
+4. In your domain DNS add a CNAME: `relay` → the address Gcore gives
+   you (like `cl-xxxx.gcorecdn.com`), then wait for activation:
+
+```bash
+dig +short relay.YOUR_DOMAIN
+curl -I https://relay.YOUR_DOMAIN/
+```
+
+5. On the main server, **VLESS+WS+TLS** or **XHTTP+TLS** must listen on 443.
+6. User config as with Cloudflare: Address, SNI and Host =
+   `relay.YOUR_DOMAIN`, Port = `443`, Path = your WS/XHTTP path.
+7. Run the final test below and watch **CDN → Statistics**; that usage
+   number is what counts against the 1 TB cap.
 
 ⚠️ Never hand users the raw `*.gcorecdn.com` address; it is filtered in
 Iran. Always front it with your own domain. WS/XHTTP only, no REALITY/UDP.
@@ -225,12 +250,88 @@ concurrency cap. Some hosts forbid proxying and suspend the account.
 3. Create a user; then turn the Engine on in settings (off by default).
 4. Give users the C panel subscription link; the XHTTP config is inside.
 
-## 7) alwaysdata: do not use
+## 7) alwaysdata: subscription page only, not a VPN relay
 
-Our alwaysdata account was suspended for proxy hosting in December 2026
-and later deleted. We do not recommend it as a relay or proxy host.
-Shared web hosting in general is not for the proxy itself — subscription
-page and redirect only (section 5).
+alwaysdata is shared web hosting (PHP/Python/Node, limited SSH, databases).
+It fits a subscription page and redirect, but it is not a VPN relay: no
+arbitrary inbound ports, no raw TCP/UDP, and proxying on the free plan is
+prohibited. Our account was suspended for proxy hosting in December 2026
+and later deleted, and that same month an alwaysdata security breach
+targeted hosted secrets — so put **no key, password, token or sensitive
+file** on it.
+
+Correct steps (subscription redirect only):
+
+1. Create a free account at alwaysdata.com (no card; if it demands one, that path is closed).
+2. In the panel: **Web → Sites → Add a site**, pick your domain or the free subdomain.
+3. Choose PHP or Python and create `index.php` in the site folder:
+
+```php
+<?php
+header("Location: https://YOUR_DOMAIN/sub/YOUR_TOKEN", true, 302);
+exit;
+```
+
+4. Open the site; it must land on the main server subscription page. VPN
+   traffic itself goes via the main server, not alwaysdata.
+5. Do not run Grandgetta C there as a proxy; suspension and deletion risk.
+
+## 8) The other free sites: complete map
+
+Plans change; read the current caps and terms before signing up. Fixed
+rules: card demanded = path closed, never fake details, and never put
+main keys on any of them.
+
+### A) CDN fronts and static pages
+
+| Site | Good for | Limit |
+|---|---|---|
+| Cloudflare | WS/XHTTP front, Worker, Pages | proxying prohibited by its terms, ban risk |
+| Gcore | CDN front up to the free cap | raw address filtered in Iran; front your own domain |
+| Bunny.net / Fastly / KeyCDN | pro CDN | no permanent free tier; trial/limited credit |
+| GitHub Pages | static subscription/tutorial page | static files only, no VPN traffic |
+| Cloudflare Pages / Netlify / Vercel | static page + light functions | functions are HTTP-only, request/time caps |
+| jsDelivr | static files from GitHub | files only, not a relay |
+
+### B) Serverless and free apps (HTTP/WebSocket only)
+
+| Site | Quick step | Limit |
+|---|---|---|
+| Deno Deploy | create project, adapt the section-4 fetch code to Deno, Deploy | HTTP/WS only, request caps |
+| Vercel / Netlify Functions | connect repo, add redirect/HTTP-forward function | short runtime, no raw TCP |
+| Render | free Web Service from a repo | sleeps when idle, slow wake |
+| Railway / Fly.io | container app | trial credit or card; not permanently free |
+| Hugging Face Spaces | Python/Node space for page/light API | not for VPN, resource/terms caps |
+| Replit / CodeSandbox | short test/demo | sleep and caps; not for customers |
+
+The generic HTTP-forward code is the section-4 pattern: change the target
+and return `fetch(request)`. REALITY and UDP pass through none of these.
+
+### C) Free shared hosting (subscription page only)
+
+| Site | Note |
+|---|---|
+| alwaysdata | section 7; proxy prohibited, our account suspended and deleted |
+| PythonAnywhere | section 5; allowlisted outbound only |
+| InfinityFree / ByetHost / ProFreeHost | free PHP/MySQL, ads and caps; page only |
+| HelioHost | free hosting, limited signup/queue; page only |
+| Serv00 / CT8 | shared hosting with limited SSH; read proxy terms first |
+| AwardSpace | limited free plan; static page/redirect only |
+
+On all of these put only the section-5 or section-7 redirect file.
+
+### D) Free Linux servers
+
+| Site | Note |
+|---|---|
+| Altare / Solare / Vertex / KataBump / switched.cloud | section 3; the most complete relay |
+| smolmachines | had credit but restart demanded a card; path closed |
+| Oracle / Google / AWS / Azure | free tiers exist but require a card |
+| Weeny and waitlists | do not count on them until invited |
+
+Choosing: WS/XHTTP config → Cloudflare/Gcore; REALITY or UDP → Linux
+relay in section 3 only; subscription link only →
+alwaysdata/PythonAnywhere/Pages.
 
 ---
 
