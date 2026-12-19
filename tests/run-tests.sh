@@ -205,9 +205,11 @@ if [ -n "$BIN" ]; then
     curl -sf http://127.0.0.1:$PPORT/api/configs15 | grep -q '"count":15' || API_OK=0
     curl -sf http://127.0.0.1:$PPORT/api/configs | grep -q 'configs-unlimited' || API_OK=0
     [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:$PPORT/)" = "405" ] || API_OK=0
-    # Complete settings: GET = 41 toggles + 31 fields; POST saves+merges to
+    # Complete settings: GET = 42 toggles + 42 fields; POST saves+merges to
     # settings.env (600); secrets/bad values rejected; reset clears.
     curl -sf http://127.0.0.1:$PPORT/api/settings | grep -q '"tor_country"' || API_OK=0
+    curl -sf http://127.0.0.1:$PPORT/api/settings | grep -q '"auto_backup"' || API_OK=0
+    curl -sf http://127.0.0.1:$PPORT/api/settings | grep -q '"auto_backup_interval_hours"' || API_OK=0
     curl -sf -X POST -H 'Content-Type: application/json' -d '{"privacy":true,"user_gb":10,"tor_country":"tr","ipv4_tunnel":true,"ipv4_tunnel_engine":"tayga","nat64_prefix":"64:ff9b::/96","ipv6_tunnel":true,"ipv6_tunnel_engine":"broker","ipv6_broker_server":"216.66.80.26","ipv6_broker_prefix":"2001:470:1f07:123::/64"}' http://127.0.0.1:$PPORT/api/settings >/dev/null || API_OK=0
     curl -sf -X POST -H 'Content-Type: application/json' -d '{"brand":"Gak"}' http://127.0.0.1:$PPORT/api/settings >/dev/null || API_OK=0
     grep -q "GAK_PRIVACY='1'" /tmp/gak-settings-test.env && grep -q "GAK_BRAND='Gak'" /tmp/gak-settings-test.env && grep -q "GAK_IPV4_TUNNEL='1'" /tmp/gak-settings-test.env && grep -q "GAK_IPV4_TUNNEL_ENGINE='tayga'" /tmp/gak-settings-test.env && grep -q "GAK_IPV6_TUNNEL='1'" /tmp/gak-settings-test.env && grep -q "GAK_IPV6_TUNNEL_ENGINE='broker'" /tmp/gak-settings-test.env && grep -q "GAK_IPV6_BROKER_PREFIX='2001:470:1f07:123::/64'" /tmp/gak-settings-test.env || API_OK=0
