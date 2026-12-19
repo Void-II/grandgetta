@@ -242,6 +242,8 @@ static FIELDS: &[Field] = &[
     f("workers", "GAK_WORKERS", Kind::Num),
     f("auto_backup_interval_hours", "GAK_AUTO_BACKUP_INTERVAL_HOURS", Kind::Num),
     f("auto_backup_keep", "GAK_AUTO_BACKUP_KEEP", Kind::Num),
+    f("auto_backup_max_delay_hours", "GAK_AUTO_BACKUP_MAX_DELAY_HOURS", Kind::Num),
+    f("auto_backup_idle_load", "GAK_AUTO_BACKUP_IDLE_LOAD", Kind::Num),
     f("auto_backup_dir", "GAK_AUTO_BACKUP_DIR", Kind::Text),
     f("auto_backup_destination", "GAK_AUTO_BACKUP_DESTINATION", Kind::Choice(&["", "local", "drive", "s3", "webdav"])),
     f("auto_backup_drive_folder_id", "GAK_AUTO_BACKUP_DRIVE_FOLDER_ID", Kind::Text),
@@ -493,6 +495,12 @@ fn validate_field(field: &Field, raw: &str) -> Result<String, String> {
             }
             if field.name == "auto_backup_keep" && !(1.0..=365.0).contains(&n) {
                 return Err("auto_backup_keep: must be 1-365".into());
+            }
+            if field.name == "auto_backup_max_delay_hours" && !(0.0..=168.0).contains(&n) {
+                return Err("auto_backup_max_delay_hours: must be 0-168".into());
+            }
+            if field.name == "auto_backup_idle_load" && !(0.0..=64.0).contains(&n) {
+                return Err("auto_backup_idle_load: must be 0-64".into());
             }
             if field.name == "user_days" && n > 36500.0 {
                 return Err("user_days: must be <= 36500".into());
@@ -1789,6 +1797,31 @@ fn auto_backup_due(last_unix: Option<u64>, now_unix: u64, interval_hours: u64) -
         Some(last) => now_unix.saturating_sub(last) >= interval_hours.saturating_mul(3600),
     }
 }
+/// Idle-aware daily schedule: due backups defer while the server is
+/// busy (1-min load per core above threshold) so compression never
+/// fights user traffic — but never past interval + max_delay, after
+/// which the backup runs regardless of load. First backup (no
+/// previous) runs immediately. Unknown load = run (fail-open to
+/// having a backup).
+fn auto_backup_should_run(last_unix: Option<u64>, now_unix: u64, interval_hours: u64,
+                          max_delay_hours: u64, load_per_core: Option<f64>,
+                          idle_threshold: f64) -> bool {
+    if !auto_backup_due(last_unix, now_unix, interval_hours) { return false; }
+    let Some(last) = last_unix else { return true };
+    let overdue = now_unix.saturating_sub(last)
+        >= interval_hours.saturating_add(max_delay_hours).saturating_mul(3600);
+    if overdue { return true; }
+    match load_per_core {
+        None => true,
+        Some(l) => l <= idle_threshold,
+    }
+}
+fn load_per_core() -> Option<f64> {
+    let raw = std::fs::read_to_string("/proc/loadavg").ok()?;
+    let load1: f64 = raw.split_whitespace().next()?.parse().ok()?;
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
+    Some(load1 / cores.max(1.0))
+}
 fn auto_backup_latest_unix(dir: &Path) -> Option<u64> {
     std::fs::read_dir(dir).ok()?.flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("gak-backup-")
@@ -1964,7 +1997,14 @@ fn auto_backup_once(root: &Path) -> Result<bool, String> {
             .unwrap_or_else(|| PathBuf::from("gak-backups")));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs()).unwrap_or(0);
-    if !auto_backup_due(auto_backup_latest_unix(&dir), now, interval) {
+    let max_delay: u64 = settings_store_get("GAK_AUTO_BACKUP_MAX_DELAY_HOURS")
+        .and_then(|v| v.parse().ok()).filter(|n| (0..=168).contains(n)).unwrap_or(6);
+    let idle_load: f64 = settings_store_get("GAK_AUTO_BACKUP_IDLE_LOAD")
+        .and_then(|v| v.parse().ok()).filter(|n: &f64| (0.0..=64.0).contains(n)).unwrap_or(1.0);
+    if !auto_backup_should_run(auto_backup_latest_unix(&dir), now, interval,
+                               max_delay, load_per_core(), idle_load) {
+        // Not due yet, or due but server busy: defer to a quiet
+        // moment (bounded by max_delay). Uploads still proceed.
         return auto_backup_upload_pending(&dir);
     }
     let mut args: Vec<String> = vec!["backup".into(), "create".into(), "--encrypt".into(),
@@ -2568,13 +2608,26 @@ mod tests {
         assert!(auto_backup_due(Some(1_000), 1_000 + 24 * 3600, 24));
         assert!(!auto_backup_due(Some(2_000), 1_000, 24));
     }
+    #[test] fn auto_backup_idle_aware_defer_and_max_delay() {
+        let day = 24 * 3600;
+        // Due + idle -> run; due + busy -> defer.
+        assert!(auto_backup_should_run(Some(0), day, 24, 6, Some(0.2), 1.0));
+        assert!(!auto_backup_should_run(Some(0), day, 24, 6, Some(3.0), 1.0));
+        // Busy but past max delay (24h + 6h) -> run regardless.
+        assert!(auto_backup_should_run(Some(0), day + 6 * 3600, 24, 6, Some(9.0), 1.0));
+        // Not due -> never run, even idle. First backup -> run.
+        assert!(!auto_backup_should_run(Some(0), day - 60, 24, 6, Some(0.0), 1.0));
+        assert!(auto_backup_should_run(None, 0, 24, 6, Some(9.0), 1.0));
+        // Unknown load -> run when due.
+        assert!(auto_backup_should_run(Some(0), day, 24, 6, None, 1.0));
+    }
     #[test] fn auto_backup_upload_refuses_plaintext() {
         assert!(auto_backup_upload(Path::new("/tmp/gak-backup-x.tar.gz")).is_err());
         assert_eq!(utc_date_stamp(0), ("19700101".into(), "19700101T000000Z".into()));
         assert_eq!(url_encode("a b/c"), "a%20b/c");
     }
     #[test] fn settings_fields_complete_and_secret_free() {
-        assert_eq!(FIELDS.len(), 42);
+        assert_eq!(FIELDS.len(), 44);
         for x in FIELDS {
             assert!(!x.env.contains("TOKEN") && !x.env.contains("PASS")
                 && !x.env.contains("SECRET") && !x.env.contains("KEY"), "{}", x.env);
