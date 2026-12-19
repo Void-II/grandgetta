@@ -14,7 +14,7 @@
 ###  اگه Grandgetta به کارت اومد، همین حالا بالای صفحه روی **Star** بزن 
 
 **[ Star در GitHub](https://github.com/tastk90/grandgetta)** ·
-[ سایت معرفی](https://grandgetta.pages.dev/) ·
+[ سایت معرفی](https://grandgetta.xmx.lat/) ·
 [انگلیسی](README.md) · [روسی](README.ru_RU.md)
 
 </div>
@@ -115,7 +115,7 @@ grandgetta intake-full
 
 صفحهٔ معرفی در `docs/index.html` آماده است. برای فعال‌سازی:
 GitHub → Settings → Pages → Source: `main` branch, `/docs` folder.
-بعد از فعال‌سازی: https://grandgetta.pages.dev/
+بعد از فعال‌سازی: https://grandgetta.xmx.lat/
 
 ## پرسش پرتکرار
 

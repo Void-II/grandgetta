@@ -7,19 +7,20 @@ Grandgetta manages VPN users, subscriptions and configs from one panel, on cheap
 Honest status: VPNGate and GrandBridge exist in code but are NOT routed to user traffic yet (not_routed_to_configs_yet). No residential exit, kill switch, or DNS-leak protection is claimed until proven with a real tunnel test. Full-stack operation on 128 MB RAM is not proven yet.
 
 ## Key facts
-- Install: clone https://github.com/tastk90/grandgetta, check out v1.0.9.5, run `bash install.sh --dry-run` first, then the real install.
+- Install: `curl -fsSL grandgetta.xmx.lat/i|bash` (one command, root/no-root auto-detected, installs v1.0.9.5).
 - Requirements: ultra-nano profile targets 128-256 MB RAM (panel only); 256-512 MB safer with a VPN engine. Linux x86_64 and ARM64.
 - Price: 0. License: GPL-3.0-or-later.
 
 ## Links
-- Website: https://grandgetta.pages.dev/ (install: curl -fsSL grandgetta.xmx.lat/i|bash)
-- Persian: https://grandgetta.pages.dev/fa/
+- Website (Iran, canonical): https://grandgetta.xmx.lat/
+- Mirror (global): https://grandgetta.pages.dev/
+- Persian: https://grandgetta.xmx.lat/fa/
 - English: https://grandgetta.pages.dev/en/
 - Source and releases: https://github.com/tastk90/grandgetta
 - Latest release: https://github.com/tastk90/grandgetta/releases/tag/v1.0.9.5
 - Install guide (en): https://github.com/tastk90/grandgetta/blob/main/docs/en/install.md
 - Install guide (fa): https://github.com/tastk90/grandgetta/blob/main/docs/fa/install.md
-- Full AI summary: https://grandgetta.pages.dev/llms-full.txt
+- Full AI summary: https://grandgetta.xmx.lat/llms-full.txt
 
 ## FAQ (English)
 
