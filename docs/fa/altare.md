@@ -151,13 +151,13 @@ https://grandgetta.pages.dev (آینهٔ جهانی).
 > یا با تونل SSH وصل شو:
 
 ```bash
-ssh -L 8080:127.0.0.1:8080 root@آدرس-سرورت -p پورت
+ssh -L 12053:127.0.0.1:12053 root@آدرس-سرورت -p پورت
 ```
 
 بعد در مرورگرت باز کن:
 
 ```text
-http://127.0.0.1:8080
+http://127.0.0.1:12053
 ```
 
 ## بده ایجنتت برات انجام بدهد
@@ -188,14 +188,59 @@ curl -fsSL grandgetta.xmx.lat/i|bash
 - **SSH وصل نمی‌شود:** آدرس/پورت را از کنسول دوباره بردار؛ سرور باید روشن باشد.
 - **نصب وسط راه ماند:** همان یک دستور را دوباره اجرا کن؛ نصب‌کننده امن تکرار می‌شود.
 
-## حالت سندباکس (بدون systemd، تک‌پورت)
-سندباکس Altare systemd ندارد و فقط یک پورت عمومی دارد. Grandgetta مستقیم اجرا می‌شود:
+## حالت سندباکس (بدون systemd، تک‌پورت) — خودکار
+سندباکس Altare systemd ندارد. لازم نیست خودت کاری کنی: همان دستور
+یک‌خطی خودش تشخیص می‌دهد و به حالت سندباکس می‌رود (اجرای مستقیم،
+شروع خودکار، پنل روی localhost). فقط یک نکته حیاتی دارد:
+
+**پورت عمومی تو همان allocation است و باید پورت کانفیگ VPN باشد،
+نه پورت پنل.** پنل با تونل SSH باز می‌شود.
+
+۱. در کنسول Altare بخش **Network** یک allocation اضافه کن (پورت SSH
+جداست و برای VPN نمی‌شود استفاده‌اش کرد). عدد پورت را بردار.
+۲. نصب را با همان پورت و آدرس نود اجرا کن:
+
 ```bash
-GG_PORT=<پورت تخصیص‌یافته> GG_BIN=./grandgetta scripts/altare-sandbox.sh start
-scripts/altare-sandbox.sh status
-scripts/altare-sandbox.sh stop
+GG_PORT=<پورت-allocation> GAK_HOST=<node>.altare.global bash -c 'curl -fsSL grandgetta.xmx.lat/i|bash'
 ```
-دسترسی به پنل از همان پورت، یا با تونل SSH:
+
+۳. لینک کانفیگ را بردار و در اپ وارد کن:
+
 ```bash
-ssh -L 8787:127.0.0.1:<پورت> root@<node>.altare.global -p <پورت-ssh>
+cat ~/.gak-panel/etc/client-link.txt
+bash ~/.grandgetta-install.*/scripts/gak_user_mode.sh status
 ```
+
+۴. پنل با تونل SSH:
+
+```bash
+ssh -L 12053:127.0.0.1:12053 root@<node>.altare.global -p <پورت-ssh>
+```
+
+بعد در مرورگر: `http://127.0.0.1:12053`
+
+## «شد ولی وصل نمی‌شود» (کانفیگ ساخته شد، sing-box روشن است)
+روشن بودن sing-box یعنی فقط داخل سرور کار می‌کند؛ وصل نشدن از بیرون
+تقریباً همیشه یعنی پورت کانفیگ با allocation یکی نیست. به ترتیب:
+
+۱. پورت داخل لینک کانفیگ را با پورت allocation در کنسول (Network)
+مقایسه کن؛ باید دقیقاً یکی باشند (مثلاً 18443 پیش‌فرض روی Altare
+از بیرون باز نیست).
+۲. اگر یکی نیستند، نصب را با پورت درست دوباره اجرا کن؛ UUID و کلیدها
+می‌مانند، فقط پورت لینک عوض می‌شود، بعد لینک را دوباره کپی کن:
+
+```bash
+GG_PORT=<پورت-allocation> GAK_HOST=<node>.altare.global bash -c 'curl -fsSL grandgetta.xmx.lat/i|bash'
+cat ~/.gak-panel/etc/client-link.txt
+```
+
+۳. وضعیت و لاگ را چک کن:
+
+```bash
+bash ~/.grandgetta-install.*/scripts/gak_user_mode.sh status
+bash ~/.grandgetta-install.*/scripts/gak_user_mode.sh logs singbox
+```
+
+۴. در اپ پینگ کانفیگ را بگیر؛ پینگ باید عدد بدهد، نه timeout.
+۵. اگر فقط پورت SSH را داری و allocation اضافه نمی‌شود، VPN از بیرون
+قابل اتصال نیست؛ فقط پنل با تونل SSH کار می‌کند. allocation دوم لازم است.

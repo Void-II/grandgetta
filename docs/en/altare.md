@@ -151,13 +151,13 @@ https://grandgetta.pages.dev (global mirror).
 > allocation under Network in the console, or use an SSH tunnel:
 
 ```bash
-ssh -L 8080:127.0.0.1:8080 root@your-server-host -p port
+ssh -L 12053:127.0.0.1:12053 root@your-server-host -p port
 ```
 
 Then open in your browser:
 
 ```text
-http://127.0.0.1:8080
+http://127.0.0.1:12053
 ```
 
 ## Let your agent do it for you
@@ -188,14 +188,60 @@ no fake details; if the site asks for a card, stop and tell the agent.
 - **SSH won't connect:** re-check host/port in the console; server must be running.
 - **Install stopped midway:** run the same one command again; it is safe to repeat.
 
-## Sandbox mode (no systemd, one port)
-The Altare sandbox has no systemd and one public port. Grandgetta runs directly:
+## Sandbox mode (no systemd, one port) — automatic
+The Altare sandbox has no systemd. You do nothing special: the same
+one-line install detects it and falls back to sandbox mode (direct
+run, auto-start, panel on localhost). One critical rule:
+
+**Your public port is the allocation, and it must be the VPN config
+port, not the panel port.** The panel opens via SSH tunnel.
+
+1. In the Altare console **Network** section add an allocation (the
+SSH port is separate and cannot serve VPN). Note the port number.
+2. Install with that port and your node host:
+
 ```bash
-GG_PORT=<allocated-port> GG_BIN=./grandgetta scripts/altare-sandbox.sh start
-scripts/altare-sandbox.sh status
-scripts/altare-sandbox.sh stop
+GG_PORT=<allocation-port> GAK_HOST=<node>.altare.global bash -c 'curl -fsSL grandgetta.xmx.lat/i|bash'
 ```
-Reach the panel on that port, or via SSH tunnel:
+
+3. Take the client link and import it in your app:
+
 ```bash
-ssh -L 8787:127.0.0.1:<port> root@<node>.altare.global -p <ssh-port>
+cat ~/.gak-panel/etc/client-link.txt
+bash ~/.grandgetta-install.*/scripts/gak_user_mode.sh status
 ```
+
+4. Panel via SSH tunnel:
+
+```bash
+ssh -L 12053:127.0.0.1:12053 root@<node>.altare.global -p <ssh-port>
+```
+
+Then open `http://127.0.0.1:12053`.
+
+## "It installed but won't connect" (config created, sing-box running)
+sing-box running only proves it works inside the server; failing from
+outside almost always means the config port != allocation port:
+
+1. Compare the port in the client link with the allocation port in
+the console (Network); they must match exactly (the 18443 default is
+not open from outside on Altare).
+2. If they differ, re-run install with the right port; UUID/keys are
+kept, only the link port changes, then re-copy the link:
+
+```bash
+GG_PORT=<allocation-port> GAK_HOST=<node>.altare.global bash -c 'curl -fsSL grandgetta.xmx.lat/i|bash'
+cat ~/.gak-panel/etc/client-link.txt
+```
+
+3. Check status and logs:
+
+```bash
+bash ~/.grandgetta-install.*/scripts/gak_user_mode.sh status
+bash ~/.grandgetta-install.*/scripts/gak_user_mode.sh logs singbox
+```
+
+4. Ping the config in your app; it must return a number, not timeout.
+5. With only the SSH port and no extra allocation, the VPN is not
+reachable from outside; only the panel tunnel works. A second
+allocation is required.
