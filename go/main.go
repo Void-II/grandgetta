@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const version = "1.0.9.5"
+const version = "1.0.9.6"
 
 var startTime = time.Now()
 

@@ -28,7 +28,7 @@ bash scripts/gak_user_mode.sh stop
 ```
 One-liner works too (the repo files are fetched under your home):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tastk90/grandgetta/v1.0.9.5/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tastk90/grandgetta/v1.0.9.6/install.sh | bash
 ```
 Everything lives in `~/.gak-panel` and the panel listens on
 `http://127.0.0.1:12053` (change with `GAK_PANEL_PORT`; for an external
@@ -63,3 +63,9 @@ bash scripts/healthcheck.sh
 grandgetta checker
 curl -s -o /dev/null -w '%{http_code}\n' <SUBSCRIPTION_LINK>   # expect 200
 ```
+
+## Install counter (transparent)
+The one-line install (`curl -fsSL grandgetta.xmx.lat/i|bash`) sends one
+anonymous ping so installs can be counted; no IP, user agent or personal
+data is stored, only a daily total. Opt out:
+`curl -fsSL grandgetta.xmx.lat/i | GG_NO_TELEMETRY=1 bash`

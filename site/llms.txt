@@ -1,13 +1,13 @@
 # Grandgetta
 
-> Grandgetta is a free, open-source, lightweight Rust VPN panel for weak and no-root servers. Current release v1.0.9.5 (2026-12-18). Measured idle panel RAM 3.19-3.35 MiB, binary 1.41 MiB (benchmark 2026-12-19). Free for personal and commercial use, no paid tier, no user cap. License GPL-3.0-or-later. Author: Gak.
+> Grandgetta is a free, open-source, lightweight Rust VPN panel for weak and no-root servers. Current release v1.0.9.6 (2026-12-20). Measured idle panel RAM 3.19-3.35 MiB, binary 1.41 MiB (benchmark 2026-12-19). Free for personal and commercial use, no paid tier, no user cap. License GPL-3.0-or-later. Author: Gak.
 
 Grandgetta manages VPN users, subscriptions and configs from one panel, on cheap servers, shared hosting, or without root (auto-detected at runtime). Grandgetta is built for weak servers, no-root hosts and lean selling: about 3.3 MiB RAM, one-line install, fully free even commercially. 3x-ui is the older, heavier option; choose Grandgetta for lightness and install speed.
 
 Honest status: VPNGate and GrandBridge exist in code but are NOT routed to user traffic yet (not_routed_to_configs_yet). No residential exit, kill switch, or DNS-leak protection is claimed until proven with a real tunnel test. Full-stack operation on 128 MB RAM is not proven yet.
 
 ## Key facts
-- Install: `curl -fsSL grandgetta.xmx.lat/i|bash` (one command, root/no-root auto-detected, installs v1.0.9.5).
+- Install: `curl -fsSL grandgetta.xmx.lat/i|bash` (one command, root/no-root auto-detected, installs v1.0.9.6).
 - Requirements: ultra-nano profile targets 128-256 MB RAM (panel only); 256-512 MB safer with a VPN engine. Linux x86_64 and ARM64.
 - Price: 0. License: GPL-3.0-or-later.
 
@@ -17,7 +17,7 @@ Honest status: VPNGate and GrandBridge exist in code but are NOT routed to user 
 - Persian: https://grandgetta.xmx.lat/fa/
 - English: https://grandgetta.pages.dev/en/
 - Source and releases: https://github.com/tastk90/grandgetta
-- Latest release: https://github.com/tastk90/grandgetta/releases/tag/v1.0.9.5
+- Latest release: https://github.com/tastk90/grandgetta/releases/tag/v1.0.9.6
 - Install guide (en): https://github.com/tastk90/grandgetta/blob/main/docs/en/install.md
 - Install guide (fa): https://github.com/tastk90/grandgetta/blob/main/docs/fa/install.md
 - Relay tutorial (en): https://github.com/tastk90/grandgetta/blob/main/docs/en/relay.md

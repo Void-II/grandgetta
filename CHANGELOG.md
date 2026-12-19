@@ -1,5 +1,26 @@
 # Grandgetta — Changelog
 
+## v1.0.9.6 — 2026-12-20 — released (Latest)
+
+Fix release: everything merged to main since v1.0.9.5 now reaches
+the one-line install (`curl -fsSL grandgetta.xmx.lat/i|bash`).
+
+- Altare/sandbox fix: root without systemd running (proot/sandbox)
+  auto-falls-back to sandbox mode instead of attempting a full
+  x-ui install that cannot work there; panel on localhost + tunnel,
+  `GG_PORT` = your allocated public port.
+- Atomic x-ui install: previous install is snapshotted and restored
+  byte-for-byte if extraction fails — a failed update never destroys
+  a working install.
+- Lighter auto-backups (30-day retention, configurable), relay
+  tutorial completed (fa/en).
+- Transparent install counter: the one-line script sends one
+  anonymous ping (no IP/user-agent/personal data stored, daily
+  total only). Opt out: `GG_NO_TELEMETRY=1`.
+- Honest state unchanged: GG-59/71/04 improved-partial, not fixed;
+  VPNGate/GrandBridge exits are not routed to user traffic yet;
+  `kill_switch=false`.
+
 ## v1.0.9.5 — 2026-12-18 — released (Latest)
 
 Everything merged to main since v1.0.8, published as one release.
