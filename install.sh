@@ -501,8 +501,44 @@ else
   curl -fsSL "https://raw.githubusercontent.com/${FORK_REPO}/${FORK_REF}/install.sh" -o "$TMP_INSTALL" \
     || die "Could not download the 3x-ui installer from ${FORK_REPO}."
   verify_sha256 "$TMP_INSTALL" "${GAK_3XUI_INSTALL_SHA256:-$FORK_INSTALL_SHA256}" "3x-ui installer (${FORK_REPO}@${FORK_REF})"
-  XUI_NONINTERACTIVE=1 bash "$TMP_INSTALL" || die "3x-ui installer failed — see output above. SSH untouched."
-  rm -f "$TMP_INSTALL"
+  # Atomic: upstream deletes the previous x-ui BEFORE extracting its
+  # release archive, so a failed extract left no panel at all. Snapshot
+  # the previous install first and restore it on any failure; the
+  # snapshot is dropped only after the new binary is verified present.
+  XUI_ROOTS="${GAK_XUI_ROOTS:-/usr/local/x-ui:/etc/x-ui}"
+  XUI_SNAP="$(mktemp -d "${GAK_XUI_SNAP_DIR:-/var/tmp}/gak-xui-snap.XXXXXX")" \
+    || die "Could not create x-ui snapshot directory."
+  _i=0
+  for _root in $(printf '%s' "$XUI_ROOTS" | tr ':' ' '); do
+    case "$_root" in /*) ;; *) die "GAK_XUI_ROOTS must be absolute paths.";; esac
+    [ "$_root" = / ] && die "GAK_XUI_ROOTS must not contain /."
+    _i=$((_i+1))
+    if [ -e "$_root" ]; then
+      cp -a "$_root" "$XUI_SNAP/$_i" || die "Could not snapshot $_root — previous install untouched, aborting."
+      echo "$_root" > "$XUI_SNAP/$_i.path"
+    fi
+  done
+  _xui_restore() {
+    _j=0
+    for _root in $(printf '%s' "$XUI_ROOTS" | tr ':' ' '); do
+      _j=$((_j+1))
+      if [ -e "$XUI_SNAP/$_j" ]; then
+        rm -rf "$_root" && cp -a "$XUI_SNAP/$_j" "$_root" \
+          && log "Restored previous $_root from snapshot."
+      fi
+    done
+  }
+  if ! XUI_NONINTERACTIVE=1 bash "$TMP_INSTALL"; then
+    _xui_restore; rm -rf "$XUI_SNAP" "$TMP_INSTALL"
+    die "3x-ui installer failed — previous installation restored from snapshot. SSH untouched."
+  fi
+  _xui_bin="${XUI_ROOTS%%:*}/x-ui"
+  if [ ! -x "$_xui_bin" ]; then
+    _xui_restore; rm -rf "$XUI_SNAP" "$TMP_INSTALL"
+    die "3x-ui archive extract produced no $_xui_bin — previous installation restored from snapshot."
+  fi
+  rm -rf "$XUI_SNAP" "$TMP_INSTALL"
+  log "3x-ui installed and binary verified; snapshot dropped."
 fi
 [ -f /etc/x-ui/install-result.env ] && \
   PANEL_PORT="$(grep -E '^XUI_PANEL_PORT=' /etc/x-ui/install-result.env | cut -d= -f2 || true)"
