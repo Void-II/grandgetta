@@ -397,8 +397,8 @@ else
   gg_mandatory_skip "GrandSponsor executable contract" "binary/curl/python3 missing; sponsor HTTP contract NOT verified" || FAIL=$((FAIL + 1))
   DEGRADED=1
 fi
-grep -q 'Sitemap: https://grandgetta.xmx.lat/sitemap.xml' site/robots.txt \
-  && grep -q 'https://grandgetta.xmx.lat/fa/' site/sitemap.xml \
+grep -q 'Sitemap: https://grandgetta.pages.dev/sitemap.xml' site/robots.txt \
+  && grep -q 'https://grandgetta.pages.dev/fa/' site/sitemap.xml \
   && grep -q 'hreflang="fa"' site/index.html && grep -q 'application/ld+json' site/index.html \
   && grep -q 'id="compare"' site/index.html && grep -q 'پنل VPN سبک Rust' site/index.html \
   && pass "site presentation + SEO robots/sitemap/hreflang/JSON-LD" || fail "site presentation/SEO"
