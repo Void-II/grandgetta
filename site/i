@@ -6,10 +6,13 @@
 set -euo pipefail
 REF="${GG_REF:-v1.0.9.5}"
 URL="${GG_INSTALL_URL:-https://raw.githubusercontent.com/tastk90/grandgetta/${REF}/install.sh}"
-if [ "$(id -u)" -eq 0 ]; then
-  echo "Grandgetta: root detected — full install."
-else
+if [ "$(id -u)" -ne 0 ]; then
   echo "Grandgetta: no root — user-space install (high ports, ~/.gak-panel)."
+elif [ -d /run/systemd/system ]; then
+  echo "Grandgetta: root + systemd detected — full install."
+else
+  echo "Grandgetta: root but no systemd running (sandbox/proot, e.g. Altare) — sandbox mode auto-fallback."
+  echo "Grandgetta: set GG_PORT=<allocated-port> GAK_HOST=<node-host> so the VPN config uses your public port."
 fi
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT

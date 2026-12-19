@@ -226,14 +226,35 @@ setup_singbox_inner() {
   if [ -f "$cfg" ]; then
     if ! grep -q 'REPLACE_' "$cfg" && "$sb" check -c "$cfg" >/dev/null 2>&1; then
       chmod 600 "$cfg"
-      echo "sing-box config already exists and passes sing-box check — keeping UUID/keys (links unchanged)"
+      # Altare/sandbox fix ("config created but won't connect"): the
+      # ONE allocated public port must be the Reality port. When
+      # GG_PORT is given explicitly, move listen_port + client link
+      # to it, keeping UUID/keys so only the port in the link changes.
+      local want_port="${GG_PORT:-${GAK_ALLOCATED_PORT:-}}"
+      case "$want_port" in ''|*[!0-9]*) want_port="" ;; esac
+      if [ -n "$want_port" ]; then
+        local cur_port; cur_port="$(grep -oE '"listen_port":[0-9]+' "$cfg" | head -1 | grep -oE '[0-9]+$' || true)"
+        if [ "$cur_port" != "$want_port" ]; then
+          sed -i "s/\"listen_port\":${cur_port}/\"listen_port\":${want_port}/" "$cfg"
+          if "$sb" check -c "$cfg" >/dev/null 2>&1; then
+            [ -f "$BASE/etc/client-link.txt" ] && sed -i -E "s|(@[^:/]+):${cur_port}([?#])|\1:${want_port}\2|" "$BASE/etc/client-link.txt"
+            [ -n "${GAK_HOST:-}" ] && [ -f "$BASE/etc/client-link.txt" ] && sed -i -E "s|(@)[^:/]+(:${want_port}[?#])|\1${GAK_HOST}\2|" "$BASE/etc/client-link.txt"
+            echo "sing-box Reality port moved ${cur_port} -> ${want_port} (allocated port; UUID/keys kept, re-copy the client link)"
+          else
+            sed -i "s/\"listen_port\":${want_port}/\"listen_port\":${cur_port}/" "$cfg"
+            echo "WARNING: port move to ${want_port} failed sing-box check — kept ${cur_port}" >&2
+          fi
+        fi
+      fi
+      echo "sing-box config already exists and passes sing-box check — keeping UUID/keys"
       return 0
     fi
     quarantined="${cfg}.invalid-$(date +%Y%m%d%H%M%S)-$$"
     mv "$cfg" "$quarantined" && chmod 600 "$quarantined"
     echo "sing-box existing config is INVALID (failed sing-box check or has REPLACE_ placeholders) — quarantined to $quarantined, regenerating" >&2
   fi
-  local uuid keys priv pub sid port="${GAK_REALITY_PORT:-18443}" sni="${GAK_REALITY_SNI:-www.microsoft.com}" host
+  local uuid keys priv pub sid port="${GG_PORT:-${GAK_ALLOCATED_PORT:-${GAK_REALITY_PORT:-18443}}}" sni="${GAK_REALITY_SNI:-www.microsoft.com}" host
+  case "$port" in ''|*[!0-9]*) port=18443 ;; esac
   uuid="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || "$sb" generate uuid)"
   keys="$("$sb" generate reality-keypair)"
   priv="$(printf '%s\n' "$keys" | awk -F': ' '/PrivateKey/{print $2}')"
@@ -353,7 +374,16 @@ EOF
     echo "  @reboot GAK_HOME=$BASE bash $src/scripts/gak_user_mode.sh start"
   fi
   echo "No-root install ready. Start: bash $0 start · Panel: http://${bind}:${port}"
-  [ -f "$BASE/etc/client-link.txt" ] && echo "VPN client link: $BASE/etc/client-link.txt (Reality port ${GAK_REALITY_PORT:-18443} must be open/forwarded by the provider)"
+  [ -f "$BASE/etc/client-link.txt" ] && echo "VPN client link: $BASE/etc/client-link.txt (Reality port ${GG_PORT:-${GAK_REALITY_PORT:-18443}} must be open/forwarded by the provider)"
+  if [ "${GAK_SANDBOX:-0}" = 1 ]; then
+    # Sandbox (Altare): start now, panel via SSH tunnel, VPN on the
+    # allocated port. sing-box running != reachable: the config port
+    # MUST equal the allocation port or clients time out.
+    echo "Sandbox mode: starting services now…"
+    bash "$0" start || echo "WARNING: auto-start failed — run: bash $0 start ; bash $0 status ; bash $0 logs singbox" >&2
+    echo "Panel (SSH tunnel): ssh -L ${port}:127.0.0.1:${port} root@<node-host> -p <ssh-port>  then http://127.0.0.1:${port}"
+    echo "Config won't connect? 1) allocation port in console Network == port in client link (GG_PORT) 2) bash $0 status 3) bash $0 logs singbox 4) re-copy link after any port change"
+  fi
   return 0
 }
 
@@ -409,7 +439,10 @@ start_one_locked() {
   fi
   rm -f "$pidf"   # stale or pid-reused pidfile: never signal that pid
   cmd="${cmd//\~/$HOME}"
-  ( cd "$BASE" && GG_PIDF="$pidf" setsid nohup bash -c 'st="$(cat /proc/$$/stat 2>/dev/null)"; st="${st##*) }"; set -- $st; printf "%s %s\n" "$$" "${20:-}" > "$GG_PIDF"; exec env '"$cmd" </dev/null >>"$BASE/logs/$name.log" 2>&1 9>&- & )
+  # disown + explicit fd close: without it the flock subshell stays
+  # alive holding the start lock for the daemon's whole life, and
+  # every later stop/restart reports "lock busy" (sandbox mode).
+  ( cd "$BASE" || exit 1; GG_PIDF="$pidf" setsid nohup bash -c 'st="$(cat /proc/$$/stat 2>/dev/null)"; st="${st##*) }"; set -- $st; printf "%s %s\n" "$$" "${20:-}" > "$GG_PIDF"; exec env '"$cmd" </dev/null >>"$BASE/logs/$name.log" 2>&1 9>&- & disown 2>/dev/null || true ) 9>&-
   sleep 1
   if pid_alive "$pidf"; then echo "$name: started (pid $(pid_of "$pidf"))"
   else echo "$name: FAILED to start — see $BASE/logs/$name.log" >&2; return 1; fi

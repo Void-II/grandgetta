@@ -40,6 +40,10 @@
 #   GAK_AUTO_UPDATE  1 = daily self-update cron 04:23 (default: 1;
 #                    0 = manual only: grandgetta update check|apply)
 #   GAK_DRY_RUN      1 = plan only, no root, no changes (default: 0)
+#   GG_PORT          Altare/sandbox allocated public port: becomes the
+#                    VPN (Reality) port; panel stays localhost+tunnel.
+#                    No systemd running => sandbox mode auto-fallback
+#                    (GAK_FORCE_FULL=1 overrides, GAK_HOST=node host)
 #
 # Supported: Ubuntu/Debian (apt) ⭐, RHEL-family (dnf), Alpine (apk, best-effort).
 # NAT servers (few forwarded TCP ports, no UDP) are detected and reported;
@@ -292,7 +296,33 @@ command -v apt-get >/dev/null 2>&1 && PKG="apt"
 [ "$PKG" = none ] && command -v apk >/dev/null 2>&1 && PKG="apk"
 RAM_MB="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)"
 DISK_GB="$(df -BG / 2>/dev/null | awk 'NR==2 {gsub("G","",$4); print $4}' || echo 0)"
-HAS_SYSTEMD=0; command -v systemctl >/dev/null 2>&1 && HAS_SYSTEMD=1
+# systemd must be RUNNING, not just installed: Altare/proot sandboxes
+# ship the systemctl binary with no init behind it, and treating that
+# as systemd made the full install die mid-way. GAK_SYSTEMD_RUNNING
+# (0|1) overrides detection for tests and unusual hosts.
+HAS_SYSTEMD=0
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+  case "$(systemctl is-system-running 2>/dev/null || true)" in
+    running|degraded|starting|initializing|maintenance) HAS_SYSTEMD=1 ;;
+  esac
+fi
+case "${GAK_SYSTEMD_RUNNING:-}" in 0|1) HAS_SYSTEMD="$GAK_SYSTEMD_RUNNING" ;; esac
+# Sandbox fallback: root but no init system (Altare proot, containers)
+# and no OpenRC either -> user-space/sandbox mode automatically.
+# GAK_FORCE_FULL=1 keeps the full path; GG_PORT/GAK_ALLOCATED_PORT is
+# the ONE public allocation port and becomes the VPN (Reality) port,
+# while the panel stays on localhost for the SSH tunnel.
+SANDBOX_FALLBACK=0
+if [ "$HAS_SYSTEMD" = 0 ] && ! command -v rc-service >/dev/null 2>&1 \
+   && [ "${GAK_FORCE_FULL:-0}" != 1 ]; then
+  SANDBOX_FALLBACK=1
+fi
+ALLOCATED_PORT="${GG_PORT:-${GAK_ALLOCATED_PORT:-}}"
+case "$ALLOCATED_PORT" in ''|*[!0-9]*) ALLOCATED_PORT="" ;; esac
+if [ -n "$ALLOCATED_PORT" ]; then
+  export GAK_REALITY_PORT="$ALLOCATED_PORT"
+fi
+export GAK_SANDBOX="$SANDBOX_FALLBACK"
 UDP_OK="unknown"
 # Heuristic only (agent verifies from outside): local UDP socket creation.
 { exec 3<>/dev/udp/127.0.0.1/9; } 2>/dev/null && UDP_OK="local-ok" || UDP_OK="blocked-locally"
@@ -303,8 +333,13 @@ case "$ARCH" in x86_64|aarch64|arm64) ;; *) warn "Arch ${ARCH}: upstream panel b
 # No-root switch comes BEFORE the package-manager check: a free server
 # without root often has no apt/dnf/apk access either, and the user-space
 # install needs none of them. Dry-run stays a plan-only report.
-if [ "$(id -u)" -ne 0 ] && [ "$DRY_RUN" != 1 ]; then
-  log "No root detected — switching to no-root user-space install (high ports, no systemd required)."
+if { [ "$(id -u)" -ne 0 ] || [ "$SANDBOX_FALLBACK" = 1 ]; } && [ "$DRY_RUN" != 1 ]; then
+  if [ "$(id -u)" -ne 0 ]; then
+    log "No root detected — switching to no-root user-space install (high ports, no systemd required)."
+  else
+    log "No systemd running (sandbox/proot, e.g. Altare) — auto fallback to sandbox mode: direct run, pidfile supervisor, panel on localhost (SSH tunnel), VPN on the allocated port${ALLOCATED_PORT:+ $ALLOCATED_PORT}."
+    [ -z "$ALLOCATED_PORT" ] && warn "No GG_PORT given: add an allocation in the provider console (Network) and re-run with GG_PORT=<allocated-port> GAK_HOST=<node-host>, or the VPN config will not be reachable from outside even though sing-box runs."
+  fi
   _self_dir="$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)"
   if [ -f "$_self_dir/scripts/gak_user_mode.sh" ]; then
     exec bash "$_self_dir/scripts/gak_user_mode.sh" install
@@ -339,6 +374,15 @@ fi
 [ "$RAM_MB" -gt 0 ] && [ "$RAM_MB" -lt 400 ] && warn "Very low RAM (${RAM_MB}MB): panel+Tor will be tight; swap will be added."
 [ "$DISK_GB" -gt 0 ] && [ "$DISK_GB" -lt 2 ] && warn "Low free disk (${DISK_GB}GB): logs/backups need rotation (enabled below)."
 
+if [ "$DRY_RUN" = 1 ] && [ "$SANDBOX_FALLBACK" = 1 ]; then
+  cat <<EOF
+[dry-run] Sandbox mode (no systemd running): would auto-fallback to
+user-space install — panel on 127.0.0.1:${GAK_PANEL_PORT:-12053} (SSH
+tunnel), sing-box Reality on ${ALLOCATED_PORT:-18443 (set GG_PORT=<allocated-port> for Altare)},
+pidfile supervisor, auto-start after install. Nothing was changed.
+EOF
+  exit 0
+fi
 if [ "$DRY_RUN" = 1 ]; then
   cat <<EOF
 [dry-run] Would, in order:

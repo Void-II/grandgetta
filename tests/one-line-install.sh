@@ -9,7 +9,7 @@ mock="$(mktemp)"; printf '#!/usr/bin/env bash\necho MOCK_INSTALLER_RAN "$@"\n' >
 out="$(GG_INSTALL_URL="file://$mock" bash site/i --dry-run 2>&1)"; rc=$?
 [ $rc -eq 0 ] && printf '%s' "$out" | grep -q MOCK_INSTALLER_RAN; ok $? "bootstrap fetches and runs installer"
 printf '%s' "$out" | grep -q -- '--dry-run'; ok $? "args passed through"
-if [ "$(id -u)" -eq 0 ]; then want="root detected"; else want="no root"; fi
+if [ "$(id -u)" -eq 0 ]; then want="root"; else want="no root"; fi
 printf '%s' "$out" | grep -q "$want"; ok $? "root/no-root detection printed ($want)"
 GG_INSTALL_URL="file:///nonexistent-xyz" bash site/i >/dev/null 2>&1; [ $? -ne 0 ]; ok $? "bad URL fails loudly"
 cmd='curl -fsSL grandgetta.xmx.lat/i|bash'
