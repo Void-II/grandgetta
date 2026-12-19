@@ -25,8 +25,7 @@ Grandgetta — умный, лёгкий, AI-friendly (правила, не ав�
 ## Установка
 
 ```bash
-bash install.sh --dry-run   # сначала показать план
-bash install.sh             # применить
+curl -fsSL grandgetta.xmx.lat/i|bash   # одна команда; root/no-root определяется автоматически
 ```
 
 Настройки: [docs/CONFIGURATION.md](docs/CONFIGURATION.md) · Риски и решения: [docs/en/troubleshooting.md](docs/en/troubleshooting.md) · Бесплатные серверы: [docs/en/free-servers.md](docs/en/free-servers.md)

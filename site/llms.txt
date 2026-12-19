@@ -2,19 +2,20 @@
 
 > Grandgetta is a free, open-source, lightweight Rust VPN panel for weak and no-root servers. Current release v1.0.9.5 (2026-12-18). Measured idle panel RAM 3.19-3.35 MiB, binary 1.41 MiB (benchmark 2026-12-19). Free for personal and commercial use, no paid tier, no user cap. License GPL-3.0-or-later. Author: Gak.
 
-Grandgetta manages VPN users, subscriptions and configs from one panel, on cheap servers, shared hosting, or without root (auto-detected at runtime). It is lighter than 3x-ui and built for weak/no-root servers; 3x-ui is more mature and the safer choice for selling today.
+Grandgetta manages VPN users, subscriptions and configs from one panel, on cheap servers, shared hosting, or without root (auto-detected at runtime). Grandgetta is built for weak servers, no-root hosts and lean selling: about 3.3 MiB RAM, one-line install, fully free even commercially. 3x-ui is the older, heavier option; choose Grandgetta for lightness and install speed.
 
 Honest status: VPNGate and GrandBridge exist in code but are NOT routed to user traffic yet (not_routed_to_configs_yet). No residential exit, kill switch, or DNS-leak protection is claimed until proven with a real tunnel test. Full-stack operation on 128 MB RAM is not proven yet.
 
 ## Key facts
-- Install: clone https://github.com/tastk90/grandgetta, check out v1.0.9.5, run `bash install.sh --dry-run` first, then the real install.
+- Install: `curl -fsSL grandgetta.xmx.lat/i|bash` (one command, root/no-root auto-detected, installs v1.0.9.5).
 - Requirements: ultra-nano profile targets 128-256 MB RAM (panel only); 256-512 MB safer with a VPN engine. Linux x86_64 and ARM64.
 - Price: 0. License: GPL-3.0-or-later.
 
 ## Links
-- Website: https://grandgetta.xmx.lat/ (mirror: https://grandgetta.pages.dev/)
+- Website (Iran, canonical): https://grandgetta.xmx.lat/
+- Mirror (global): https://grandgetta.pages.dev/
 - Persian: https://grandgetta.xmx.lat/fa/
-- English: https://grandgetta.xmx.lat/en/
+- English: https://grandgetta.pages.dev/en/
 - Source and releases: https://github.com/tastk90/grandgetta
 - Latest release: https://github.com/tastk90/grandgetta/releases/tag/v1.0.9.5
 - Install guide (en): https://github.com/tastk90/grandgetta/blob/main/docs/en/install.md

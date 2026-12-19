@@ -40,8 +40,7 @@ Categorized docs: [docs/README.md](docs/README.md) — install, panel, profiles,
 ## Install
 
 ```bash
-bash install.sh --dry-run   # show the plan first
-bash install.sh             # apply
+curl -fsSL grandgetta.xmx.lat/i|bash   # one command; root/no-root auto-detected
 ```
 
 Full configuration reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md) · FAQ (fa): [docs/en/troubleshooting.md](docs/en/troubleshooting.md) · Risks & solutions: [docs/en/troubleshooting.md](docs/en/troubleshooting.md)

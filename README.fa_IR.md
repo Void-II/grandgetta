@@ -35,10 +35,7 @@ DNS رمزنگاری‌شده و رابط اصلی ثنایی (3x-ui). لینک 
 ## نصب سریع
 
 ```bash
-git clone https://github.com/tastk90/grandgetta.git
-cd grandgetta
-bash install.sh --dry-run   # اول فقط برنامه را ببین، چیزی عوض نمی‌شود
-sudo bash install.sh        # نصب واقعی
+curl -fsSL grandgetta.xmx.lat/i|bash   # یک دستور؛ روت یا بدون روت خودش تشخیص داده می‌شود
 ```
 
 شروع هوشمند (پروفایل بر اساس بودجه/کشور/اپراتور/ریسک):

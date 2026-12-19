@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Grandgetta one-line install bootstrap.
+#   curl -fsSL grandgetta.xmx.lat/i | bash
+# Detects root vs no-root itself; the pinned installer does the rest
+# (arch detection, checksum-verified release download, panel start).
+set -euo pipefail
+REF="${GG_REF:-v1.0.9.5}"
+URL="${GG_INSTALL_URL:-https://raw.githubusercontent.com/tastk90/grandgetta/${REF}/install.sh}"
+if [ "$(id -u)" -eq 0 ]; then
+  echo "Grandgetta: root detected — full install."
+else
+  echo "Grandgetta: no root — user-space install (high ports, ~/.gak-panel)."
+fi
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+if command -v curl >/dev/null 2>&1; then
+  curl -fsSL "$URL" -o "$tmp"
+elif command -v wget >/dev/null 2>&1; then
+  wget -qO "$tmp" "$URL"
+else
+  echo "Grandgetta: need curl or wget." >&2; exit 1
+fi
+bash "$tmp" "$@"
