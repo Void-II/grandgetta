@@ -60,6 +60,4 @@ Root or no-root is detected automatically. Simulate the profile:
 
 Full step-by-step tutorial with pictures: [altare.md](altare.md)
 
-## Relay with free sites
-
-Full relay tutorial (CDN, Linux relay, Worker, shared hosting): [relay.md](relay.md)
+Relay tutorial with all free fronts: [relay.md](relay.md)

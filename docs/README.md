@@ -14,6 +14,7 @@ Categorized docs. English here, [Persian](../README.fa_IR.md) separate.
 | IP Shield | [en/ip-shield.md](en/ip-shield.md) |
 | Toggles | [en/toggles.md](en/toggles.md) |
 | Free Servers | [en/free-servers.md](en/free-servers.md) |
+| Relay (free fronts) | [en/relay.md](en/relay.md) · [fa/relay.md](fa/relay.md) |
 | Troubleshooting | [en/troubleshooting.md](en/troubleshooting.md) |
 | Agent Guide | [en/agent-guide.md](en/agent-guide.md) |
 

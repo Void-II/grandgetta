@@ -57,6 +57,4 @@ curl -fsSL grandgetta.xmx.lat/i|bash
 
 آموزش کامل قدم‌به‌قدم با عکس: [altare.md](altare.md)
 
-## رله‌زدن با سایت‌های رایگان
-
-آموزش کامل رله (CDN، رلهٔ لینوکسی، Worker، هاست اشتراکی): [relay.md](relay.md)
+آموزش رله با همهٔ فرانت‌های رایگان: [relay.md](relay.md)
