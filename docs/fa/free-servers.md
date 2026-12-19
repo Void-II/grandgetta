@@ -54,3 +54,5 @@ curl -fsSL grandgetta.xmx.lat/i|bash
 
 روت یا بدون روت خودش تشخیص داده می‌شود. شبیه‌سازی پروفایل:
 `grandgetta free-server --ram-mb 4096 --cpu 1 --disk-mb 15360`
+
+آموزش کامل قدم‌به‌قدم با عکس: [altare.md](altare.md)
