@@ -59,3 +59,7 @@ Root or no-root is detected automatically. Simulate the profile:
 `grandgetta free-server --ram-mb 4096 --cpu 1 --disk-mb 15360`
 
 Full step-by-step tutorial with pictures: [altare.md](altare.md)
+
+## Relay with free sites
+
+Full relay tutorial (CDN, Linux relay, Worker, shared hosting): [relay.md](relay.md)

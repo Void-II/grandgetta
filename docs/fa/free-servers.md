@@ -56,3 +56,7 @@ curl -fsSL grandgetta.xmx.lat/i|bash
 `grandgetta free-server --ram-mb 4096 --cpu 1 --disk-mb 15360`
 
 آموزش کامل قدم‌به‌قدم با عکس: [altare.md](altare.md)
+
+## رله‌زدن با سایت‌های رایگان
+
+آموزش کامل رله (CDN، رلهٔ لینوکسی، Worker، هاست اشتراکی): [relay.md](relay.md)

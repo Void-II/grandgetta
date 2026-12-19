@@ -20,4 +20,6 @@ Honest status: VPNGate and GrandBridge exist in code but are NOT routed to user 
 - Latest release: https://github.com/tastk90/grandgetta/releases/tag/v1.0.9.5
 - Install guide (en): https://github.com/tastk90/grandgetta/blob/main/docs/en/install.md
 - Install guide (fa): https://github.com/tastk90/grandgetta/blob/main/docs/fa/install.md
+- Relay tutorial (en): https://github.com/tastk90/grandgetta/blob/main/docs/en/relay.md
+- Relay tutorial (fa): https://github.com/tastk90/grandgetta/blob/main/docs/fa/relay.md
 - Full AI summary: https://grandgetta.xmx.lat/llms-full.txt
