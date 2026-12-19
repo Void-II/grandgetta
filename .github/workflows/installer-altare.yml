@@ -1,0 +1,68 @@
+name: installer-altare
+
+# Proves the one-line installer in Altare conditions: a plain
+# container with NO systemd running. The job fails loudly if
+# /run/systemd/system exists, so it can never silently pass as a
+# systemd install. Two modes: `live` fetches grandgetta.xmx.lat/i
+# exactly as a user does; `checkout` runs this repo's site/i.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - site/i
+      - install.sh
+      - scripts/altare-sandbox.sh
+      - scripts/gak_user_mode.sh
+      - tests/installer-altare.sh
+      - .github/workflows/installer-altare.yml
+  pull_request:
+    paths:
+      - site/i
+      - install.sh
+      - scripts/altare-sandbox.sh
+      - scripts/gak_user_mode.sh
+      - tests/installer-altare.sh
+      - .github/workflows/installer-altare.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-altare-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  installer-no-systemd:
+    name: installer (${{ matrix.mode }}, no systemd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: ubuntu:24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [live, checkout]
+    steps:
+      - name: Install container prerequisites (no systemd)
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git tar gzip procps iproute2
+          test ! -d /run/systemd/system
+          echo "confirmed: /run/systemd/system absent"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Run installer in Altare conditions (${{ matrix.mode }})
+        run: bash tests/installer-altare.sh ${{ matrix.mode }}
+
+      - name: Upload installer logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installer-altare-${{ matrix.mode }}-logs
+          path: /tmp/gg-altare-logs/
+          if-no-files-found: ignore
+          retention-days: 14
