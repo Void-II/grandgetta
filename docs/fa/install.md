@@ -28,7 +28,7 @@ bash scripts/gak_user_mode.sh stop
 ```
 حتی با یک خط هم می‌شود (فایل‌های ریپو زیر خانه‌ات دانلود می‌شوند):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tastk90/grandgetta/v1.0.9.5/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tastk90/grandgetta/v1.0.9.6/install.sh | bash
 ```
 همه‌چیز در `~/.gak-panel` نصب می‌شود و پنل روی
 `http://127.0.0.1:12053` است (پورت با `GAK_PANEL_PORT` عوض می‌شود؛ برای
@@ -64,3 +64,9 @@ grandgetta checker
 curl -s -o /dev/null -w '%{http_code}\n' <SUBSCRIPTION_LINK>
 ```
 خروجی مورد انتظار: 200.
+
+## شمارندهٔ نصب (شفاف)
+دستور یک‌خطی (`curl -fsSL grandgetta.xmx.lat/i|bash`) یک پینگ ناشناس
+می‌فرستد تا تعداد نصب‌ها شمرده شود؛ هیچ IP، User-Agent یا دادهٔ شخصی
+ذخیره نمی‌شود، فقط عدد روزانه. خاموش‌کردن:
+`curl -fsSL grandgetta.xmx.lat/i | GG_NO_TELEMETRY=1 bash`
