@@ -23,6 +23,6 @@ Allow: /
 User-agent: CCBot
 Allow: /
 
-Sitemap: https://grandgetta.xmx.lat/sitemap.xml
-# Mirror: https://grandgetta.pages.dev/ (canonical decision pending)
+Sitemap: https://grandgetta.pages.dev/sitemap.xml
+# Canonical: https://grandgetta.pages.dev/
 # AI summary: /llms.txt and /llms-full.txt

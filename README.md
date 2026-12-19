@@ -12,7 +12,7 @@
 [![Stars](https://img.shields.io/github/stars/tastk90/grandgetta?style=social)](https://github.com/tastk90/grandgetta/stargazers)
 
 [Star on GitHub](https://github.com/tastk90/grandgetta) ·
-[Intro site](https://grandgetta.xmx.lat/) ·
+[Intro site](https://grandgetta.pages.dev/) ·
 [Persian](README.fa_IR.md) · [Russian](README.ru_RU.md)
 
 </div>
@@ -40,8 +40,7 @@ Categorized docs: [docs/README.md](docs/README.md) — install, panel, profiles,
 ## Install
 
 ```bash
-bash install.sh --dry-run   # show the plan first
-bash install.sh             # apply
+curl -fsSL grandgetta.xmx.lat/i|bash   # one command; root/no-root auto-detected
 ```
 
 Full configuration reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md) · FAQ (fa): [docs/en/troubleshooting.md](docs/en/troubleshooting.md) · Risks & solutions: [docs/en/troubleshooting.md](docs/en/troubleshooting.md)
@@ -121,7 +120,7 @@ Exact guide for simple language models: [docs/AI-GUIDE.md](docs/AI-GUIDE.md). Na
 
 - [Configuration reference](docs/CONFIGURATION.md)
 - [Exact guide for simple language models and beginners](docs/AI-GUIDE.md)
-- [Intro site](https://grandgetta.xmx.lat/) (GitHub Pages, `site/`, custom domain grandgetta.xmx.lat)
+- [Intro site](https://grandgetta.pages.dev/) (GitHub Pages, `site/`, custom domain grandgetta.xmx.lat)
 - [Changelog](CHANGELOG.md) · [Releases](https://github.com/tastk90/grandgetta/releases)
 - [Contributing](CONTRIBUTING.md) · [License](LICENSE.md)
 

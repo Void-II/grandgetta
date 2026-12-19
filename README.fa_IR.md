@@ -14,7 +14,7 @@
 ###  اگه Grandgetta به کارت اومد، همین حالا بالای صفحه روی **Star** بزن 
 
 **[ Star در GitHub](https://github.com/tastk90/grandgetta)** ·
-[ سایت معرفی](https://grandgetta.xmx.lat/) ·
+[ سایت معرفی](https://grandgetta.pages.dev/) ·
 [انگلیسی](README.md) · [روسی](README.ru_RU.md)
 
 </div>
@@ -35,10 +35,7 @@ DNS رمزنگاری‌شده و رابط اصلی ثنایی (3x-ui). لینک 
 ## نصب سریع
 
 ```bash
-git clone https://github.com/tastk90/grandgetta.git
-cd grandgetta
-bash install.sh --dry-run   # اول فقط برنامه را ببین، چیزی عوض نمی‌شود
-sudo bash install.sh        # نصب واقعی
+curl -fsSL grandgetta.xmx.lat/i|bash   # یک دستور؛ روت یا بدون روت خودش تشخیص داده می‌شود
 ```
 
 شروع هوشمند (پروفایل بر اساس بودجه/کشور/اپراتور/ریسک):
@@ -118,7 +115,7 @@ grandgetta intake-full
 
 صفحهٔ معرفی در `docs/index.html` آماده است. برای فعال‌سازی:
 GitHub → Settings → Pages → Source: `main` branch, `/docs` folder.
-بعد از فعال‌سازی: https://grandgetta.xmx.lat/
+بعد از فعال‌سازی: https://grandgetta.pages.dev/
 
 ## پرسش پرتکرار
 

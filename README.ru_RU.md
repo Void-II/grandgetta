@@ -5,7 +5,7 @@
 > ###  Если Grandgetta помог, поставьте проекту **Star** 
 > **https://github.com/tastk90/grandgetta** — нажмите **Star** вверху справа.
 > Точная пошаговая инструкция для простых языковых моделей / новичков: [docs/AI-GUIDE.md](docs/AI-GUIDE.md)
-> Сайт проекта: https://grandgetta.xmx.lat/
+> Сайт проекта: https://grandgetta.pages.dev/
 
 
 **Полностью бесплатно для всех** — для личного и коммерческого использования, без платной версии и без лимита пользователей с нашей стороны. Просим только сохранить подпись Gak / «Powered by Grandgetta».
@@ -25,8 +25,7 @@ Grandgetta — умный, лёгкий, AI-friendly (правила, не ав�
 ## Установка
 
 ```bash
-bash install.sh --dry-run   # сначала показать план
-bash install.sh             # применить
+curl -fsSL grandgetta.xmx.lat/i|bash   # одна команда; root/no-root определяется автоматически
 ```
 
 Настройки: [docs/CONFIGURATION.md](docs/CONFIGURATION.md) · Риски и решения: [docs/en/troubleshooting.md](docs/en/troubleshooting.md) · Бесплатные серверы: [docs/en/free-servers.md](docs/en/free-servers.md)
