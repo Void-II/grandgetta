@@ -91,7 +91,7 @@ The panel/agent core **and all helper scripts** are rewritten in **Rust**
 (`rust/`, zero dependencies, std only) for speed and low memory. The Rust
 binary is the default path everywhere (installer, cron checker, `gakctl.sh`);
 Python was removed from the repo entirely.
-Measured: **805 KB binary, panel RSS ~2.4 MB**; helpers vs Python on the
+Measured: **1.44 MiB binary (x86_64; 1.26–1.56 MiB across builds), panel idle RSS 3.19–3.35 MiB**; helpers vs Python on the
 same machine: `bootstrap --plan` 2.2 ms vs 101 ms, `probe` 3.7 ms vs 65 ms,
 `intake-full` 1.9 ms vs 57 ms (~30-55x faster, no interpreter startup).
 TLS handshakes and tar.gz/AES use system `openssl`/`tar` when present

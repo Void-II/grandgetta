@@ -64,8 +64,9 @@ grandgetta checker
 curl -s -o /dev/null -w '%{http_code}\n' <SUBSCRIPTION_LINK>   # expect 200
 ```
 
-## Install counter (transparent)
-The one-line install (`curl -fsSL grandgetta.xmx.lat/i|bash`) sends one
-anonymous ping so installs can be counted; no IP, user agent or personal
-data is stored, only a daily total. Opt out:
-`curl -fsSL grandgetta.xmx.lat/i | GG_NO_TELEMETRY=1 bash`
+## Install counter (opt-in, off by default)
+The one-line install (`curl -fsSL grandgetta.xmx.lat/i|bash`) sends
+**nothing** by default. If you want to be counted, opt in explicitly:
+`curl -fsSL grandgetta.xmx.lat/i | GG_TELEMETRY=1 bash`
+That sends one anonymous ping (no body, empty user agent); only a daily
+total is kept. `GG_NO_TELEMETRY=1` always wins over opt-in.
