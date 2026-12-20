@@ -2315,7 +2315,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
         let wants_html = header(req, "accept")
             .map(|a| a.contains("text/html")).unwrap_or(false);
         match sub_user(root, tok) {
-            Some(u) if wants_html => {
+            Some(_) if wants_html => {
                 extra_hdr = format!("Location: /subscription.html#token={tok}\r\n");
                 ("302 Found", "text/html", Arc::new(b"redirecting".to_vec()), "no-store")
             }
