@@ -45,7 +45,7 @@ Measured on the same machine (10 runs each, 2026-12-14):
 | `probe` | 3.7 ms | 65.0 ms |
 | `intake-full` / `intake --json` | 1.9 ms | 56.6 ms |
 
-Binary grew 428 KB -> 805 KB for the added helpers; panel RSS stays
-~2.4 MB. TLS handshakes use system `openssl s_client`, archives use
+Binary is 1.44 MiB on x86_64 (1.26–1.56 MiB across builds) with the
+added helpers; panel idle RSS is 3.19–3.35 MiB. TLS handshakes use system `openssl s_client`, archives use
 system `tar`, AES uses `openssl enc` — if those are missing the checker
 says so honestly instead of faking a result.

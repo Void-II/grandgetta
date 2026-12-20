@@ -4,11 +4,11 @@
 # Detects root vs no-root itself; the pinned installer does the rest
 # (arch detection, checksum-verified release download, panel start).
 set -euo pipefail
-# Install counter (transparent): one anonymous ping so installs can be
-# counted. Nothing is sent except the ping itself; no IP, user agent or
-# any personal data is stored -- only a daily total number.
-# Opt out: curl -fsSL grandgetta.xmx.lat/i | GG_NO_TELEMETRY=1 bash
-if [ "${GG_NO_TELEMETRY:-0}" != "1" ]; then
+# Install counter (opt-in, OFF by default): nothing is sent unless you
+# explicitly opt in. Opt in: curl -fsSL grandgetta.xmx.lat/i | GG_TELEMETRY=1 bash
+# The ping carries no body and an empty user agent; the counter keeps
+# only a daily total number. GG_NO_TELEMETRY=1 always wins over opt-in.
+if [ "${GG_TELEMETRY:-0}" = "1" ] && [ "${GG_NO_TELEMETRY:-0}" != "1" ]; then
   ( curl -fsS --max-time 3 -A "" -o /dev/null "https://grandgetta-counter.zyst733.workers.dev/hit" 2>/dev/null \
     || wget -q -T 3 --user-agent="" -O /dev/null "https://grandgetta-counter.zyst733.workers.dev/hit" 2>/dev/null \
     || true ) >/dev/null 2>&1 &

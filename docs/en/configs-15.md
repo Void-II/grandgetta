@@ -48,7 +48,8 @@ Xray client for the full 15.
 - **Mux off** everywhere: Vision and Hysteria2 are faster without it.
 - **DNS**: fake-ip, DoH inside the tunnel, DoT fallback, plain port 53 blocked.
 - **Routing**: private/LAN direct, ads/trackers blocked, gaming UDP via the
-  Turkey pair only, kill switch on, sniffing route-only.
+  Turkey pair only, sniffing route-only. (No tunnel-tested kill-switch
+  guarantee yet.)
 - **Healthcheck/failover**: `generate_204` urltest groups — auto-main,
   auto-backup, auto-fast, auto-gaming; tolerance 150 ms (50 ms gaming),
   existing connections are not interrupted on switch.

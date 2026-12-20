@@ -62,12 +62,14 @@ data; the destination is visible to the exit layer, not this server,
 and HTTPS content stays unreadable — a root owner can still re-enable
 logging, which the config hash/signature is there to expose) → Tor or a second, differently-owned server →
 destination. DNS follows the same chain. Health check + auto-failover
-between layer-2 options; fail-closed by default (layer 2 down = blocked,
-never a silent direct leak). Honest cost: slower. Per-user switch too.
+between layer-2 options. Fail-closed behavior is a design goal, not yet
+proven by tunnel tests — do not rely on it as a kill-switch guarantee.
+Honest cost: slower. Per-user switch too.
 Every feature is individually toggleable (privacy, HTTP block, encrypted
 DNS, no-log, ultra, core auto/sing-box/xray, each protocol, padding, SNI
 rotation, random fingerprint, leak self-test, integrity hash, panic
-kill-switch, per-user cap, rate limit, encrypted backup, update
+kill-switch (in development, not yet tunnel-test proven), per-user cap,
+rate limit, encrypted backup, update
 rollback) via env/flag/UI switch — full table in
 [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
@@ -92,7 +94,7 @@ The panel/agent core **and all helper scripts** are rewritten in **Rust**
 (`rust/`, zero dependencies, std only) for speed and low memory. The Rust
 binary is the default path everywhere (installer, cron checker, `gakctl.sh`);
 Python was removed from the repo entirely.
-Measured: **805 KB binary, panel RSS ~2.4 MB**; helpers vs Python on the
+Measured: **1.44 MiB binary (x86_64; 1.26–1.56 MiB across builds), panel idle RSS 3.19–3.35 MiB**; helpers vs Python on the
 same machine: `bootstrap --plan` 2.2 ms vs 101 ms, `probe` 3.7 ms vs 65 ms,
 `intake-full` 1.9 ms vs 57 ms (~30-55x faster, no interpreter startup).
 TLS handshakes and tar.gz/AES use system `openssl`/`tar` when present

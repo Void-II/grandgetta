@@ -65,8 +65,9 @@ curl -s -o /dev/null -w '%{http_code}\n' <SUBSCRIPTION_LINK>
 ```
 خروجی مورد انتظار: 200.
 
-## شمارندهٔ نصب (شفاف)
-دستور یک‌خطی (`curl -fsSL grandgetta.xmx.lat/i|bash`) یک پینگ ناشناس
-می‌فرستد تا تعداد نصب‌ها شمرده شود؛ هیچ IP، User-Agent یا دادهٔ شخصی
-ذخیره نمی‌شود، فقط عدد روزانه. خاموش‌کردن:
-`curl -fsSL grandgetta.xmx.lat/i | GG_NO_TELEMETRY=1 bash`
+## شمارندهٔ نصب (opt-in، پیش‌فرض خاموش)
+دستور یک‌خطی (`curl -fsSL grandgetta.xmx.lat/i|bash`) به‌صورت پیش‌فرض
+**هیچ چیزی** نمی‌فرستد. اگر می‌خواهی شمرده شوی، صریح فعالش کن:
+`curl -fsSL grandgetta.xmx.lat/i | GG_TELEMETRY=1 bash`
+آن‌وقت یک پینگ ناشناس فرستاده می‌شود (بدون بدنه، User-Agent خالی) و
+فقط عدد روزانه نگه داشته می‌شود. `GG_NO_TELEMETRY=1` همیشه بر opt-in مقدم است.
