@@ -206,10 +206,19 @@ if [ -n "$BIN" ]; then
     curl -sf http://127.0.0.1:$PPORT/api/configs15 | grep -q '"count":15' || API_OK=0
     curl -sf http://127.0.0.1:$PPORT/api/configs | grep -q 'configs-unlimited' || API_OK=0
     [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:$PPORT/)" = "405" ] || API_OK=0
-    # Complete settings: GET = 42 toggles + 42 fields; POST saves+merges to
+    # Complete settings: GET = 43 toggles + 42 fields; POST saves+merges to
     # settings.env (600); secrets/bad values rejected; reset clears.
     curl -sf http://127.0.0.1:$PPORT/api/settings | grep -q '"tor_country"' || API_OK=0
     curl -sf http://127.0.0.1:$PPORT/api/settings | grep -q '"auto_backup"' || API_OK=0
+    curl -sf http://127.0.0.1:$PPORT/api/settings | grep -q '"auto_update":true' || API_OK=0
+    # Dual-purpose sub link: app gets raw base64 configs, browser 302s
+    # to the page; sub-link rotation kills the old token.
+    SUBTOK=$(curl -sf -X POST -H 'Content-Type: application/json' -d '{"name":"subtest","volume_gb":10,"days":30}' http://127.0.0.1:$PPORT/api/users | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+    curl -sf http://127.0.0.1:$PPORT/sub/$SUBTOK | base64 -d 2>/dev/null | grep -q '^vless://' || API_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: text/html' http://127.0.0.1:$PPORT/sub/$SUBTOK)" = "302" ] || API_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PPORT/sub/wrong-token)" = "403" ] || API_OK=0
+    curl -sf -X POST -H 'Content-Type: application/json' -d '{"name":"subtest"}' http://127.0.0.1:$PPORT/api/users/sub-link | grep -q '"sub_path":"/sub/' || API_OK=0
+    [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PPORT/sub/$SUBTOK)" = "403" ] || API_OK=0
     curl -sf http://127.0.0.1:$PPORT/api/settings | grep -q '"auto_backup_interval_hours"' || API_OK=0
     curl -sf -X POST -H 'Content-Type: application/json' -d '{"privacy":true,"user_gb":10,"tor_country":"tr","ipv4_tunnel":true,"ipv4_tunnel_engine":"tayga","nat64_prefix":"64:ff9b::/96","ipv6_tunnel":true,"ipv6_tunnel_engine":"broker","ipv6_broker_server":"216.66.80.26","ipv6_broker_prefix":"2001:470:1f07:123::/64"}' http://127.0.0.1:$PPORT/api/settings >/dev/null || API_OK=0
     curl -sf -X POST -H 'Content-Type: application/json' -d '{"brand":"Gak"}' http://127.0.0.1:$PPORT/api/settings >/dev/null || API_OK=0

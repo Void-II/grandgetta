@@ -57,6 +57,7 @@ var registry = []spec{
 	{"rate_limit", "GAK_RATE_LIMIT", true, nil},
 	{"encrypted_backup", "GAK_ENCRYPTED_BACKUP", true, nil},
 	{"update_rollback", "GAK_UPDATE_ROLLBACK", true, nil},
+	{"auto_update", "GAK_AUTO_UPDATE", true, nil},
 	{"cdn_fronting", "GAK_CDN_FRONTING", true, nil},
 	{"clean_ip_scan", "GAK_CLEAN_IP_SCAN", true, nil},
 	{"fragment", "GAK_FRAGMENT", false, nil},
