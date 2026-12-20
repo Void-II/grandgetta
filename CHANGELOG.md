@@ -1,6 +1,24 @@
 # Grandgetta — Changelog
 
-## v1.0.9.6 — 2026-12-20 — released (Latest)
+## v1.0.9.7 — 2026-12-20 — released (Latest)
+
+Fix release: subscription-link fix and install-counter opt-in now reach
+the one-line install (`curl -fsSL grandgetta.xmx.lat/i|bash`).
+
+- Dual-purpose subscription link: `/sub/<token>` opens the subscription
+  page in a browser and returns raw configs to apps (Hiddify etc.), so
+  importing the copied link no longer fails with "unable to determine
+  config format". Every user row now has a subscription-link button
+  (rotates the token; the old link stops working).
+- Auto-update toggle in panel Settings, default on.
+- Install counter is now opt-in: no ping unless `GG_TELEMETRY=1`;
+  `GG_NO_TELEMETRY=1` always wins. Measured size/RAM numbers corrected
+  (1.44 MiB x86_64, 1.26–1.56 MiB across architectures; idle RAM
+  3.19–3.35 MiB) and overclaims in docs qualified.
+- Honest state unchanged: VPNGate/GrandBridge exits are not routed to
+  user traffic yet; `kill_switch=false`.
+
+## v1.0.9.6 — 2026-12-20 — released
 
 Fix release: everything merged to main since v1.0.9.5 now reaches
 the one-line install (`curl -fsSL grandgetta.xmx.lat/i|bash`).

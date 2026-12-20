@@ -13,7 +13,7 @@ if [ "${GG_TELEMETRY:-0}" = "1" ] && [ "${GG_NO_TELEMETRY:-0}" != "1" ]; then
     || wget -q -T 3 --user-agent="" -O /dev/null "https://grandgetta-counter.zyst733.workers.dev/hit" 2>/dev/null \
     || true ) >/dev/null 2>&1 &
 fi
-REF="${GG_REF:-v1.0.9.6}"
+REF="${GG_REF:-v1.0.9.7}"
 URL="${GG_INSTALL_URL:-https://raw.githubusercontent.com/tastk90/grandgetta/${REF}/install.sh}"
 if [ "$(id -u)" -ne 0 ]; then
   echo "Grandgetta: no root — user-space install (high ports, ~/.gak-panel)."
