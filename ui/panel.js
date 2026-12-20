@@ -364,6 +364,7 @@ function renderUsers() {
       "<td>" + pill + "</td>" +
       '<td class="num">' + faDate(userExpiry(u)) + "</td>" +
       '<td><div class="row-actions">' +
+      '<button class="btn btn-ghost btn-sm" data-user-sub="' + id + '">لینک اشتراک</button>' +
       '<button class="btn btn-ghost btn-sm" data-user-toggle="' + id + '">' +
         (on ? "غیرفعال‌سازی" : "فعال‌سازی") + "</button>" +
       '<button class="btn btn-danger btn-sm" data-user-delete="' + id + '">حذف</button>' +
@@ -389,10 +390,18 @@ $("#create-form").addEventListener("submit", async (e) => {
   finally { btn.disabled = false; }
 });
 $("#users-body").addEventListener("click", async (e) => {
+  const sub = e.target.closest("[data-user-sub]");
   const tgl = e.target.closest("[data-user-toggle]");
   const del = e.target.closest("[data-user-delete]");
   try {
-    if (tgl) {
+    if (sub) {
+      if (!confirm("لینک اشتراک تازه ساخته شود؟ لینک قبلی کاربر از کار می‌افتد.")) return;
+      const r = await api("/api/users/sub-link", { method: "POST", body: { name: sub.dataset.userSub } });
+      const link = location.origin + r.sub_path;
+      try { await navigator.clipboard.writeText(link); toast("لینک اشتراک کپی شد: " + link); }
+      catch { toast("لینک اشتراک: " + link); }
+      return;
+    } else if (tgl) {
       const u = state.users.find((x) => String(x.id ?? userName(x)) === tgl.dataset.userToggle);
       await api("/api/users/disable", { method: "POST", body: { name: tgl.dataset.userToggle, disabled: !(u && userOn(u)) } });
       toast("وضعیت کاربر تغییر کرد.");
@@ -432,8 +441,9 @@ const SETTING_DEFS = [
   ["ads_enabled", "تبلیغات", "نمایش تبلیغ در صفحهٔ اشتراک"],
   ["auto_switch", "تعویض خودکار مسیر", "اگر مسیری روی شبکه‌ای کار نکرد، مسیر سالم جایگزین شود"],
   ["traffic_counting", "شمارش ترافیک", "قطع خودکار اشتراک هنگام تمام‌شدن سقف حجم"],
+  ["auto_update", "آپدیت خودکار روزانه", "هر روز نسخهٔ تازه بررسی و نصب شود (پیش‌فرض روشن)"],
 ];
-const SETTING_FA = {privacy:"حریم خصوصی",block_http:"بستن HTTP",dns_encrypted_only:"فقط DNS رمزنگاری‌شده",no_log:"بدون لاگ",ultra:"حالت Ultra",ultra_fail_closed:"Ultra بسته هنگام خطا",ultra_healthcheck:"بررسی سلامت Ultra",core:"هستهٔ موتور",smart:"انتخاب هوشمند",padding:"پدینگ ترافیک",sni_rotation:"چرخش SNI",fingerprint_random:"اثر انگشت تصادفی",leak_test:"تست نشت",integrity_hash:"هش یکپارچگی",kill_switch:"Kill Switch",per_user_cap:"سقف هر کاربر",rate_limit:"محدودیت نرخ",encrypted_backup:"بکاپ رمزنگاری‌شده",auto_backup:"بکاپ خودکار",update_rollback:"بازگشت آپدیت",cdn_fronting:"فرانت CDN",clean_ip_scan:"اسکن آی‌پی تمیز",fragment:"فرگمنت",backup_failover:"خروجی پشتیبان",ip_rotation:"چرخش آی‌پی",proto_reality:"پروتکل Reality",proto_xhttp:"پروتکل XHTTP",proto_grpc:"پروتکل gRPC",proto_trojan:"پروتکل Trojan",proto_ss2022:"پروتکل Shadowsocks 2022",proto_hysteria2:"پروتکل Hysteria2",proto_wireguard:"پروتکل WireGuard",proto_tuic:"پروتکل TUIC",proto_mtproto:"پروتکل MTProto",proto_socks:"پروتکل SOCKS",proto_http_proxy:"پروکسی HTTP",proto_cdn:"پروتکل CDN",proto_warp:"خروجی WARP",proto_tor_exit:"خروجی Tor",proto_stealth:"پروتکل Stealth",ipv4_tunnel:"تونل IPv4",ipv6_tunnel:"تونل IPv6"};
+const SETTING_FA = {privacy:"حریم خصوصی",block_http:"بستن HTTP",dns_encrypted_only:"فقط DNS رمزنگاری‌شده",no_log:"بدون لاگ",ultra:"حالت Ultra",ultra_fail_closed:"Ultra بسته هنگام خطا",ultra_healthcheck:"بررسی سلامت Ultra",core:"هستهٔ موتور",smart:"انتخاب هوشمند",padding:"پدینگ ترافیک",sni_rotation:"چرخش SNI",fingerprint_random:"اثر انگشت تصادفی",leak_test:"تست نشت",integrity_hash:"هش یکپارچگی",kill_switch:"Kill Switch",per_user_cap:"سقف هر کاربر",rate_limit:"محدودیت نرخ",encrypted_backup:"بکاپ رمزنگاری‌شده",auto_backup:"بکاپ خودکار",auto_update:"آپدیت خودکار روزانه",update_rollback:"بازگشت آپدیت",cdn_fronting:"فرانت CDN",clean_ip_scan:"اسکن آی‌پی تمیز",fragment:"فرگمنت",backup_failover:"خروجی پشتیبان",ip_rotation:"چرخش آی‌پی",proto_reality:"پروتکل Reality",proto_xhttp:"پروتکل XHTTP",proto_grpc:"پروتکل gRPC",proto_trojan:"پروتکل Trojan",proto_ss2022:"پروتکل Shadowsocks 2022",proto_hysteria2:"پروتکل Hysteria2",proto_wireguard:"پروتکل WireGuard",proto_tuic:"پروتکل TUIC",proto_mtproto:"پروتکل MTProto",proto_socks:"پروتکل SOCKS",proto_http_proxy:"پروکسی HTTP",proto_cdn:"پروتکل CDN",proto_warp:"خروجی WARP",proto_tor_exit:"خروجی Tor",proto_stealth:"پروتکل Stealth",ipv4_tunnel:"تونل IPv4",ipv6_tunnel:"تونل IPv6"};
 let draftSettings = {};
 function renderSettings() {
   const s = state.settings || {};

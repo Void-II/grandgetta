@@ -2,12 +2,12 @@
 //! shell agent logic.
 //!
 //! Optimized: static toggle registry (zero allocation to build it),
-//! `&'static str` choices, env read only for the 42 known keys,
+//! `&'static str` choices, env read only for the 43 known keys,
 //! allocation-free parsing, pre-sized JSON buffers, a fixed 4-thread
 //! panel server with a small static-file cache.
 //!
 //! Commands:
-//!   grandgetta toggles [--json]     resolve all 42 toggles from env
+//!   grandgetta toggles [--json]     resolve all 43 toggles from env
 //!   grandgetta intake --budget 0 --users 5 --goal personal [--root] [--domain]
 //!   grandgetta plan [--privacy] [--ultra tor|two-server|auto]
 //!   grandgetta cdn --uuid U --host H   CDN configs (origin IP absent)
@@ -79,7 +79,7 @@ const fn c(name: &'static str, env: &'static str, def: &'static str, choices: &'
     Spec { name, env, def: Some(Val::Choice(def)), choices: Some(choices) }
 }
 /// Static registry: built at compile time, zero runtime allocation.
-static REGISTRY: [Spec; 42] = [
+static REGISTRY: [Spec; 43] = [
     b("privacy", "GAK_PRIVACY", Some(false)),
     b("block_http", "GAK_BLOCK_HTTP", None),
     b("dns_encrypted_only", "GAK_DNS_ENCRYPTED_ONLY", None),
@@ -100,6 +100,7 @@ static REGISTRY: [Spec; 42] = [
     b("encrypted_backup", "GAK_ENCRYPTED_BACKUP", Some(true)),
     b("auto_backup", "GAK_AUTO_BACKUP", Some(true)),
     b("update_rollback", "GAK_UPDATE_ROLLBACK", Some(true)),
+    b("auto_update", "GAK_AUTO_UPDATE", Some(true)), // daily self-update, ON by default (installer cron 04:23)
     b("cdn_fronting", "GAK_CDN_FRONTING", Some(true)),
     b("clean_ip_scan", "GAK_CLEAN_IP_SCAN", Some(true)),
     b("fragment", "GAK_FRAGMENT", Some(false)),
@@ -137,7 +138,7 @@ fn parse(spec: &Spec, raw: &str) -> Result<Val, String> {
         Err(format!("{}: not a boolean: {raw:?}", spec.name))
     }
 }
-/// `env` is a lookup so production reads only the 42 known keys
+/// `env` is a lookup so production reads only the 43 known keys
 /// instead of collecting the whole process environment.
 fn resolve(env: &dyn Fn(&str) -> Option<String>, overrides: &HashMap<String, String>)
     -> Result<Vec<(&'static str, Val)>, String> {
@@ -205,7 +206,7 @@ fn toggles_json(t: &[(&'static str, Val)]) -> String {
     s
 }
 
-// ---------- settings (complete: 42 toggles + every non-toggle field) ----------
+// ---------- settings (complete: 43 toggles + every non-toggle field) ----------
 // The UI settings page must cover ALL configuration, not only toggles.
 // Non-secret fields only: secrets (panel token, proxy password, WG key,
 // signing key, backup passphrase) are NEVER accepted or returned here.
@@ -1512,6 +1513,52 @@ fn local_user_by_token(root: &Path, tok: &str) -> Option<helpers::J> {
     }
     Some(rec_public(u, &snap.names))
 }
+
+/// Dual-purpose subscription link: GET /sub/<token>.
+/// Browser (Accept: text/html) -> redirect to the subscription page
+/// with the token in the fragment. App (Hiddify/v2rayNG/...) -> raw
+/// base64 config links. The old copy button copied
+/// subscription.html#token=... which apps fetched as an HTML page
+/// ("unable to determine config format") because the fragment never
+/// reaches the server.
+fn sub_user(root: &Path, tok: &str) -> Option<helpers::J> {
+    if tok.is_empty() || tok.len() > 128 { return None; }
+    let hash = crypto::sha256_hex(tok.as_bytes());
+    let u = if storage::mode(&users_path(root)) == storage::Mode::Sqlite {
+        storage::Conn::open(&storage::db_path(&users_path(root))).ok()?
+            .by_token_hash(&hash).ok()??
+    } else {
+        load_users_checked(root).ok()?.into_iter()
+            .find(|u| u.get("token_sha256").map(|v| v.as_str()) == Some(hash.as_str()))?
+    };
+    let cap = u.get("volume_gb").map(|v| v.as_f64()).unwrap_or(0.0);
+    if u.get("disabled").map(|v| v.as_bool()).unwrap_or(false)
+        || user_expired(&u)
+        || (cap > 0.0 && u.get("used_bytes").map(|v| v.as_f64()).unwrap_or(0.0) >= cap * 1073741824.0)
+        || u.get("uuid").map(|v| v.as_str()).unwrap_or("").is_empty() {
+        return None;
+    }
+    Some(u)
+}
+fn sub_raw_body(u: &helpers::J, host: &str) -> String {
+    let port: u16 = std::env::var("GAK_ENGINE_PORT").ok()
+        .and_then(|v| v.parse().ok()).unwrap_or(10443);
+    let uuid = u.get("uuid").map(|v| v.as_str()).unwrap_or("");
+    let name = u.get("name").map(|v| v.as_str()).unwrap_or("user");
+    let remark: String = format!("Grandgetta-{name}").chars()
+        .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
+    let link = format!("vless://{uuid}@{host}:{port}?encryption=none&security=none&type=tcp#{remark}");
+    crypto::b64(format!("{link}\n").as_bytes())
+}
+fn sub_host(req: &str) -> String {
+    let raw = header(req, "host").unwrap_or("").trim();
+    let host = if let Some(rest) = raw.strip_prefix('[') {
+        rest.split(']').next().map(|h| format!("[{h}]")).unwrap_or_default()
+    } else { raw.split(':').next().unwrap_or("").to_string() };
+    let ok = !host.is_empty() && host.len() <= 255
+        && host.chars().all(|c| c.is_alphanumeric() || "-.[]:".contains(c));
+    if ok { host } else { "127.0.0.1".to_string() }
+}
 fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, (u16, String)> {
     if storage::mode(&users_path(root)) == storage::Mode::Sqlite {
         return users_api_sqlite(root, method, path, body);
@@ -1581,11 +1628,22 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
                 ("note", helpers::J::s("token shown once; store it now"))]).render())
         }
         ("POST", "/api/users/disable") | ("POST", "/api/users/delete")
-        | ("POST", "/api/users/usage") => {
+        | ("POST", "/api/users/usage") | ("POST", "/api/users/sub-link") => {
             let j = helpers::parse_json(body).map_err(|e| err(&e))?;
             let name = j.get("name").map(|v| v.as_str().to_string()).unwrap_or_default();
             let idx = users.iter().position(|u| u.get("name").map(|v| v.as_str()) == Some(&name))
                 .ok_or_else(|| err("no such user"))?;
+            if path.ends_with("/sub-link") {
+                // Only the token hash is stored, so a fresh link means
+                // rotating the token: the old link stops working.
+                let token = crypto::token_urlsafe(24);
+                users[idx].set("token_sha256", helpers::J::s(&crypto::sha256_hex(token.as_bytes())));
+                store_users(root, &users).map_err(|e| (500, e))?;
+                return Ok(helpers::obj(vec![("ok", helpers::J::Bool(true)),
+                    ("name", helpers::J::s(&name)),
+                    ("sub_path", helpers::J::s(&format!("/sub/{token}"))),
+                    ("note", helpers::J::s("new subscription link; the old link no longer works"))]).render());
+            }
             if path.ends_with("/delete") {
                 users.remove(idx);
                 store_users(root, &users).map_err(|e| (500, e))?;
@@ -1676,9 +1734,18 @@ fn users_api_sqlite(root: &Path, method: &str, path: &str, body: &str) -> Result
                 ("note", helpers::J::s("token shown once; store it now"))]).render())
         }
         ("POST", "/api/users/disable") | ("POST", "/api/users/delete")
-        | ("POST", "/api/users/usage") => {
+        | ("POST", "/api/users/usage") | ("POST", "/api/users/sub-link") => {
             let j = helpers::parse_json(body).map_err(|e| err(&e))?;
             let name = j.get("name").map(|v| v.as_str().to_string()).unwrap_or_default();
+            if path.ends_with("/sub-link") {
+                let token = crypto::token_urlsafe(24);
+                if !conn.set_token_hash(&name, &crypto::sha256_hex(token.as_bytes()))
+                    .map_err(|e| (500, e))? { return Err(err("no such user")); }
+                return Ok(helpers::obj(vec![("ok", helpers::J::Bool(true)),
+                    ("name", helpers::J::s(&name)),
+                    ("sub_path", helpers::J::s(&format!("/sub/{token}"))),
+                    ("note", helpers::J::s("new subscription link; the old link no longer works"))]).render());
+            }
             if path.ends_with("/delete") {
                 if !conn.delete(&name).map_err(|e| (500, e))? { return Err(err("no such user")); }
                 return Ok("{\"ok\":true,\"deleted\":true}".into());
@@ -2240,6 +2307,28 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                  Arc::new(b"{\"error\":\"unauthorized\"}".to_vec()), "no-store")
             }
         }
+    } else if (method == "GET" || head_only) && path.starts_with("/sub/") {
+        // Dual-purpose subscription link (see sub_user). Token in the
+        // path is the credential apps need; browsers get redirected
+        // to the page with the token moved into the fragment.
+        let tok = path.trim_start_matches("/sub/");
+        let wants_html = header(req, "accept")
+            .map(|a| a.contains("text/html")).unwrap_or(false);
+        match sub_user(root, tok) {
+            Some(_) if wants_html => {
+                extra_hdr = format!("Location: /subscription.html#token={tok}\r\n");
+                ("302 Found", "text/html", Arc::new(b"redirecting".to_vec()), "no-store")
+            }
+            Some(u) => {
+                let total = (u.get("volume_gb").map(|v| v.as_f64()).unwrap_or(0.0) * 1073741824.0) as u64;
+                let used = u.get("used_bytes").map(|v| v.as_f64()).unwrap_or(0.0) as u64;
+                let exp = u.get("expiry_unix").map(|v| v.as_f64()).unwrap_or(0.0) as u64;
+                extra_hdr = format!("Subscription-Userinfo: upload=0; download={used}; total={total}; expire={exp}\r\nProfile-Title: Grandgetta\r\nProfile-Update-Interval: 12\r\n");
+                ("200 OK", "text/plain", Arc::new(sub_raw_body(&u, &sub_host(req)).into_bytes()), "no-store")
+            }
+            None => ("403 Forbidden", "text/plain",
+                Arc::new(b"subscription invalid, expired, disabled or out of volume".to_vec()), "no-store"),
+        }
     } else if !matches!(path, "/api/health" | "/" | "/admin" | "/panel.js" | "/session.js" | "/panel.css" | "/panel-v27.css" | "/preview.html" | "/subscription.html" | "/note.js" | "/ads.js" | "/qr.js" | "/sub.css" | "/api/note" | "/api/note/click" | "/api/note/report" | "/api/note/pic" | "/api/ads" | "/api/ads/click" | "/api/ads/report" | "/api/ads/pic" | "/api/rescue/pair" | "/api/rescue/sync" | "/api/rescue/ping" | "/api/rescue/revoke-peer")
         && !authorized(req, token)
         && !(matches!(path, "/api/configs15" | "/api/me")
@@ -2612,7 +2701,7 @@ mod tests {
         let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         move |k: &str| map.get(k).cloned()
     }
-    #[test] fn registry_has_42() { assert_eq!(REGISTRY.len(), 42); }
+    #[test] fn registry_has_43() { assert_eq!(REGISTRY.len(), 43); }
     #[test] fn auto_backup_schedule_due_logic() {
         assert!(auto_backup_due(None, 1_000, 24));
         assert!(!auto_backup_due(Some(1_000), 1_000 + 23 * 3600, 24));

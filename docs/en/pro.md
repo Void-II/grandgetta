@@ -2,7 +2,7 @@
 
 For professionals. Switch the panel to **Pro** mode (top bar).
 
-- All 42 toggles, grouped: privacy, ultra, core, guards, IP shield, protocols.
+- All 43 toggles, grouped: privacy, ultra, core, guards, IP shield, protocols.
 - Privacy: encrypted inbounds only, plain HTTP/DNS blocked, no-log.
 - Ultra multilayer: Tor / two-server / auto, fail-closed, health check.
   The server owner sees only the incoming IP and encrypted data.

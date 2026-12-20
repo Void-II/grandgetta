@@ -87,6 +87,8 @@
 <script>
 // User token arrives in the URL fragment so it never reaches server logs.
 const tok=new URLSearchParams(location.hash.slice(1)).get('token')||'';
+// Dual-purpose link: browser opens the page, apps fetch raw configs.
+const subUrl=location.origin+'/sub/'+encodeURIComponent(tok);
 const hdr=tok?{Authorization:'Bearer '+tok}:{};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fa=n=>Number(n).toLocaleString('fa-IR',{maximumFractionDigits:2});
@@ -136,11 +138,11 @@ function warn(kind,msg){const w=document.getElementById('warnbar');
  w.className='warnbar'+(kind?' show '+kind:'');w.textContent=msg;}
 let toastT;function toast(msg){const t=document.getElementById('toast');t.textContent=msg;
  t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),2600);}
-async function copyLink(){try{await navigator.clipboard.writeText(location.href);
+async function copyLink(){try{await navigator.clipboard.writeText(subUrl);
  toast('لینک اشتراک کپی شد؛ حالا در برنامهٔ اتصال واردش کن.');}
  catch{toast('کپی نشد؛ «نمایش» را بزن و لینک را دستی کپی کن.');}}
 function showQr(){const d=document.getElementById('qr-dialog'),box=document.getElementById('qr-box');
- if(!box.innerHTML){const svg=window.ggQrSvg&&ggQrSvg(location.href);
+ if(!box.innerHTML){const svg=window.ggQrSvg&&ggQrSvg(subUrl);
   box.innerHTML=svg||'<p>لینک برای QR طولانی است؛ از کپی لینک استفاده کن.</p>';}
  if(d.showModal)d.showModal();else d.setAttribute('open','');}
 document.getElementById('copy-link').addEventListener('click',copyLink);
@@ -151,7 +153,7 @@ document.getElementById('qr-close').addEventListener('click',()=>document.getEle
 document.getElementById('qr-dialog').addEventListener('click',e=>{if(e.target.id==='qr-dialog')e.target.close();});
 document.getElementById('toggle-link').addEventListener('click',e=>{
  const t=document.getElementById('link-text'),show=t.textContent.startsWith('•');
- t.textContent=show?location.href:'••••••••••••••••••••';
+ t.textContent=show?subUrl:'••••••••••••••••••••';
  document.getElementById('toggle-link-label').textContent=show?'پنهان':'نمایش';e.target.setAttribute('aria-pressed',show);});
 document.getElementById('refresh').addEventListener('click',()=>{load();toast('در حال به‌روزرسانی…');});
 (function(){const ua=navigator.userAgent;let os='دستگاهت',apps=['Hiddify','NekoBox','Streisand'];

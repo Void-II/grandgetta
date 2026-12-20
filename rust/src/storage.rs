@@ -252,6 +252,14 @@ impl Conn {
         unsafe { (self.api.finalize)(st); }
         if rc == DONE { Ok(self.changes() > 0) } else { Err(self.err()) }
     }
+    pub fn set_token_hash(&self, name: &str, hash: &str) -> Result<bool, String> {
+        let st = self.prepare("UPDATE users SET token_sha256=?2 WHERE name=?1")?;
+        self.bind_text(st, 1, name);
+        self.bind_text(st, 2, hash);
+        let rc = unsafe { (self.api.step)(st) };
+        unsafe { (self.api.finalize)(st); }
+        if rc == DONE { Ok(self.changes() > 0) } else { Err(self.err()) }
+    }
     pub fn set_disabled(&self, name: &str, dis: bool) -> Result<bool, String> {
         let st = self.prepare("UPDATE users SET disabled=?2, engine_cut_pending=?2 WHERE name=?1")?;
         self.bind_text(st, 1, name);
