@@ -4,7 +4,7 @@ Grandgetta follows [Semantic Versioning 2.0.0](https://semver.org).
 
 ## Versions
 
-- **Latest stable** is recorded in `STABLE_VERSION` (currently `1.0.9.6`, released 2026-12-20 as GitHub Latest).
+- **Latest stable** is recorded in `STABLE_VERSION` (currently `1.0.9.7`, released 2026-12-20 as GitHub Latest).
   Every public default — installer pin, install docs, README badge,
   website — points at the latest stable, never at an unreleased
   development version.
