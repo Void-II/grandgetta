@@ -1636,7 +1636,7 @@ function bridgeSection() {
   const group = num("bridge-group", 0);
   const quota = num("bridge-quota", 50000);
   const wg = document.createElement("textarea"); wg.id = "bridge-wg";
-  wg.placeholder = t("WireGuard config for WARP/Firefox (optional) — [Interface]...");
+  wg.placeholder = t("Paste the whole WireGuard .conf for WARP/Firefox (optional) — keys are 44-char base64 ending in =");
   wg.dir = "ltr"; wg.rows = 4; wg.autocomplete = "off";
   const status = element("p", t("Status: —")); status.id = "bridge-status";
   const btn = (text, fn) => { const b = element("button", text, "btn"); b.type = "button";
@@ -1950,7 +1950,7 @@ function renderOutbounds() {
   f["ob-type"] = typeSel;
   const wg = document.createElement("textarea");
   wg.id = "ob-wg"; wg.rows = 5; wg.dir = "ltr"; wg.autocomplete = "off";
-  wg.placeholder = "[Interface]\nPrivateKey = ...\nAddress = ...\n[Peer]\nPublicKey = ...\nEndpoint = host:port";
+  wg.placeholder = "[Interface]\nPrivateKey = <44-char base64 key ending in =>\nAddress = ...\n[Peer]\nPublicKey = <44-char base64 key ending in =>\nEndpoint = host:port";
   f["ob-wg"] = wg;
   const grid = element("div", "", "form-grid");
   grid.append(
@@ -1964,7 +1964,7 @@ function renderOutbounds() {
     obField(t("WireGuard config (WARP/Firefox/WireGuard)"), wg),
   );
   const hint = element("p", t(
-    "Psiphon: binary downloads automatically, region selectable, tunnel health is a real SOCKS CONNECT. Tor: auto-installed via apt when missing (exit country selectable — pinning a country is the biggest Tor slowdown; empty region = fastest. Use New circuit to rotate a slow circuit). WARP: Auto-register or paste a WireGuard config — location is automatic (nearest Cloudflare PoP, not selectable); use Psiphon region / Tor country / SOCKS / HTTP for location choice. Saving a Tor/Psiphon outbound starts it; Psiphon bootstrap can take up to ~3 min. Multiple Tor/Psiphon outbounds are allowed — one per exit country/region (Tor DE + Tor NL + Psiphon US…), each its own process with its own port; each extra instance costs RAM and bootstrap time on the sandbox."), "hint");
+    "Psiphon: binary downloads automatically, region selectable, tunnel health is a real SOCKS CONNECT. Tor: auto-installed via apt when missing (exit country selectable — pinning a country is the biggest Tor slowdown; empty region = fastest. Use New circuit to rotate a slow circuit). WARP: Auto-register or paste a WireGuard config — location is automatic (nearest Cloudflare PoP, not selectable); use Psiphon region / Tor country / SOCKS / HTTP for location choice. Saving a Tor/Psiphon outbound starts it; Psiphon bootstrap can take up to ~3 min. WireGuard/WARP/Firefox: paste the whole .conf file — keys must be 44-char base64 ending in '=' (only the value after 'PrivateKey =', no quotes); WireGuard needs UDP egress from the sandbox, Test proves it (handshake timeout = UDP blocked). Multiple Tor/Psiphon outbounds are allowed — one per exit country/region (Tor DE + Tor NL + Psiphon US…), each its own process with its own port; each extra instance costs RAM and bootstrap time on the sandbox."), "hint");
   const actions = element("div", "", "row");
   const save = element("button", t("Save outbound"), "btn btn-primary");
   save.type = "button";
