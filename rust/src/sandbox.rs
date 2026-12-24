@@ -361,10 +361,49 @@ pub fn merge_config_full(root: Option<&Path>, cfg: &J, users: &[J],
                     && !panel_uuids.contains(&uuid)
                     && !panel_names.contains(&name)
             }).collect();
+        // Panel-generated inbounds live in the in-* tag namespace
+        // (+ reality-in primary). Filtering only by CURRENT state
+        // tags treated a DELETED inbound as "manual" and kept it
+        // in the config forever (deleted TUIC/Hysteria2 still
+        // binding UDP, singbox down). Drop the whole namespace;
+        // only truly manual tags survive.
         let mut new_inbounds: Vec<J> = existing.into_iter()
-            .filter(|i| !managed_tags.contains(
-                &i.get("tag").map(|t| t.as_str()).unwrap_or("").to_string()))
+            .filter(|i| {
+                let t = i.get("tag").map(|t| t.as_str()).unwrap_or("");
+                !managed_tags.contains(&t.to_string())
+                    && !t.starts_with("in-") && t != "reality-in"
+            })
             .collect();
+        // Pre-existing poisoned state (two enabled inbounds binding
+        // the same transport+port, e.g. Shadowsocks+TUIC): refuse
+        // to write a config singbox cannot start; old config stays.
+        {
+            let enabled: Vec<&J> = inbounds.iter()
+                .filter(|i| i.get("enabled").map(|v| v.as_bool())
+                    .unwrap_or(false)).collect();
+            for (a, x) in enabled.iter().enumerate() {
+                for y in enabled.iter().skip(a + 1) {
+                    let px = x.get("port").map(|v| v.as_f64()).unwrap_or(0.0);
+                    let py = y.get("port").map(|v| v.as_f64()).unwrap_or(0.0);
+                    if px < 1.0 || px != py { continue; }
+                    let tx = crate::inbounds::transports(
+                        x.get("protocol").map(|v| v.as_str()).unwrap_or(""));
+                    let ty = crate::inbounds::transports(
+                        y.get("protocol").map(|v| v.as_str()).unwrap_or(""));
+                    if let Some(t) = tx.iter().find(|t| ty.contains(t)) {
+                        return Err(format!(
+                            "inbounds '{}' ({}) and '{}' ({}) both bind \
+                             port {}/{t}: change one allocation port or \
+                             disable one; keeping previous sing-box config",
+                            x.get("name").map(|v| v.as_str()).unwrap_or("?"),
+                            x.get("protocol").map(|v| v.as_str()).unwrap_or("?"),
+                            y.get("name").map(|v| v.as_str()).unwrap_or("?"),
+                            y.get("protocol").map(|v| v.as_str()).unwrap_or("?"),
+                            px as u16));
+                    }
+                }
+            }
+        }
         for inbound in inbounds {
             if !inbound.get("enabled").map(|v| v.as_bool()).unwrap_or(false) {
                 continue;
@@ -557,6 +596,30 @@ fn clash_secret(root: &Path) -> String {
     s
 }
 
+pub fn singbox_running(root: &Path) -> bool {
+    // No pidfile = not managed here (harness/panel-only): assume up
+    // so we never force restarts we cannot verify.
+    let pidf = base(root).join("run/singbox.pid");
+    let Ok(text) = std::fs::read_to_string(&pidf) else { return true };
+    let Some(pid) = text.split_whitespace().next()
+        .and_then(|p| p.parse::<i32>().ok()) else { return false };
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => !stat.rsplit(") ").next().unwrap_or("").starts_with('Z'),
+        Err(_) => false,
+    }
+}
+
+fn singbox_log_tail(root: &Path) -> String {
+    let text = std::fs::read_to_string(
+        panel_log::log_dir(root).join("singbox.log")).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().rev().take(3).collect();
+    lines.into_iter().rev()
+        .map(|l| if l.chars().count() > 220 {
+            format!("{}…", l.chars().take(220).collect::<String>())
+        } else { l.to_string() })
+        .collect::<Vec<_>>().join(" | ")
+}
+
 fn restart_singbox(root: &Path) -> Result<bool, String> {
     let cmd = std::env::var("GAK_SINGBOX_RESTART_CMD").unwrap_or_default();
     if cmd.is_empty() { return Ok(false); }
@@ -638,13 +701,26 @@ fn sync_locked_force(root: &Path, force_restart: bool) -> Result<Outcome, String
     let applied_hash = managed.get("applied_hash")
         .map(|v| v.as_str().to_string()).unwrap_or_default();
     let disk_changed = new_text != old_norm;
-    if !disk_changed && !force_restart && applied_hash == new_hash {
+    // Singbox down (stale/dead process, bad previous start) with a
+    // config that checks clean: restart even if hash says no
+    // change — delete/disable must always bring singbox back.
+    let singbox_down = !std::env::var("GAK_SINGBOX_RESTART_CMD")
+        .unwrap_or_default().is_empty() && !singbox_running(root);
+    if !disk_changed && !force_restart && !singbox_down
+        && applied_hash == new_hash {
         let _ = write_secret_file(&state_path(root), &new_managed.render());
         return Ok(Outcome { configured: true, changed: false, restarted: false,
                             active_users: active, outbound: label });
     }
     let mut new_managed = new_managed;
     let bin = sb_bin(root);
+    if !bin.exists()
+        && !std::env::var("GAK_SINGBOX_RESTART_CMD").unwrap_or_default().is_empty() {
+        let e = format!("sing-box binary not found at {}; refusing to \
+            apply unvalidated config, keeping old config", bin.display());
+        panel_log::error(root, "sync", &e);
+        return Err(e);
+    }
     if bin.exists() {
         let staged = cfg_file.with_extension("json.check");
         write_secret_file(&staged, &new_text)?;
@@ -661,20 +737,39 @@ fn sync_locked_force(root: &Path, force_restart: bool) -> Result<Outcome, String
             Err(e) => return Err(format!("sing-box check could not run: {e}")),
         }
     }
+    let prev_text = std::fs::read_to_string(&cfg_file).unwrap_or_default();
     if disk_changed {
-        if let Ok(old) = std::fs::read_to_string(&cfg_file) {
+        if !prev_text.is_empty() {
             let _ = write_secret_file(
-                &cfg_file.with_file_name("sing-box.json.bak-sandbox-sync"), &old);
+                &cfg_file.with_file_name("sing-box.json.bak-sandbox-sync"),
+                &prev_text);
         }
         write_secret_file(&cfg_file, &new_text)?;
     }
-    let restarted = restart_singbox(root).map_err(|e| {
-        // Config is on disk but NOT applied; applied_hash stays
-        // stale so the next sync retries the restart.
-        panel_log::error(root, "sync", &format!(
-            "config written but singbox restart FAILED (will retry): {e}"));
-        e
-    })?;
+    let restarted = match restart_singbox(root) {
+        Ok(r) => r,
+        Err(e) => {
+            // ROLLBACK: a config that passes `sing-box check` can
+            // still fail at runtime (e.g. UDP bind conflict).
+            // Never leave singbox down on a bad config: restore
+            // the previous working config and restart with it.
+            let tail = singbox_log_tail(root);
+            let mut msg = format!(
+                "singbox restart FAILED with new config: {e}");
+            if !tail.is_empty() { msg.push_str(&format!(" | singbox.log: {tail}")); }
+            if disk_changed && !prev_text.is_empty() {
+                let _ = write_secret_file(&cfg_file, &prev_text);
+                match restart_singbox(root) {
+                    Ok(_) => msg.push_str(
+                        " | ROLLED BACK to previous config, singbox restarted"),
+                    Err(e2) => msg.push_str(&format!(
+                        " | ROLLBACK restart also failed: {e2}")),
+                }
+            }
+            panel_log::error(root, "sync", &msg);
+            return Err(msg);
+        }
+    };
     if restarted {
         new_managed.set("applied_hash", J::s(&new_hash));
     } else {
@@ -1009,6 +1104,9 @@ pub fn background(root: PathBuf) {
         Ok(_) => {}
         Err(e) => panel_log::error(&root, "sync", &format!("startup sync: {e}")),
     }
+    // Autostart enabled Tor/Psiphon instances: panel start must
+    // bring exits up without a Test click (fail-closed meanwhile).
+    outbounds::autostart_services(&root, true);
     loop {
         std::thread::sleep(Duration::from_secs(poll_secs));
         tick += poll_secs;
@@ -1038,6 +1136,17 @@ pub fn background(root: PathBuf) {
         }
         if tick >= 60 {
             tick = 0;
+            // Self-heal dead tor/psiphon instances (backoff inside).
+            outbounds::autostart_services(&root, false);
+            if !singbox_running(&root) {
+                panel_log::error(&root, "sync",
+                    "singbox is DOWN; forcing restart with current config");
+                let _guard = SYNC_LOCK.lock().unwrap();
+                if let Err(e) = sync_locked_force(&root, true) {
+                    panel_log::error(&root, "sync",
+                        &format!("singbox self-heal restart: {e}"));
+                }
+            }
             match sync(&root) {
                 Ok(o) if o.changed => panel_log::info(&root, "sync", &format!(
                     "periodic sync: {} panel users, outbound {}",
@@ -1228,6 +1337,39 @@ mod tests {
     fn names(cfg: &J) -> Vec<String> {
         cfg.get("inbounds").unwrap().as_arr()[0].get("users").unwrap()
             .as_arr().iter().map(|u| u.get("name").unwrap().as_str().to_string()).collect()
+    }
+
+    #[test]
+    fn merge_drops_deleted_panel_inbounds() {
+        // Regression (Mahdi): TUIC+Hysteria2 deleted in panel but
+        // stayed in sing-box.json binding UDP -> singbox down.
+        // Deleted in-* inbounds must vanish; manual tags survive.
+        let dir = std::env::temp_dir()
+            .join(format!("gg-merge-del-{}", std::process::id()));
+        let root = dir.join("ui");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut cfg = cfg0();
+        let mut ins = cfg.get("inbounds").unwrap().as_arr().to_vec();
+        ins.push(parse_json(r#"{"type":"tuic","tag":"in-tuic","listen_port":25591,"users":[]}"#).unwrap());
+        ins.push(parse_json(r#"{"type":"hysteria2","tag":"in-hy2","listen_port":25591,"users":[]}"#).unwrap());
+        ins.push(parse_json(r#"{"type":"mixed","tag":"manual-in","listen_port":11080}"#).unwrap());
+        cfg.set("inbounds", J::Arr(ins));
+        let primary = obj(vec![
+            ("id", J::s("primary")), ("name", J::s("Reality")),
+            ("protocol", J::s("vless-reality")), ("port", J::Num(28443.0)),
+            ("enabled", J::Bool(true)), ("primary", J::Bool(true)),
+            ("sni", J::s("www.microsoft.com")),
+            ("private_key", J::s("PRIV")), ("short_id", J::s("ab"))]);
+        let state = ob_state(vec![direct_ob()], "direct");
+        let (merged, _, _) = merge_config_full(Some(&root), &cfg, &[],
+            &state, &[], &[primary], &obj(vec![]), 1000, None).unwrap();
+        let tags: Vec<&str> = merged.get("inbounds").unwrap().as_arr()
+            .iter().map(|i| i.get("tag").unwrap().as_str()).collect();
+        assert!(!tags.contains(&"in-tuic"), "{tags:?}");
+        assert!(!tags.contains(&"in-hy2"), "{tags:?}");
+        assert!(tags.contains(&"manual-in"), "{tags:?}");
+        assert!(tags.contains(&"reality-in"), "{tags:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -16,6 +16,11 @@ use crate::helpers::{obj, parse_json, write_secret_file, J};
 use crate::panel_log;
 
 static OP_LOCK: Mutex<()> = Mutex::new(());
+/// Tor/Psiphon ensure threads in flight, by outbound id: autostart,
+/// self-heal, create/edit must never spawn duplicates.
+static ENSURE_INFLIGHT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Self-heal backoff per outbound id: (last attempt unix, failures).
+static ENSURE_BACKOFF: Mutex<Vec<(String, u64, u32)>> = Mutex::new(Vec::new());
 
 pub const TYPES: [&str; 8] = ["direct", "socks", "http", "warp", "tor",
                               "psiphon", "firefox", "wireguard"];
@@ -495,40 +500,15 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
     match ty {
         "direct" => { host.clear(); port = 0.0; o.set("wg_config", J::s("")); }
         "tor" | "psiphon" => {
-            // Multi-instance local service: panel allocates the
-            // loopback SOCKS port (0 = allocate; edit keeps the
-            // existing port unless the client sends another).
             host = "127.0.0.1".into();
-            if port == 0.0 {
-                port = existing.and_then(|e| e.get("port"))
-                    .map(|v| v.as_f64()).unwrap_or(0.0);
-            }
-            if port != 0.0 && !(1.0..=65535.0).contains(&port) {
-                return Err(err("port must be 1-65535 or 0 (auto-allocate)"));
-            }
             let region = o.get("region").map(|v| v.as_str()).unwrap_or("");
             if !region.is_empty()
-                && !(region.len() == 2 && region.chars().all(|c| c.is_ascii_alphabetic())) {
-                return Err(err("region must be a 2-letter country code or empty (any/fastest)"));
-            }
-            o.set("region", J::s(&region.to_ascii_uppercase()));
-        }
-        "warp" | "wireguard" => {
-            let wg = o.get("wg_config").map(|v| v.as_str()).unwrap_or("");
-            if wg.is_empty() {
-                return Err(err("wireguard config is required (paste the wg-quick profile, or use WARP auto-register)"));
-            }
-            crate::sandbox::parse_wg_config(wg).map_err(|e| (400u16, e))?;
-        }
-        "firefox" => {
-            // WireGuard import OR a local Mozilla VPN SOCKS adapter.
-            let wg = o.get("wg_config").map(|v| v.as_str()).unwrap_or("");
-            if !wg.is_empty() {
-                crate::sandbox::parse_wg_config(wg).map_err(|e| (400u16, e))?;
-            } else if host.is_empty() || !(1.0..=65535.0).contains(&port) {
-                return Err(err("firefox needs a WireGuard config or a local SOCKS adapter host:port"));
+                && !(region.len() == 2
+                     && region.chars().all(|c| c.is_ascii_uppercase())) {
+                return Err(err("region must be a 2-letter country code (e.g. DE) or empty"));
             }
         }
+        "warp" | "wireguard" | "firefox" => { host.clear(); port = 0.0; }
         _ => { // socks | http
             if !valid_host(&host) { return Err(err("host is invalid")); }
             if !(1.0..=65535.0).contains(&port) { return Err(err("port must be 1-65535")); }
@@ -538,6 +518,120 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
     o.set("host", J::s(&host));
     o.set("port", J::Num(port));
     Ok(o)
+}
+
+/// Background ensure+health for one tor/psiphon outbound.
+/// Returns false if an ensure for this id is already in flight.
+fn spawn_ensure(root: &Path, o: &J) -> bool {
+    let id = o.get("id").map(|v| v.as_str()).unwrap_or("").to_string();
+    {
+        let mut inflight = ENSURE_INFLIGHT.lock().unwrap();
+        if inflight.contains(&id) { return false; }
+        inflight.push(id.clone());
+    }
+    let root_buf = root.to_path_buf();
+    let outbound = o.clone();
+    let ty2 = o.get("type").map(|v| v.as_str()).unwrap_or("").to_string();
+    let name2 = o.get("name").map(|v| v.as_str()).unwrap_or("").to_string();
+    std::thread::spawn(move || {
+        let result = crate::exitsvc::ensure(&root_buf, &outbound);
+        {
+            let _guard = OP_LOCK.lock().unwrap();
+            let mut state = load(&root_buf);
+            let mut outs = list(&state);
+            if let Some(cur) = outs.iter_mut().find(|x|
+                x.get("id").map(|v| v.as_str()) == Some(id.as_str())) {
+                let same = cur.get("type").map(|v| v.as_str())
+                        == Some(ty2.as_str())
+                    && cur.get("port").map(|v| v.as_f64())
+                        == outbound.get("port").map(|v| v.as_f64())
+                    && cur.get("region").map(|v| v.as_str())
+                        == outbound.get("region").map(|v| v.as_str())
+                    && cur.get("enabled").map(|v| v.as_bool())
+                        .unwrap_or(false);
+                if same {
+                    match &result {
+                        Ok(msg) => {
+                            cur.set("healthy", J::Bool(true));
+                            cur.set("last_error", J::s(msg));
+                        }
+                        Err(e) => {
+                            cur.set("healthy", J::Bool(false));
+                            cur.set("last_error", J::s(e));
+                        }
+                    }
+                    state.set("outbounds", J::Arr(outs));
+                    save(&root_buf, &state);
+                }
+            }
+            // Backoff bookkeeping for self-heal.
+            let mut bo = ENSURE_BACKOFF.lock().unwrap();
+            bo.retain(|(i, _, _)| i != &id);
+            if result.is_err() {
+                bo.push((id.clone(), now_s(), 1));
+            }
+        }
+        ENSURE_INFLIGHT.lock().unwrap().retain(|i| i != &id);
+        match &result {
+            Ok(msg) => panel_log::info(&root_buf, &ty2,
+                &format!("outbound '{name2}': {msg}")),
+            Err(e) => panel_log::error(&root_buf, &ty2,
+                &format!("outbound '{name2}': {e}")),
+        }
+        if crate::sandbox::enabled() {
+            let _ = crate::sandbox::sync(&root_buf);
+        }
+    });
+    true
+}
+
+/// Autostart / self-heal: every ENABLED tor/psiphon instance must
+/// be running without anyone clicking Test — after panel start,
+/// reinstall, sandbox restart, or the process dying. `force`
+/// (panel startup) ignores backoff; periodic calls back off
+/// 60s doubling to 600s per failing instance, no restart storm.
+/// Fail-closed: instances are marked unhealthy/bootstrapping
+/// until ensure proves the SOCKS tunnel.
+pub fn autostart_services(root: &Path, force: bool) {
+    let _guard = OP_LOCK.lock().unwrap();
+    let mut state = load(root);
+    let mut outs = list(&state);
+    let now = now_s();
+    let mut changed = false;
+    let mut to_spawn: Vec<J> = Vec::new();
+    for o in outs.iter_mut() {
+        let ty = o.get("type").map(|v| v.as_str()).unwrap_or("").to_string();
+        if !matches!(ty.as_str(), "tor" | "psiphon") { continue; }
+        if !o.get("enabled").map(|v| v.as_bool()).unwrap_or(false) { continue; }
+        let id = o.get("id").map(|v| v.as_str()).unwrap_or("").to_string();
+        let running = crate::exitsvc::running_outbound(root, o);
+        let healthy = o.get("healthy").map(|v| v.as_bool()).unwrap_or(false);
+        if running && healthy && !force { continue; }
+        if ENSURE_INFLIGHT.lock().unwrap().contains(&id) { continue; }
+        if !force {
+            let bo = ENSURE_BACKOFF.lock().unwrap();
+            if let Some((_, last, fails)) = bo.iter().find(|(i, _, _)| i == &id) {
+                let wait = (60u64 << (*fails).min(4)).min(600);
+                if now.saturating_sub(*last) < wait { continue; }
+            }
+        }
+        if !running || !healthy {
+            o.set("healthy", J::Bool(false));
+            o.set("last_error", J::s(
+                "bootstrapping\u{2026} (autostart)"));
+            changed = true;
+        }
+        panel_log::info(root, &ty, &format!(
+            "autostart: ensuring '{}' (running={running})",
+            o.get("name").map(|v| v.as_str()).unwrap_or(&id)));
+        to_spawn.push(o.clone());
+    }
+    if changed {
+        state.set("outbounds", J::Arr(outs));
+        save(root, &state);
+    }
+    drop(_guard);
+    for o in &to_spawn { spawn_ensure(root, o); }
 }
 
 /// Refresh health after create/edit: probe TCP exits, mark
@@ -562,67 +656,10 @@ fn refresh_health(root: &Path, o: &mut J) {
             o.set("last_error", J::s("not exit-tested yet; run Test to verify"));
         }
         "tor" | "psiphon" => {
-            // Service-backed: ensure+SOCKS check can block for
-            // minutes bootstrapping. Run it in the background so
-            // several instances bootstrap in parallel and the API
-            // (held under OP_LOCK) stays responsive; health +
-            // routing update when it finishes. Until then the
-            // outbound is unhealthy -> fail-closed blocked, with
-            // "bootstrapping" as the visible reason. Test stays
-            // synchronous for an immediate verdict.
             o.set("healthy", J::Bool(false));
             o.set("last_error", J::s(
-                "bootstrapping… (Test waits for a verdict)"));
-            let root_buf = root.to_path_buf();
-            let outbound = o.clone();
-            let ty2 = ty.clone();
-            let name2 = name.clone();
-            std::thread::spawn(move || {
-                let result = crate::exitsvc::ensure(&root_buf, &outbound);
-                {
-                    let _guard = OP_LOCK.lock().unwrap();
-                    let mut state = load(&root_buf);
-                    let mut outs = list(&state);
-                    let id = outbound.get("id").map(|v| v.as_str())
-                        .unwrap_or("").to_string();
-                    if let Some(cur) = outs.iter_mut().find(|x|
-                        x.get("id").map(|v| v.as_str()) == Some(id.as_str())) {
-                        // Only apply if the instance is still the
-                        // same enabled tor/psiphon on the same port.
-                        let same = cur.get("type").map(|v| v.as_str())
-                                == Some(ty2.as_str())
-                            && cur.get("port").map(|v| v.as_f64())
-                                == outbound.get("port").map(|v| v.as_f64())
-                            && cur.get("region").map(|v| v.as_str())
-                                == outbound.get("region").map(|v| v.as_str())
-                            && cur.get("enabled").map(|v| v.as_bool())
-                                .unwrap_or(false);
-                        if same {
-                            match &result {
-                                Ok(msg) => {
-                                    cur.set("healthy", J::Bool(true));
-                                    cur.set("last_error", J::s(msg));
-                                }
-                                Err(e) => {
-                                    cur.set("healthy", J::Bool(false));
-                                    cur.set("last_error", J::s(e));
-                                }
-                            }
-                            state.set("outbounds", J::Arr(outs));
-                            save(&root_buf, &state);
-                        }
-                    }
-                }
-                match &result {
-                    Ok(msg) => panel_log::info(&root_buf, &ty2,
-                        &format!("outbound '{name2}': {msg}")),
-                    Err(e) => panel_log::error(&root_buf, &ty2,
-                        &format!("outbound '{name2}': {e}")),
-                }
-                if crate::sandbox::enabled() {
-                    let _ = crate::sandbox::sync(&root_buf);
-                }
-            });
+                "bootstrapping\u{2026} (Test waits for a verdict)"));
+            spawn_ensure(root, o);
         }
         _ => {
             let host = o.get("host").map(|v| v.as_str()).unwrap_or("").to_string();

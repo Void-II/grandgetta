@@ -27,6 +27,31 @@ pub const PROTOCOLS: &[&str] = &[
 pub fn is_udp(protocol: &str) -> bool {
     matches!(protocol, "hysteria2" | "tuic")
 }
+/// Actual transports sing-box binds for a protocol. Shadowsocks
+/// binds BOTH TCP and UDP (classifying it TCP-only let TUIC share
+/// its port -> "listen udp ... bind: address already in use" and
+/// singbox down). AnyTLS is TCP. Hysteria2/TUIC are UDP-only.
+pub fn transports(protocol: &str) -> &'static [&'static str] {
+    match protocol {
+        "hysteria2" | "tuic" => &["udp"],
+        "shadowsocks" => &["tcp", "udp"],
+        _ => &["tcp"],
+    }
+}
+/// First enabled inbound conflicting with (protocol, port), if any.
+fn port_conflict<'a>(others: &'a [J], protocol: &str, port: u16)
+    -> Option<(&'a J, &'static str)>
+{
+    for o in others {
+        if !o.get("enabled").map(|v| v.as_bool()).unwrap_or(false) { continue; }
+        if o.get("port").map(|v| v.as_f64()).unwrap_or(0.0) as u16 != port { continue; }
+        let op = o.get("protocol").map(|v| v.as_str()).unwrap_or("");
+        for t in transports(protocol) {
+            if transports(op).contains(t) { return Some((o, t)); }
+        }
+    }
+    None
+}
 fn needs_cert(protocol: &str) -> bool {
     matches!(protocol, "vless-ws" | "vless-grpc" | "trojan"
         | "anytls" | "hysteria2" | "tuic")
@@ -270,14 +295,21 @@ fn validate(root: &Path, j: &J, existing: Option<&J>, others: &[J])
         return Err(err(&format!(
             "port {port} conflicts with a panel/loopback service")));
     }
-    // Same port may host one TCP + one UDP inbound.
-    if others.iter().any(|o|
-        o.get("port").map(|v| v.as_f64()).unwrap_or(0.0) as u16 == port
-        && is_udp(o.get("protocol").map(|v| v.as_str()).unwrap_or(""))
-            == is_udp(&protocol)) {
-        return Err((409, format!(
-            "port {port} already used by another {} inbound",
-            if is_udp(&protocol) { "UDP" } else { "TCP" })));
+    // Same port may host one TCP + one UDP inbound, never two
+    // binding the same transport (Shadowsocks binds both).
+    let new_enabled = j.get("enabled").map(|v| v.as_bool())
+        .or_else(|| existing.and_then(|e| e.get("enabled"))
+            .map(|v| v.as_bool())).unwrap_or(true);
+    if new_enabled {
+        if let Some((o, t)) = port_conflict(others, &protocol, port) {
+            return Err((409, format!(
+                "port {port}/{t} already used by inbound '{}' ({}): \
+                 give this inbound a different allocation port, or \
+                 disable/delete '{}' first",
+                o.get("name").map(|v| v.as_str()).unwrap_or("?"),
+                o.get("protocol").map(|v| v.as_str()).unwrap_or("?"),
+                o.get("name").map(|v| v.as_str()).unwrap_or("?"))));
+        }
     }
     let sni = j.get("sni").map(|v| v.as_str().trim()).unwrap_or("");
     let sni = if sni.is_empty() { "www.microsoft.com" } else { sni };
@@ -371,6 +403,43 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str)
     -> Result<String, (u16, String)>
 {
     let _guard = OP_LOCK.lock().unwrap();
+    // Snapshot for apply-or-revert: a mutation whose sync fails
+    // (check/bind/restart) must not stay in state poisoning every
+    // later sync; singbox keeps the previous working config.
+    let prev_state = if method == "POST" { Some(load(root)) } else { None };
+    let result = api_inner(root, method, path, body);
+    // Delete/disable are RECOVERY actions: never revert them, or a
+    // poisoned inbound could never be removed while singbox is
+    // down. Only create/edit/enable revert on sync failure.
+    let recovery = path == "/api/inbounds/delete"
+        || (path == "/api/inbounds/toggle"
+            && parse_json(body).ok()
+                .and_then(|j| j.get("enabled").map(|v| v.as_bool()))
+                == Some(false));
+    if let (Ok(_), Some(prev)) = (&result, &prev_state) {
+        if crate::sandbox::enabled() {
+            if let Err(e) = crate::sandbox::sync(root) {
+                if recovery {
+                    panel_log::error(root, "inbound", &format!(
+                        "inbound delete/disable kept, sync still failing: {e}"));
+                    return Ok(status_json(root));
+                }
+                save(root, prev);
+                let _ = crate::sandbox::sync(root);
+                panel_log::error(root, "inbound", &format!(
+                    "inbound change REVERTED, singbox kept on previous config: {e}"));
+                return Err((500, format!(
+                    "inbound change reverted; singbox kept running on \
+                     the previous config. Error: {e}")));
+            }
+        }
+    }
+    result
+}
+
+fn api_inner(root: &Path, method: &str, path: &str, body: &str)
+    -> Result<String, (u16, String)>
+{
     match (method, path) {
         ("GET", "/api/inbounds") => Ok(status_json(root)),
         ("POST", "/api/inbounds") => {
@@ -438,6 +507,22 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str)
             let en = j.get("enabled").map(|v| v.as_bool())
                 .unwrap_or(!ins[idx].get("enabled")
                     .map(|v| v.as_bool()).unwrap_or(false));
+            if en {
+                let others: Vec<J> = ins.iter().enumerate()
+                    .filter(|(i, _)| *i != idx).map(|(_, v)| v.clone()).collect();
+                let proto = ins[idx].get("protocol")
+                    .map(|v| v.as_str()).unwrap_or("").to_string();
+                let port = ins[idx].get("port")
+                    .map(|v| v.as_f64()).unwrap_or(0.0) as u16;
+                if let Some((o, t)) = port_conflict(&others, &proto, port) {
+                    return Err((409, format!(
+                        "cannot enable: port {port}/{t} already used by \
+                         inbound '{}' ({}): change one allocation port \
+                         or disable the other first",
+                        o.get("name").map(|v| v.as_str()).unwrap_or("?"),
+                        o.get("protocol").map(|v| v.as_str()).unwrap_or("?"))));
+                }
+            }
             ins[idx].set("enabled", J::Bool(en));
             state.set("inbounds", J::Arr(ins));
             save(root, &state);
@@ -818,6 +903,26 @@ mod tests {
         assert_eq!(api(&root, "POST", "/api/inbounds",
             r#"{"name":"Trojan","protocol":"trojan","port":28443}"#)
             .unwrap_err().0, 409);
+        // UDP+UDP same port rejected, naming the conflict (TUIC
+        // after Hysteria2 on 25591 = Mahdi's bind failure)
+        let e = api(&root, "POST", "/api/inbounds",
+            r#"{"name":"Tuic","protocol":"tuic","port":28443}"#).unwrap_err();
+        assert_eq!(e.0, 409);
+        assert!(e.1.contains("28443/udp") && e.1.contains("Hy2"), "{}", e.1);
+        // Shadowsocks binds TCP+UDP: TUIC on its port rejected too
+        api(&root, "POST", "/api/inbounds",
+            r#"{"name":"SS","protocol":"shadowsocks","port":28444}"#).unwrap();
+        assert_eq!(api(&root, "POST", "/api/inbounds",
+            r#"{"name":"Tuic2","protocol":"tuic","port":28444}"#)
+            .unwrap_err().0, 409);
+        // disabled UDP inbound does not block; enabling it later
+        // against an enabled UDP inbound is rejected at toggle
+        api(&root, "POST", "/api/inbounds",
+            r#"{"name":"TuicOff","protocol":"tuic","port":28443,"enabled":false}"#).unwrap();
+        let e = api(&root, "POST", "/api/inbounds/toggle",
+            r#"{"id":"tuicoff","enabled":true}"#).unwrap_err();
+        assert_eq!(e.0, 409);
+        assert!(e.1.contains("Hy2"), "{}", e.1);
         // reserved panel port rejected
         assert!(api(&root, "POST", "/api/inbounds",
             r#"{"name":"X","protocol":"trojan","port":12053}"#).is_err());

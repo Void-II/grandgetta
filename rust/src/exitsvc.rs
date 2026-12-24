@@ -609,6 +609,9 @@ pub fn ensure(root: &Path, outbound: &J) -> Result<String, String> {
     }
 }
 
+pub fn running_outbound(root: &Path, o: &J) -> bool {
+    running(root, &instance_name(o))
+}
 pub fn stop_service(root: &Path, name: &str) {
     stop(root, name);
     panel_log::info(root, name, "stopped");

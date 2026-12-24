@@ -755,6 +755,44 @@ stop_one_locked() {
     echo "$1: stopped"
   else echo "$1: not running"; fi
   rm -f "$pidf"
+  # Stale sing-box sweep: a previous sing-box whose pidfile was
+  # lost/replaced can keep holding allocation ports (UDP bind
+  # "address already in use" on every start, even after the
+  # offending inbound is deleted). Kill any process running OUR
+  # config, then wait for it to actually exit (ports free).
+  if [ "$1" = singbox ]; then
+    local p cmdline tries=0
+    for p in /proc/[0-9]*/cmdline; do
+      [ -r "$p" ] || continue
+      cmdline="$(tr '\0' ' ' < "$p" 2>/dev/null)"
+      case "$cmdline" in
+        *"sing-box run -c $BASE/etc/sing-box.json"*)
+          local spid="${p#/proc/}"; spid="${spid%%/*}"
+          echo "singbox: killing stale process $spid holding ports"
+          kill "$spid" 2>/dev/null || true ;;
+      esac
+    done
+    while [ $tries -lt 50 ]; do
+      local alive=0
+      for p in /proc/[0-9]*/cmdline; do
+        [ -r "$p" ] || continue
+        cmdline="$(tr '\0' ' ' < "$p" 2>/dev/null)"
+        case "$cmdline" in
+          *"sing-box run -c $BASE/etc/sing-box.json"*) alive=1 ;;
+        esac
+      done
+      [ "$alive" = 0 ] && break
+      tries=$((tries+1)); sleep 0.1
+      [ $tries = 25 ] && for p in /proc/[0-9]*/cmdline; do
+        [ -r "$p" ] || continue
+        cmdline="$(tr '\0' ' ' < "$p" 2>/dev/null)"
+        case "$cmdline" in
+          *"sing-box run -c $BASE/etc/sing-box.json"*)
+            local kpid="${p#/proc/}"; kill -9 "${kpid%%/*}" 2>/dev/null || true ;;
+        esac
+      done
+    done
+  fi
 }
 
 stop_all() {
