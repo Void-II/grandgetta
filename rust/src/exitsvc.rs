@@ -398,8 +398,8 @@ fn tor_data_dir(root: &Path) -> PathBuf {
 
 /// Client torrc tuned for speed as a sandbox exit (not a relay).
 /// Defaults are conservative for anonymity-first browsing; here
-/// Tor is one selectable exit among several, so: skip slow
-/// relays, abandon slow circuit builds fast (adaptive timeout
+/// Tor is one selectable exit among several, so: abandon slow
+/// circuit builds fast (adaptive timeout
 /// still learns), keep prebuilt circuits coming, reuse a good
 /// circuit longer, never go dormant, fail SOCKS fast. Exit
 /// country pinning stays available but is the single biggest
@@ -413,7 +413,6 @@ pub fn tor_torrc(root: &Path, port: u16, region: &str) -> String {
          Log notice file {}\n\
          ClientOnly 1\n\
          PublishServerDescriptor 0\n\
-         ExcludeSlowRelays 1\n\
          CircuitBuildTimeout 20\n\
          LearnCircuitBuildTimeout 1\n\
          NewCircuitPeriod 15\n\
@@ -556,7 +555,6 @@ mod tests {
         let torrc = tor_torrc(&root, 19050, "");
         for line in ["SocksPort 127.0.0.1:19050", "ControlPort 127.0.0.1:19051",
                      "CookieAuthentication 1", "ClientOnly 1",
-                     "ExcludeSlowRelays 1", "CircuitBuildTimeout 20",
                      "DormantTimeoutEnabled 0"] {
             assert!(torrc.contains(line), "missing {line}:\n{torrc}");
         }

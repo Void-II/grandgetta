@@ -554,7 +554,6 @@ EOF
         echo "DataDirectory $BASE/db/tor"
         echo "ClientOnly 1"
         echo "PublishServerDescriptor 0"
-        echo "ExcludeSlowRelays 1"
         echo "CircuitBuildTimeout 20"
         echo "LearnCircuitBuildTimeout 1"
         echo "NewCircuitPeriod 15"
