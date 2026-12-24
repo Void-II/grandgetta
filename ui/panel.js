@@ -1237,7 +1237,9 @@ function renderInbounds() {
     "Add an allocation port in Altare first, then add an inbound here with that exact port. "
     + "TLS inbounds use a self-signed certificate (links carry insecure=1). "
     + "Hysteria2/TUIC need a UDP allocation — 'listening' only means the local socket is up; "
-    + "if UDP is not forwarded they simply will not connect from clients. Test from a client to find out."),
+    + "if UDP is not forwarded they simply will not connect from clients. Test from a client to find out. "
+    + "One allocation port hosts at most ONE TCP + ONE UDP inbound (Shadowsocks uses both) — "
+    + "every extra inbound needs its own new allocation port in Altare."),
     "hint"));
   if (!inboundState.sandbox) {
     box.append(element("p", t("Inbounds are managed in sandbox mode; this install uses the engine inbounds."), "hint"));
@@ -1247,9 +1249,10 @@ function renderInbounds() {
     const row = element("div", "", "switch-row");
     const info = element("div", "", "switch-text");
     const tags = [
-      protoName(ib.protocol), ":" + faNum(ib.port),
+      protoName(ib.protocol),
+      faNum(ib.port) + "/" + (ib.transports || (ib.udp ? "udp" : "tcp")).toUpperCase(),
       ib.primary ? t("primary") : "",
-      ib.udp ? t("needs UDP allocation — test from client") : "TCP",
+      ib.udp ? t("needs UDP allocation — test from client") : "",
       ib.self_signed ? t("self-signed cert") : "",
       ib.enabled ? (ib.listening ? t("listening") : t("not listening")) : t("disabled"),
       ib.in_sub ? t("in sub") : t("not in sub"),

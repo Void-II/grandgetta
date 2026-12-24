@@ -380,7 +380,7 @@ pub fn merge_config_full(root: Option<&Path>, cfg: &J, users: &[J],
         {
             let enabled: Vec<&J> = inbounds.iter()
                 .filter(|i| i.get("enabled").map(|v| v.as_bool())
-                    .unwrap_or(false)).collect();
+                    .unwrap_or(true)).collect();
             for (a, x) in enabled.iter().enumerate() {
                 for y in enabled.iter().skip(a + 1) {
                     let px = x.get("port").map(|v| v.as_f64()).unwrap_or(0.0);
@@ -405,7 +405,7 @@ pub fn merge_config_full(root: Option<&Path>, cfg: &J, users: &[J],
             }
         }
         for inbound in inbounds {
-            if !inbound.get("enabled").map(|v| v.as_bool()).unwrap_or(false) {
+            if !inbound.get("enabled").map(|v| v.as_bool()).unwrap_or(true) {
                 continue;
             }
             if inbound.get("port").map(|v| v.as_f64()).unwrap_or(0.0) < 1.0 {

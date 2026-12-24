@@ -43,7 +43,7 @@ fn port_conflict<'a>(others: &'a [J], protocol: &str, port: u16)
     -> Option<(&'a J, &'static str)>
 {
     for o in others {
-        if !o.get("enabled").map(|v| v.as_bool()).unwrap_or(false) { continue; }
+        if !o.get("enabled").map(|v| v.as_bool()).unwrap_or(true) { continue; }
         if o.get("port").map(|v| v.as_f64()).unwrap_or(0.0) as u16 != port { continue; }
         let op = o.get("protocol").map(|v| v.as_str()).unwrap_or("");
         for t in transports(protocol) {
@@ -234,13 +234,14 @@ pub fn listening(port: u16, udp: bool) -> bool {
 fn public(root: &Path, inbound: &J) -> J {
     let protocol = inbound.get("protocol").map(|v| v.as_str()).unwrap_or("");
     let port = inbound.get("port").map(|v| v.as_f64()).unwrap_or(0.0) as u16;
-    let enabled = inbound.get("enabled").map(|v| v.as_bool()).unwrap_or(false);
+    let enabled = inbound.get("enabled").map(|v| v.as_bool()).unwrap_or(true);
     let mut o = inbound.clone();
     // Secrets never leave the panel API.
     for k in ["private_key", "password", "obfs_password"] {
         o.set(k, J::s(""));
     }
     o.set("udp", J::Bool(is_udp(protocol)));
+    o.set("transports", J::s(&transports(protocol).join("+")));
     o.set("self_signed", J::Bool(needs_cert(protocol)));
     o.set("listening", J::Bool(enabled && port > 0
         && listening(port, is_udp(protocol))));
@@ -303,9 +304,10 @@ fn validate(root: &Path, j: &J, existing: Option<&J>, others: &[J])
     if new_enabled {
         if let Some((o, t)) = port_conflict(others, &protocol, port) {
             return Err((409, format!(
-                "port {port}/{t} already used by inbound '{}' ({}): \
-                 give this inbound a different allocation port, or \
-                 disable/delete '{}' first",
+                "port {port}/{t} conflict: '{name}' ({protocol}) and \
+                 '{}' ({}) both bind {port}/{t} — one allocation port \
+                 hosts at most one TCP + one UDP inbound. Give one a \
+                 different allocation port, or disable/delete '{}'",
                 o.get("name").map(|v| v.as_str()).unwrap_or("?"),
                 o.get("protocol").map(|v| v.as_str()).unwrap_or("?"),
                 o.get("name").map(|v| v.as_str()).unwrap_or("?"))));
