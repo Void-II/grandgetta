@@ -337,7 +337,8 @@ config editing:
   (same type + same region) are rejected. Each extra instance
   costs RAM and its own bootstrap time on the sandbox.
 - **Idle sleep + wake on demand** (v1.2.7): Tor/Psiphon instances
-  sleep after an idle window (default Psiphon 15 min, Tor 30 min;
+  sleep after an idle window (default Psiphon 10 min after the last connection
+  request/traffic (timer resets on each request), Tor 30 min;
   per-instance setting in the outbound form, 0 = always on). The
   process stops; a panel wake proxy keeps holding the stable SOCKS
   port sing-box points at (19050/19081 unchanged), and the first
@@ -362,6 +363,11 @@ config editing:
   Outside sandbox mode the Routes tab keeps the upstream
   15-configs list (that profile needs 15 real servers; a sandbox
   is one server/one allocation port, so it cannot run there).
+- **Subscription paths**: `/sub/<token>` (rotatable token) and
+  `/<uuid>` (the user's UUID as path, Sub /uuid copy button in the
+  user row) return the same subscription body/format and
+  Subscription-Userinfo header; sub on/off, disabled, expired and
+  over-cap users are refused on both, unknown UUIDs 404.
 - **Sub link variants**: subscription settings accept variant
   SNI and fingerprint lists; each outbound link is then emitted
   in every SNI×fingerprint combination over the same Reality

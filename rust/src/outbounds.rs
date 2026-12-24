@@ -67,7 +67,7 @@ fn blank_outbound(id: &str, name: &str, ty: &str) -> J {
         ("control_port", J::Num(0.0)),
         ("internal_port", J::Num(0.0)),
         ("sleep_after_minutes", J::Num(match ty {
-            "psiphon" => 15.0, "tor" => 30.0, _ => 0.0 })),
+            "psiphon" => 10.0, "tor" => 30.0, _ => 0.0 })),
         ("sleep_state", J::s("awake")),
         ("last_slept_at", J::Num(0.0)), ("last_woke_at", J::Num(0.0)),
         ("wake_count", J::Num(0.0)), ("last_activity_at", J::Num(0.0)),
@@ -259,7 +259,7 @@ pub fn assign_instance_ports(outs: &mut [J]) -> bool {
         }
  if o.get("sleep_after_minutes").is_none() {
  o.set("sleep_after_minutes",
- J::Num(if ty == "psiphon" { 15.0 } else { 30.0 }));
+ J::Num(if ty == "psiphon" { 10.0 } else { 30.0 }));
  changed = true;
         }
  if o.get("sleep_state").is_none() {
@@ -2971,7 +2971,7 @@ mod tests {
         assert!(pi > 0 && pi != 19081 && pi != ti);
         // Defaults: psiphon 15, tor 30; state awake.
         assert_eq!(sleep_after_minutes(&outs[0]), 30);
-        assert_eq!(sleep_after_minutes(&outs[1]), 15);
+        assert_eq!(sleep_after_minutes(&outs[1]), 10);
         assert_eq!(sleep_state(&outs[0]), "awake");
         // Explicit always-on (0) is preserved, not re-defaulted.
         outs[1].set("sleep_after_minutes", J::Num(0.0));

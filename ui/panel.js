@@ -927,6 +927,7 @@ function renderUsers() {
       '<td class="num">' + faDate(userExpiry(u)) + "</td>" +
       '<td><div class="row-actions">' +
       '<button class="btn btn-ghost btn-sm" data-user-sub="' + id + '">' + t("Subscription link") + '</button>' +
+      '<button class="btn btn-ghost btn-sm" data-user-uuidsub="' + id + '">' + t("Sub /uuid") + '</button>' +
       '<button class="btn btn-ghost btn-sm" data-user-uuid="' + id + '">UUID</button>' +
       '<button class="btn btn-ghost btn-sm" data-user-ob="' + id + '">' + t("Outbound/Sub") + '</button>' +
       '<button class="btn btn-ghost btn-sm" data-user-toggle="' + id + '">' +
@@ -956,6 +957,7 @@ $("#create-form").addEventListener("submit", async (e) => {
 });
 $("#users-body").addEventListener("click", async (e) => {
   const sub = e.target.closest("[data-user-sub]");
+  const uuidSub = e.target.closest("[data-user-uuidsub]");
   const tgl = e.target.closest("[data-user-toggle]");
   const del = e.target.closest("[data-user-delete]");
   const uuidBtn = e.target.closest("[data-user-uuid]");
@@ -984,6 +986,13 @@ $("#users-body").addEventListener("click", async (e) => {
         toast(tf("New UUID: {0}", r.uuid) + (link ? t(" — Reality link copied") : ""));
       } catch { toast(tf("New UUID: {0}", r.uuid) + (link ? " — " + link : "")); }
       await loadUsers(); renderAll();
+      return;
+    } else if (uuidSub) {
+      const u = state.users.find((x) => String(x.id ?? userName(x)) === uuidSub.dataset.userUuidsub);
+      if (!u || !u.uuid) { toast(t("No UUID for this user yet."), true); return; }
+      const link = location.origin + "/" + u.uuid;
+      try { await navigator.clipboard.writeText(link); toast(tf("Subscription link copied: {0}", link)); }
+      catch { toast(tf("Subscription link: {0}", link)); }
       return;
     } else if (sub) {
       if (!confirm(t("Create a fresh subscription link? The user's old link will stop working."))) return;
@@ -2025,11 +2034,11 @@ function renderOutbounds() {
     obField(t("Username"), mkInput("ob-username", "")),
     obField(t("Password"), mkInput("ob-password", "", "password")),
     obField(t("Region (Psiphon/Tor, e.g. DE; empty = any)"), mkInput("ob-region", "DE")),
-    obField(t("Sleep after idle minutes (Tor/Psiphon; 0 = always on)"), mkInput("ob-sleep", "15", "number")),
+    obField(t("Sleep after idle minutes (Tor/Psiphon; 0 = always on)"), mkInput("ob-sleep", "10", "number")),
     obField(t("WireGuard config (WARP/Firefox/WireGuard)"), wg),
   );
   const hint = element("p", t(
-    "Psiphon: binary downloads automatically, region selectable, tunnel health is a real SOCKS CONNECT. Tor: auto-installed via apt when missing (exit country selectable — pinning a country is the biggest Tor slowdown; empty region = fastest. Use New circuit to rotate a slow circuit). WARP: Auto-register or paste a WireGuard config — location is automatic (nearest Cloudflare PoP, not selectable); use Psiphon region / Tor country / SOCKS / HTTP for location choice. Saving a Tor/Psiphon outbound starts it; Psiphon bootstrap can take up to ~3 min. WireGuard/WARP/Firefox: paste the whole .conf file — keys must be 44-char base64 ending in '=' (only the value after 'PrivateKey =', no quotes); WireGuard needs UDP egress from the sandbox, Test proves it (handshake timeout = UDP blocked). Multiple Tor/Psiphon outbounds are allowed — one per exit country/region (Tor DE + Tor NL + Psiphon US…), each its own process with its own port; each extra instance costs RAM and bootstrap time on the sandbox. Tor/Psiphon sleep when idle (Psiphon 15 min, Tor 30 min default; 0 = always on): the process stops, a wake proxy holds the port, and the first request directed to it wakes it and waits for bootstrap — Psiphon wake can take up to ~3 min, so a client with a short timeout may need one retry."), "hint");
+    "Psiphon: binary downloads automatically, region selectable, tunnel health is a real SOCKS CONNECT. Tor: auto-installed via apt when missing (exit country selectable — pinning a country is the biggest Tor slowdown; empty region = fastest. Use New circuit to rotate a slow circuit). WARP: Auto-register or paste a WireGuard config — location is automatic (nearest Cloudflare PoP, not selectable); use Psiphon region / Tor country / SOCKS / HTTP for location choice. Saving a Tor/Psiphon outbound starts it; Psiphon bootstrap can take up to ~3 min. WireGuard/WARP/Firefox: paste the whole .conf file — keys must be 44-char base64 ending in '=' (only the value after 'PrivateKey =', no quotes); WireGuard needs UDP egress from the sandbox, Test proves it (handshake timeout = UDP blocked). Multiple Tor/Psiphon outbounds are allowed — one per exit country/region (Tor DE + Tor NL + Psiphon US…), each its own process with its own port; each extra instance costs RAM and bootstrap time on the sandbox. Tor/Psiphon sleep when idle (Psiphon stays awake 10 min after the last connection request, Tor 30 min default; 0 = always on): the process stops, a wake proxy holds the port, and the first request directed to it wakes it and waits for bootstrap — Psiphon wake can take up to ~3 min, so a client with a short timeout may need one retry."), "hint");
   const actions = element("div", "", "row");
   const save = element("button", t("Save outbound"), "btn btn-primary");
   save.type = "button";

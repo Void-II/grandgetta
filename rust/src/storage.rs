@@ -228,6 +228,10 @@ impl Conn {
     pub fn by_token_hash(&self, hash: &str) -> Result<Option<J>, String> {
         self.query_one(&format!("SELECT {COLS} FROM users WHERE token_sha256=?1"), hash)
     }
+    pub fn by_uuid(&self, uuid: &str) -> Result<Option<J>, String> {
+        self.query_one(&format!(
+            "SELECT {COLS} FROM users WHERE lower(uuid)=lower(?1)"), uuid)
+    }
     pub fn by_name(&self, name: &str) -> Result<Option<J>, String> {
         self.query_one(&format!("SELECT {COLS} FROM users WHERE name=?1"), name)
     }

@@ -1582,6 +1582,39 @@ fn sub_user(root: &Path, tok: &str) -> Option<helpers::J> {
     }
     Some(u)
 }
+fn sub_eligible(u: &helpers::J) -> bool {
+    let cap = u.get("volume_gb").map(|v| v.as_f64()).unwrap_or(0.0);
+    !(u.get("disabled").map(|v| v.as_bool()).unwrap_or(false)
+        || u.get("sub_enabled").map(|v| !v.as_bool()).unwrap_or(false)
+        || user_expired(u)
+        || (cap > 0.0 && u.get("used_bytes").map(|v| v.as_f64())
+            .unwrap_or(0.0) >= cap * 1073741824.0)
+        || u.get("uuid").map(|v| v.as_str()).unwrap_or("").is_empty())
+}
+/// Canonical UUID path segment (8-4-4-4-12 hex), else None so
+/// other single-segment paths keep their existing handling.
+fn uuid_path_segment(path: &str) -> Option<String> {
+    let seg = path.strip_prefix('/')?;
+    if seg.contains('/') || seg.len() != 36 { return None; }
+    let ok = seg.chars().enumerate().all(|(i, c)| match i {
+        8 | 13 | 18 | 23 => c == '-',
+        _ => c.is_ascii_hexdigit(),
+    });
+    ok.then(|| seg.to_ascii_lowercase())
+}
+/// GET /<uuid> subscription: same body/headers/eligibility as
+/// /sub/<token>, credential is the user's UUID itself.
+fn sub_user_by_uuid(root: &Path, uuid: &str) -> Option<helpers::J> {
+    let u = if storage::mode(&users_path(root)) == storage::Mode::Sqlite {
+        storage::Conn::open(&storage::db_path(&users_path(root))).ok()?
+            .by_uuid(uuid).ok()??
+    } else {
+        load_users_checked(root).ok()?.into_iter()
+            .find(|u| u.get("uuid").map(|v| v.as_str().to_ascii_lowercase())
+                .as_deref() == Some(uuid))?
+    };
+    sub_eligible(&u).then_some(u)
+}
 fn sub_raw_body(root: &Path, u: &helpers::J, host: &str) -> String {
     sub_raw_body_fmt(root, u, host, "")
 }
@@ -1773,6 +1806,8 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
                 return Ok(helpers::obj(vec![("ok", helpers::J::Bool(true)),
                     ("name", helpers::J::s(&name)),
                     ("sub_path", helpers::J::s(&format!("/sub/{token}"))),
+                    ("uuid_sub_path", helpers::J::s(&format!("/{}",
+                        users[idx].get("uuid").map(|v| v.as_str()).unwrap_or("")))),
                     ("note", helpers::J::s("new subscription link; the old link no longer works"))]).render());
             }
             if path.ends_with("/delete") {
@@ -1923,9 +1958,13 @@ fn users_api_sqlite(root: &Path, method: &str, path: &str, body: &str) -> Result
                 let token = crypto::token_urlsafe(24);
                 if !conn.set_token_hash(&name, &crypto::sha256_hex(token.as_bytes()))
                     .map_err(|e| (500, e))? { return Err(err("no such user")); }
+                let uuid = conn.by_name(&name).ok().flatten()
+                    .and_then(|u| u.get("uuid").map(|v| v.as_str().to_string()))
+                    .unwrap_or_default();
                 return Ok(helpers::obj(vec![("ok", helpers::J::Bool(true)),
                     ("name", helpers::J::s(&name)),
                     ("sub_path", helpers::J::s(&format!("/sub/{token}"))),
+                    ("uuid_sub_path", helpers::J::s(&format!("/{uuid}"))),
                     ("note", helpers::J::s("new subscription link; the old link no longer works"))]).render());
             }
             if path.ends_with("/delete") {
@@ -2518,14 +2557,19 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                  Arc::new(b"{\"error\":\"unauthorized\"}".to_vec()), "no-store")
             }
         }
-    } else if (method == "GET" || head_only) && path.starts_with("/sub/") {
+    } else if (method == "GET" || head_only)
+        && (path.starts_with("/sub/") || uuid_path_segment(path).is_some()) {
         // Dual-purpose subscription link (see sub_user). Token in the
         // path is the credential apps need; browsers get redirected
         // to the page with the token moved into the fragment.
         let tok = path.trim_start_matches("/sub/");
-        let wants_html = header(req, "accept")
+        let uuid_seg = uuid_path_segment(path);
+        let wants_html = uuid_seg.is_none() && header(req, "accept")
             .map(|a| a.contains("text/html")).unwrap_or(false);
-        match sub_user(root, tok) {
+        match match &uuid_seg {
+            Some(u) => sub_user_by_uuid(root, u),
+            None => sub_user(root, tok),
+        } {
             Some(_) if wants_html => {
                 extra_hdr = format!("Location: /subscription.html#token={tok}\r\n");
                 ("302 Found", "text/html", Arc::new(b"redirecting".to_vec()), "no-store")
@@ -2545,6 +2589,8 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                     .unwrap_or_default();
                 ("200 OK", "text/plain", Arc::new(sub_raw_body_fmt(root, &u, &sub_host(req), &fmt).into_bytes()), "no-store")
             }
+            None if uuid_seg.is_some() => ("404 Not Found", "text/plain",
+                Arc::new(b"not found".to_vec()), "no-store"),
             None => ("403 Forbidden", "text/plain",
                 Arc::new(b"subscription invalid, expired, disabled or out of volume".to_vec()), "no-store"),
         }
@@ -3459,5 +3505,48 @@ mod tests {
         assert_eq!(health_status("running", "unknown_no_config", true, true), (false, "degraded"));
         assert_eq!(health_status("running", "valid", false, true), (false, "degraded"));
         assert_eq!(health_status("running", "valid", true, false), (false, "degraded"));
+    }
+
+    #[test] fn uuid_sub_path_lookup_and_eligibility() {
+        let dir = std::env::temp_dir().join(format!(
+            "gg-uuidsub-{}-{}", std::process::id(), crypto::token_urlsafe(6)));
+        let root = dir.join("ui");
+        std::fs::create_dir_all(&root).unwrap();
+        let uuid = "aaaaaaaa-1111-4111-8111-111111111111";
+        users_api(&root, "POST", "/api/users", &format!(
+            r#"{{"name":"ali","volume_gb":50,"days":30,"uuid":"{uuid}"}}"#))
+            .unwrap();
+        // Valid (case-insensitive segment), unknown, malformed.
+        assert_eq!(uuid_path_segment(&format!("/{uuid}")).as_deref(),
+                   Some(uuid));
+        assert!(uuid_path_segment("/panel.js").is_none());
+        assert!(uuid_path_segment(&format!("/{uuid}/extra")).is_none());
+        let u = sub_user_by_uuid(&root, uuid).expect("valid uuid sub");
+        assert_eq!(u.get("name").unwrap().as_str(), "ali");
+        assert!(sub_user_by_uuid(&root,
+            "bbbbbbbb-2222-4222-8222-222222222222").is_none());
+        // Same body as token sub path (format plumbing shared).
+        let body = sub_raw_body_fmt(&root, &u, "127.0.0.1", "");
+        assert!(!body.is_empty());
+        // Disabled, sub-off, expired: all ineligible like token sub.
+        let users_file = dir.join("users.json");
+        let orig = std::fs::read_to_string(&users_file).unwrap();
+        for patch in [r#""disabled":true"#, r#""sub_enabled":false"#] {
+            let mut doc = helpers::parse_json(&orig).unwrap();
+            let mut users = doc.get("users").unwrap().as_arr().to_vec();
+            let (k, v) = patch.split_once(':').unwrap();
+            users[0].set(k.trim_matches('"'),
+                         helpers::J::Bool(v == "true"));
+            doc.set("users", helpers::J::Arr(users));
+            std::fs::write(&users_file, doc.render()).unwrap();
+            assert!(sub_user_by_uuid(&root, uuid).is_none(), "{patch}");
+        }
+        let mut doc = helpers::parse_json(&orig).unwrap();
+        let mut users = doc.get("users").unwrap().as_arr().to_vec();
+        users[0].set("expiry_unix", helpers::J::Num(1.0));
+        doc.set("users", helpers::J::Arr(users));
+        std::fs::write(&users_file, doc.render()).unwrap();
+        assert!(sub_user_by_uuid(&root, uuid).is_none(), "expired");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
