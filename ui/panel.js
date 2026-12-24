@@ -1667,7 +1667,9 @@ function renderOutbounds() {
       "Traffic counting: {0} · open connections {1} · unattributed ↑{2} ↓{3}",
       d.method || "", faNum(d.open_connections || 0),
       fmtBytes(d.unattributed_up || 0), fmtBytes(d.unattributed_down || 0))
-      + (d.last_error ? " · " + d.last_error : "");
+      + (d.controller_reachable === false && d.last_error
+          ? " · ⚠ " + d.last_error
+          : (d.last_error ? " · " + d.last_error : ""));
   }, () => { traffic.textContent = ""; });
 
   const list = element("div", "");
@@ -1745,7 +1747,7 @@ function renderOutbounds() {
     obField(t("WireGuard config (WARP/Firefox/WireGuard)"), wg),
   );
   const hint = element("p", t(
-    "Psiphon: binary downloads automatically, region selectable, tunnel health is a real SOCKS CONNECT. Tor: auto-installed via apt when missing. WARP: use Auto-register or paste a WireGuard config. Saving a Tor/Psiphon outbound starts it and can take up to ~90s."), "hint");
+    "Psiphon: binary downloads automatically, region selectable, tunnel health is a real SOCKS CONNECT. Tor: auto-installed via apt when missing (exit country selectable). WARP: Auto-register or paste a WireGuard config — location is automatic (nearest Cloudflare PoP, not selectable); use Psiphon region / Tor country / SOCKS / HTTP for location choice. Saving a Tor/Psiphon outbound starts it; Psiphon bootstrap can take up to ~3 min."), "hint");
   const actions = element("div", "", "row");
   const save = element("button", t("Save outbound"), "btn btn-primary");
   save.type = "button";

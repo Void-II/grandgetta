@@ -32,11 +32,40 @@ fn run_dir(root: &Path) -> PathBuf { base(root).join("run") }
 fn pid_path(root: &Path, name: &str) -> PathBuf { run_dir(root).join(format!("{name}.pid")) }
 
 fn pid_alive(pid: i32) -> bool {
-    pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
+    if pid <= 0 { return false; }
+    // A dead child of the panel stays as a zombie: /proc/<pid>
+    // exists but state is Z. Existence alone hid psiphon crashes
+    // behind a full 90s wait and a generic error.
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => {
+            let rest = stat.rsplit(") ").next().unwrap_or("");
+            !rest.starts_with('Z')
+        }
+        Err(_) => false,
+    }
 }
 fn read_pid(root: &Path, name: &str) -> Option<i32> {
     std::fs::read_to_string(pid_path(root, name)).ok()
-        .and_then(|s| s.trim().parse().ok())
+        .and_then(|s| s.split_whitespace().next().and_then(|p| p.parse().ok()))
+}
+/// Epoch when the service was started (pidfile field 2), 0 if
+/// unknown (legacy pidfile).
+fn started_at(root: &Path, name: &str) -> u64 {
+    std::fs::read_to_string(pid_path(root, name)).ok()
+        .and_then(|s| s.split_whitespace().nth(1)
+            .and_then(|p| p.parse().ok()))
+        .unwrap_or(0)
+}
+fn log_tail(root: &Path, name: &str, n: usize) -> String {
+    let tail = std::fs::read_to_string(
+        panel_log::log_dir(root).join(format!("{name}.log")))
+        .unwrap_or_default();
+    let lines: Vec<&str> = tail.lines().rev().take(n).collect();
+    lines.into_iter().rev()
+        .map(|l| if l.chars().count() > 220 {
+            format!("{}…", l.chars().take(220).collect::<String>())
+        } else { l.to_string() })
+        .collect::<Vec<_>>().join(" | ")
 }
 pub fn running(root: &Path, name: &str) -> bool {
     read_pid(root, name).map(pid_alive).unwrap_or(false)
@@ -80,7 +109,8 @@ fn spawn_logged(root: &Path, name: &str, bin: &Path, args: &[String])
     // Detach: the panel must not wait on the service. The child is
     // reaped by init when it exits; pidfile is our handle.
     std::mem::forget(child);
-    write_secret_file(&pid_path(root, name), &pid.to_string())?;
+    write_secret_file(&pid_path(root, name),
+        &format!("{pid} {}", crate::crypto::now_s()))?;
     panel_log::info(root, name, &format!("started pid={pid} bin={}", bin.display()));
     Ok(pid)
 }
@@ -125,12 +155,9 @@ fn wait_socks(root: &Path, name: &str, port: u16, secs: u64) -> Result<String, S
     let mut last = String::new();
     while std::time::Instant::now() < deadline {
         if !running(root, name) {
-            let tail = std::fs::read_to_string(
-                panel_log::log_dir(root).join(format!("{name}.log")))
-                .unwrap_or_default();
-            let last_lines: Vec<&str> = tail.lines().rev().take(5).collect();
-            return Err(format!("{name} process exited during startup; last log lines: {}",
-                last_lines.into_iter().rev().collect::<Vec<_>>().join(" | ")));
+            return Err(format!(
+                "{name} process exited during startup; last log lines: {}",
+                log_tail(root, name, 5)));
         }
         match socks_connect_check(port, "example.com", 80) {
             Ok(()) => return Ok(format!("{name} tunnel up (SOCKS CONNECT ok on 127.0.0.1:{port})")),
@@ -138,8 +165,13 @@ fn wait_socks(root: &Path, name: &str, port: u16, secs: u64) -> Result<String, S
         }
         std::thread::sleep(Duration::from_secs(2));
     }
-    Err(format!("{name} did not establish a tunnel within {secs}s: {last} \
-                 (see Logs > {name})"))
+    // Psiphon binds its SOCKS port only AFTER the tunnel is up, so
+    // "connection refused" here means still bootstrapping (server
+    // list fetch / handshake), not a dead listener. Include the
+    // actual notices so the reason is visible in the row + Logs.
+    Err(format!(
+        "{name} did not establish a tunnel within {secs}s: {last}; process still running (bootstrapping); last log lines: {}",
+        log_tail(root, name, 5)))
 }
 
 // ---------------- Psiphon ----------------
@@ -241,7 +273,12 @@ pub fn psiphon_config(root: &Path, port: u16, region: &str) -> J {
     cfg.set("EgressRegion", J::s(region));
     cfg.set("DataRootDirectory",
             J::s(&base(root).join("etc/psiphon-data").display().to_string()));
-    cfg.set("EstablishTunnelTimeoutSeconds", J::Num(120.0));
+    // 0 = keep trying; the panel wait + process management own
+    // the deadline. Diagnostic notices make bootstrap failures
+    // visible in Logs instead of one NetworkID line.
+    cfg.set("EstablishTunnelTimeoutSeconds", J::Num(0.0));
+    cfg.set("EmitDiagnosticNotices", J::Bool(true));
+    cfg.set("EmitBytesTransferred", J::Bool(false));
     cfg
 }
 
@@ -254,6 +291,17 @@ fn ensure_psiphon(root: &Path, outbound: &J) -> Result<String, String> {
         return Ok(format!("psiphon tunnel up (SOCKS 127.0.0.1:{port}, region {})",
             if region.is_empty() { "any" } else { region }));
     }
+    // Already bootstrapping? Wait for it instead of killing and
+    // restarting bootstrap on every Test click (that loop meant
+    // the tunnel could never finish establishing).
+    if running(root, "psiphon") {
+        let age = crate::crypto::now_s().saturating_sub(started_at(root, "psiphon"));
+        if age < 240 {
+            panel_log::info(root, "psiphon", &format!(
+                "already bootstrapping ({age}s); waiting instead of restarting"));
+            return wait_socks(root, "psiphon", port, 180);
+        }
+    }
     let bin = ensure_psiphon_binary(root)?;
     let cfg = psiphon_config(root, port, region);
     let cfg_path = base(root).join("etc/psiphon-panel.config");
@@ -264,7 +312,10 @@ fn ensure_psiphon(root: &Path, outbound: &J) -> Result<String, String> {
         if region.is_empty() { "any" } else { region }));
     spawn_logged(root, "psiphon", &bin,
         &["-config".into(), cfg_path.display().to_string()])?;
-    wait_socks(root, "psiphon", port, 90)
+    // Bootstrap (server-list fetch + handshake) routinely takes
+    // 1-3 min on restricted networks; 90s was too short and the
+    // SOCKS port only binds once the tunnel is up.
+    wait_socks(root, "psiphon", port, 180)
 }
 
 // ---------------- Tor ----------------
@@ -318,6 +369,12 @@ fn ensure_tor(root: &Path, outbound: &J) -> Result<String, String> {
     let region = outbound.get("region").map(|v| v.as_str()).unwrap_or("");
     if socks_connect_check(port, "example.com", 80).is_ok() {
         return Ok(format!("tor circuit up (SOCKS 127.0.0.1:{port})"));
+    }
+    if running(root, "tor") {
+        let age = crate::crypto::now_s().saturating_sub(started_at(root, "tor"));
+        if age < 180 {
+            return wait_socks(root, "tor", port, 120);
+        }
     }
     let bin = ensure_tor_binary(root)?;
     let data = base(root).join("etc/tor-data");

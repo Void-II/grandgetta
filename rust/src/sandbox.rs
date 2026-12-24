@@ -385,13 +385,16 @@ pub fn merge_config(cfg: &J, users: &[J], ob_state: &J,
         cfg.set("experimental", exp);
     }
 
-    let new_managed = obj(vec![
+    let mut new_managed = obj(vec![
         ("managed_uuids", J::Arr(panel_uuids.iter().map(|u| J::s(u)).collect())),
         ("managed_outbound", J::Bool(true)),
         ("outbound", J::s(&active_label)),
         ("active_id", J::s(&active)),
         ("synced_at", J::Num(now as f64)),
     ]);
+    if let Some(h) = managed.get("applied_hash") {
+        new_managed.set("applied_hash", h.clone());
+    }
     Ok((cfg, new_managed, active_label))
 }
 
@@ -434,6 +437,12 @@ pub fn sync(root: &Path) -> Result<Outcome, String> {
 }
 
 fn sync_locked(root: &Path) -> Result<Outcome, String> {
+    sync_locked_force(root, false)
+}
+
+/// Sync, optionally forcing a singbox restart even when the disk
+/// config already matches (running process may predate it).
+fn sync_locked_force(root: &Path, force_restart: bool) -> Result<Outcome, String> {
     let cfg_file = cfg_path(root);
     let cfg_text = std::fs::read_to_string(&cfg_file)
         .map_err(|e| format!("sing-box config unreadable ({}): {e}", cfg_file.display()))?;
@@ -448,11 +457,25 @@ fn sync_locked(root: &Path) -> Result<Outcome, String> {
         &cfg, &users, &ob_state, &managed, now, Some((clash_port(), &secret)))?;
     let new_text = format!("{}\n", merged.render());
     let old_norm = format!("{}\n", cfg.render());
-    if new_text == old_norm {
+    // Applied = the RUNNING singbox was restarted with this exact
+    // config. Disk==merged alone proves nothing: the installer
+    // one-shot sync writes the config without a restart command,
+    // and `start` leaves an already-running singbox on the old
+    // config (alias users + clash_api missing at runtime while
+    // every later sync reported no-change). Track the hash of the
+    // last config we successfully restarted singbox with; any
+    // mismatch (incl. pre-1.1.1 state with no hash) forces a
+    // restart once.
+    let new_hash = crate::crypto::sha256_hex(new_text.as_bytes());
+    let applied_hash = managed.get("applied_hash")
+        .map(|v| v.as_str().to_string()).unwrap_or_default();
+    let disk_changed = new_text != old_norm;
+    if !disk_changed && !force_restart && applied_hash == new_hash {
         let _ = write_secret_file(&state_path(root), &new_managed.render());
         return Ok(Outcome { configured: true, changed: false, restarted: false,
                             active_users: active, outbound: label });
     }
+    let mut new_managed = new_managed;
     let bin = sb_bin(root);
     if bin.exists() {
         let staged = cfg_file.with_extension("json.check");
@@ -470,16 +493,29 @@ fn sync_locked(root: &Path) -> Result<Outcome, String> {
             Err(e) => return Err(format!("sing-box check could not run: {e}")),
         }
     }
-    if let Ok(old) = std::fs::read_to_string(&cfg_file) {
-        let _ = write_secret_file(
-            &cfg_file.with_file_name("sing-box.json.bak-sandbox-sync"), &old);
+    if disk_changed {
+        if let Ok(old) = std::fs::read_to_string(&cfg_file) {
+            let _ = write_secret_file(
+                &cfg_file.with_file_name("sing-box.json.bak-sandbox-sync"), &old);
+        }
+        write_secret_file(&cfg_file, &new_text)?;
     }
-    write_secret_file(&cfg_file, &new_text)?;
-    write_secret_file(&state_path(root), &new_managed.render())?;
     let restarted = restart_singbox(root).map_err(|e| {
-        panel_log::error(root, "sync", &e);
+        // Config is on disk but NOT applied; applied_hash stays
+        // stale so the next sync retries the restart.
+        panel_log::error(root, "sync", &format!(
+            "config written but singbox restart FAILED (will retry): {e}"));
         e
     })?;
+    if restarted {
+        new_managed.set("applied_hash", J::s(&new_hash));
+    } else {
+        panel_log::error(root, "sync",
+            "config written but singbox NOT restarted (no GAK_SINGBOX_RESTART_CMD): \
+             running singbox may still use the old config (alias links / traffic \
+             counting inactive until singbox restarts)");
+    }
+    write_secret_file(&state_path(root), &new_managed.render())?;
     panel_log::info(root, "sync", &format!(
         "config updated: {active} panel users, active outbound {label}, restarted={restarted}"));
     Ok(Outcome { configured: true, changed: true, restarted,
@@ -663,6 +699,16 @@ pub fn poll_traffic(root: &Path) -> Result<(usize, Vec<String>), String> {
                     active_users.push(u.clone());
                 }
             }
+            if active_users.is_empty() {
+                // All connections opened+closed between polls.
+                // With a single active panel user the remainder
+                // can only be theirs.
+                let actives: Vec<String> = users.iter()
+                    .filter(|u| user_active(u, now_s()))
+                    .map(|u| u.get("name").map(|v| v.as_str()).unwrap_or("").to_string())
+                    .collect();
+                if actives.len() == 1 { active_users = actives; }
+            }
             if active_users.len() == 1 {
                 let e = deltas.entry(active_users[0].clone()).or_insert((0, 0));
                 e.0 += rem_up;
@@ -715,8 +761,14 @@ pub fn poll_traffic(root: &Path) -> Result<(usize, Vec<String>), String> {
         id.clone(),
         J::Arr(vec![J::s(u), J::Num(*up as f64), J::Num(*down as f64)]),
     )).collect());
+    let seen_total = state.get("connections_seen_total")
+        .map(|v| v.as_f64()).unwrap_or(0.0)
+        + cur.keys().filter(|id| !prev.contains_key(*id)).count() as f64;
     let new_state = obj(vec![
         ("conns", conns),
+        ("controller_reachable", J::Bool(true)),
+        ("connections_seen_total", J::Num(seen_total)),
+        ("last_poll_attempt_unix", J::Num(now as f64)),
         ("unattributed_up", J::Num(prev_un_up + unattributed.0 as f64)),
         ("unattributed_down", J::Num(prev_un_down + unattributed.1 as f64)),
         ("open_connections", J::Num(cur.len() as f64)),
@@ -741,6 +793,18 @@ pub fn poll_traffic(root: &Path) -> Result<(usize, Vec<String>), String> {
     Ok((updated, capped))
 }
 
+/// Persist a poll failure so the UI shows WHY traffic is 0
+/// instead of a silent zero (controller unreachable = running
+/// singbox predates the merged config, or singbox is down).
+pub fn record_poll_error(root: &Path, err: &str) {
+    let mut state = load_json(&traffic_state_path(root)).unwrap_or_else(|| obj(vec![]));
+    state.set("controller_reachable", J::Bool(false));
+    state.set("last_error", J::s(err));
+    state.set("last_poll_attempt_unix", J::Num(now_s() as f64));
+    let _ = std::fs::create_dir_all(base(root).join("etc"));
+    let _ = write_secret_file(&traffic_state_path(root), &state.render());
+}
+
 pub fn traffic_status(root: &Path) -> String {
     let state = load_json(&traffic_state_path(root)).unwrap_or_else(|| obj(vec![]));
     obj(vec![
@@ -752,6 +816,9 @@ pub fn traffic_status(root: &Path) -> String {
         ("unattributed_up", state.get("unattributed_up").cloned().unwrap_or(J::Num(0.0))),
         ("unattributed_down", state.get("unattributed_down").cloned().unwrap_or(J::Num(0.0))),
         ("last_poll_unix", state.get("last_poll_unix").cloned().unwrap_or(J::Num(0.0))),
+        ("last_poll_attempt_unix", state.get("last_poll_attempt_unix").cloned().unwrap_or(J::Num(0.0))),
+        ("controller_reachable", state.get("controller_reachable").cloned().unwrap_or(J::Bool(false))),
+        ("connections_seen_total", state.get("connections_seen_total").cloned().unwrap_or(J::Num(0.0))),
         ("last_error", state.get("last_error").cloned().unwrap_or(J::s(""))),
         ("note", J::s("connections that open and close entirely between polls may be missed; unattributed = manual/non-panel users")),
     ]).render()
@@ -764,15 +831,40 @@ pub fn background(root: PathBuf) {
         .and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, 60);
     let mut tick = 0u64;
     let mut last_err = String::new();
+    let mut last_heal = 0u64;
+    // First sync on panel start: applies any config the installer
+    // wrote without restarting singbox (upgrade path).
+    match sync(&root) {
+        Ok(o) if o.changed => panel_log::info(&root, "sync", &format!(
+            "startup sync: {} panel users, outbound {}, restarted={}",
+            o.active_users, o.outbound, o.restarted)),
+        Ok(_) => {}
+        Err(e) => panel_log::error(&root, "sync", &format!("startup sync: {e}")),
+    }
     loop {
         std::thread::sleep(Duration::from_secs(poll_secs));
         tick += poll_secs;
         match poll_traffic(&root) {
             Ok(_) => { last_err.clear(); }
             Err(e) => {
+                record_poll_error(&root, &e);
                 if e != last_err {
                     panel_log::error(&root, "traffic", &e);
-                    last_err = e;
+                    last_err = e.clone();
+                }
+                // Controller unreachable: running singbox may
+                // predate the merged config. Force one restart
+                // (throttled) instead of counting zero forever.
+                let now = now_s();
+                if e.contains("unreachable") && now.saturating_sub(last_heal) >= 60 {
+                    last_heal = now;
+                    panel_log::info(&root, "traffic",
+                        "clash_api unreachable; forcing singbox restart with merged config");
+                    let _guard = SYNC_LOCK.lock().unwrap();
+                    if let Err(e2) = sync_locked_force(&root, true) {
+                        panel_log::error(&root, "sync",
+                            &format!("self-heal restart: {e2}"));
+                    }
                 }
             }
         }
@@ -842,61 +934,7 @@ pub fn test_outbound(root: &Path, outbound: &J) -> Result<J, String> {
     for _ in 0..20 {
         std::thread::sleep(Duration::from_millis(500));
         if TcpStream::connect(("127.0.0.1", port)).is_err() { continue; }
-        let out = Command::new("curl")
-            .args(["-fsS", "--max-time", "20", "--noproxy", "", "-x",
-                   &format!("socks5h://127.0.0.1:{port}"),
-                   "https://api.ipapi.is/"])
-            .output();
-        result = match out {
-            Ok(o) if o.status.success() => {
-                match crate::vpngate::parse_exit(&String::from_utf8_lossy(&o.stdout)) {
-                    Some((ip, isp, hosting, country)) => Ok(obj(vec![
-                        ("exit_ip", J::s(&ip)), ("exit_country", J::s(&country)),
-                        ("isp", J::s(&isp)), ("hosting", J::Bool(hosting)),
-                    ])),
-                    None => {
-                        let fb = Command::new("curl")
-                            .args(["-fsS", "--max-time", "20", "--noproxy", "", "-x",
-                                   &format!("socks5h://127.0.0.1:{port}"),
-                                   "https://api.ipify.org?format=json"])
-                            .output();
-                        match fb {
-                            Ok(o2) if o2.status.success() => {
-                                let ip = parse_json(&String::from_utf8_lossy(&o2.stdout))
-                                    .ok().and_then(|j| j.get("ip")
-                                        .map(|v| v.as_str().to_string()))
-                                    .unwrap_or_default();
-                                if ip.is_empty() {
-                                    Err("exit check returned invalid data".into())
-                                } else {
-                                    Ok(obj(vec![
-                                        ("exit_ip", J::s(&ip)),
-                                        ("exit_country", J::s("")),
-                                        ("isp", J::s("")),
-                                        ("hosting", J::Bool(true)),
-                                    ]))
-                                }
-                            }
-                            Ok(o2) => Err(format!(
-                                "exit check failed (curl exit {:?}): {}",
-                                o2.status.code(),
-                                String::from_utf8_lossy(&o2.stderr).trim())),
-                            Err(e) => Err(format!("curl failed: {e}")),
-                        }
-                    }
-                }
-            }
-            Ok(o) => {
-                let sb_log = std::fs::read_to_string(&log_file).unwrap_or_default();
-                let tail: Vec<&str> = sb_log.lines().rev().take(3).collect();
-                Err(format!(
-                    "exit test failed (curl exit {:?}): {} | sing-box: {}",
-                    o.status.code(),
-                    String::from_utf8_lossy(&o.stderr).trim(),
-                    tail.into_iter().rev().collect::<Vec<_>>().join(" | ")))
-            }
-            Err(e) => Err(format!("curl failed: {e}")),
-        };
+        result = exit_check_via(port, &log_file);
         break;
     }
     let _ = child.kill();
@@ -904,6 +942,91 @@ pub fn test_outbound(root: &Path, outbound: &J) -> Result<J, String> {
     let _ = std::fs::remove_file(&cfg_file);
     let _ = std::fs::remove_file(&log_file);
     result
+}
+
+/// Try several IP-echo endpoints through the test proxy. A single
+/// echo service refusing the exit (403/429, common for WARP exits
+/// on ipapi.is) must not mark a working tunnel unhealthy: if any
+/// endpoint answers with an IP the tunnel works; if endpoints
+/// answer HTTP errors but none gives an IP, the tunnel reached
+/// the internet and only the echo services refused (Ok with a
+/// `note`, no exit_ip). Transport failure everywhere is a real
+/// tunnel failure with per-endpoint detail.
+fn exit_check_via(port: u16, log_file: &Path) -> Result<J, String> {
+    let endpoints: [(&str, &str); 5] = [
+        ("ipapi.is", "https://api.ipapi.is/"),
+        ("ipify", "https://api.ipify.org?format=json"),
+        ("icanhazip", "https://icanhazip.com/"),
+        ("ifconfig.me", "https://ifconfig.me/ip"),
+        ("ipify64", "https://api64.ipify.org?format=json"),
+    ];
+    let mut attempts: Vec<String> = Vec::new();
+    let mut http_refused: Vec<String> = Vec::new();
+    for (name, url) in endpoints {
+        let out = Command::new("curl")
+            .args(["-sS", "--max-time", "15", "--noproxy", "", "-x",
+                   &format!("socks5h://127.0.0.1:{port}"),
+                   "-w", "\n%{http_code}", url])
+            .output();
+        match out {
+            Ok(o) => {
+                let text = String::from_utf8_lossy(&o.stdout).to_string();
+                let (body, code) = match text.rsplit_once('\n') {
+                    Some((b, c)) => (b.to_string(), c.trim().to_string()),
+                    None => (text.clone(), String::new()),
+                };
+                if code == "200" {
+                    if let Some((ip, isp, hosting, country)) =
+                        crate::vpngate::parse_exit(&body) {
+                        return Ok(obj(vec![
+                            ("exit_ip", J::s(&ip)), ("exit_country", J::s(&country)),
+                            ("isp", J::s(&isp)), ("hosting", J::Bool(hosting)),
+                        ]));
+                    }
+                    if let Ok(j) = parse_json(&body) {
+                        if let Some(ip) = j.get("ip").map(|v| v.as_str()) {
+                            if !ip.is_empty() {
+                                return Ok(obj(vec![
+                                    ("exit_ip", J::s(ip)), ("exit_country", J::s("")),
+                                    ("isp", J::s("")), ("hosting", J::Bool(true)),
+                                ]));
+                            }
+                        }
+                    }
+                    let plain = body.trim();
+                    if plain.parse::<std::net::IpAddr>().is_ok() {
+                        return Ok(obj(vec![
+                            ("exit_ip", J::s(plain)), ("exit_country", J::s("")),
+                            ("isp", J::s("")), ("hosting", J::Bool(true)),
+                        ]));
+                    }
+                    attempts.push(format!("{name}: HTTP 200 but unparsable body"));
+                } else if !code.is_empty() && code != "000" {
+                    http_refused.push(format!("{name} HTTP {code}"));
+                    attempts.push(format!("{name}: HTTP {code}"));
+                } else {
+                    attempts.push(format!("{name}: curl exit {:?} {}",
+                        o.status.code(),
+                        String::from_utf8_lossy(&o.stderr).trim()));
+                }
+            }
+            Err(e) => attempts.push(format!("{name}: curl failed: {e}")),
+        }
+    }
+    if !http_refused.is_empty() {
+        return Ok(obj(vec![
+            ("exit_ip", J::s("")), ("exit_country", J::s("")),
+            ("isp", J::s("")), ("hosting", J::Bool(true)),
+            ("note", J::s(&format!(
+                "tunnel reached the internet but IP-echo services refused this exit ({}); tunnel itself works",
+                http_refused.join(", ")))),
+        ]));
+    }
+    let sb_log = std::fs::read_to_string(log_file).unwrap_or_default();
+    let tail: Vec<&str> = sb_log.lines().rev().take(3).collect();
+    Err(format!("exit test failed on all endpoints [{}] | sing-box: {}",
+        attempts.join("; "),
+        tail.into_iter().rev().collect::<Vec<_>>().join(" | ")))
 }
 
 use std::process::Stdio;
@@ -1004,6 +1127,18 @@ mod tests {
         assert_eq!(ep.get("tag").unwrap().as_str(), "out-warp1");
         assert_eq!(cfg.get("route").unwrap().get("final").unwrap().as_str(), "out-warp1");
         assert!(parse_wg_config("[Interface]\nPrivateKey = x\n").is_err());
+    }
+
+    #[test]
+    fn merge_preserves_applied_hash() {
+        // applied_hash (last config singbox was restarted with)
+        // must survive merges so sync can tell disk==merged but
+        // not-yet-applied (installer upgrade path) apart.
+        let managed = obj(vec![("applied_hash", J::s("abc123"))]);
+        let state = ob_state(vec![direct_ob()], "direct");
+        let (_, new_managed, _) = merge_config(&cfg0(), &[], &state,
+            &managed, 1000, Some((19090, "sek"))).unwrap();
+        assert_eq!(new_managed.get("applied_hash").unwrap().as_str(), "abc123");
     }
 
     #[test]

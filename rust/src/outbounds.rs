@@ -76,11 +76,161 @@ fn read_json(p: &Path) -> Option<J> {
     std::fs::read_to_string(p).ok().and_then(|s| parse_json(&s).ok())
 }
 
+/// Identity key for duplicate detection. Tor/Psiphon are single
+/// local services on one SOCKS port — only one entry of each can
+/// ever run, whatever region it claims. WireGuard types key on
+/// the profile; a warp entry with no profile is a dead legacy
+/// placeholder (127.0.0.1:1080) and keys as such.
+pub fn dup_key(o: &J) -> String {
+    let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
+    let host = o.get("host").map(|v| v.as_str()).unwrap_or("");
+    let port = o.get("port").map(|v| v.as_f64() as u64).unwrap_or(0);
+    let wg = o.get("wg_config").map(|v| v.as_str()).unwrap_or("");
+    match ty {
+        "direct" => "direct".into(),
+        "tor" | "psiphon" => ty.into(),
+        "warp" | "wireguard" | "firefox" if !wg.is_empty() =>
+            format!("wg:{}", crate::crypto::sha256_hex(wg.as_bytes())),
+        "warp" => "warp-placeholder".into(),
+        _ => format!("{ty}:{host}:{port}:{}",
+                     o.get("username").map(|v| v.as_str()).unwrap_or("")),
+    }
+}
+
+/// Remove duplicate outbounds, keeping the active one, else a
+/// healthy one, else the first. Returns (state, remap old->kept).
+/// Pure; caller persists + remaps user assignments.
+pub fn dedupe_state(mut state: J) -> (J, Vec<(String, String)>) {
+    let outs = list(&state);
+    let active = active_id(&state);
+    let mut kept: Vec<J> = Vec::new();
+    let mut remap: Vec<(String, String)> = Vec::new();
+    // Group indices by key, pick survivor per group.
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for (i, o) in outs.iter().enumerate() {
+        let k = dup_key(o);
+        match groups.iter_mut().find(|(g, _)| *g == k) {
+            Some((_, v)) => v.push(i),
+            None => groups.push((k, vec![i])),
+        }
+    }
+    let mut survivor: Vec<usize> = Vec::new();
+    for (k, idxs) in &groups {
+        if k == "warp-placeholder" {
+            // Dead legacy placeholder: dropped, assignments remap
+            // to a real warp if one exists, else direct.
+            let target = outs.iter()
+                .find(|o| o.get("type").map(|v| v.as_str()) == Some("warp")
+                          && !o.get("wg_config").map(|v| v.as_str()).unwrap_or("").is_empty())
+                .map(|o| o.get("id").map(|v| v.as_str()).unwrap_or("direct").to_string())
+                .unwrap_or_else(|| "direct".into());
+            for &i in idxs {
+                remap.push((outs[i].get("id").map(|v| v.as_str()).unwrap_or("").into(),
+                            target.clone()));
+            }
+            continue;
+        }
+        let pick = idxs.iter().copied()
+            .find(|&i| outs[i].get("id").map(|v| v.as_str()) == Some(active.as_str()))
+            .or_else(|| idxs.iter().copied()
+                .find(|&i| outs[i].get("healthy").map(|v| v.as_bool()).unwrap_or(false)))
+            .unwrap_or(idxs[0]);
+        survivor.push(pick);
+        let kept_id = outs[pick].get("id").map(|v| v.as_str()).unwrap_or("").to_string();
+        for &i in idxs {
+            if i != pick {
+                remap.push((outs[i].get("id").map(|v| v.as_str()).unwrap_or("").into(),
+                            kept_id.clone()));
+            }
+        }
+    }
+    survivor.sort_unstable();
+    for i in survivor { kept.push(outs[i].clone()); }
+    if kept.is_empty() {
+        kept.push(blank_outbound("direct", "Direct", "direct"));
+    }
+    let remap_id = |id: &str| remap.iter().find(|(a, _)| a == id)
+        .map(|(_, b)| b.clone()).unwrap_or_else(|| id.to_string());
+    let new_active = remap_id(&active);
+    let new_active = if find(&kept, &new_active).is_some() { new_active }
+        else { "direct".into() };
+    state.set("outbounds", J::Arr(kept));
+    state.set("active_id", J::s(&new_active));
+    (state, remap)
+}
+
+/// After dedupe: remap user outbound assignments + sub default so
+/// nobody points at a removed duplicate. JSON users file only;
+/// SQLite installs keep ids (survivor resolution is by remap in
+/// the log) — best effort, logged either way.
+fn remap_assignments(root: &Path, remap: &[(String, String)]) {
+    if remap.is_empty() { return; }
+    let remap_id = |id: &str| remap.iter().find(|(a, _)| a == id)
+        .map(|(_, b)| b.clone()).unwrap_or_else(|| id.to_string());
+    // sub-settings default
+    if let Some(mut s) = read_json(&sub_path(root)) {
+        let d = s.get("default_outbound_id").map(|v| v.as_str()).unwrap_or("");
+        if !d.is_empty() && remap_id(d) != d {
+            s.set("default_outbound_id", J::s(&remap_id(d)));
+            let _ = write_secret_file(&sub_path(root), &s.render());
+        }
+    }
+    // users.json (beside ui/ or inside it)
+    let base = panel_log::base_dir(root);
+    for cand in [base.join("users.json"), root.join("users.json")] {
+        let Some(mut doc) = read_json(&cand) else { continue };
+        let Some(users) = doc.get("users").map(|v| v.as_arr().to_vec()) else { continue };
+        let mut changed = false;
+        let users: Vec<J> = users.into_iter().map(|mut u| {
+            let oid = u.get("outbound_id").map(|v| v.as_str()).unwrap_or("");
+            if !oid.is_empty() && remap_id(oid) != oid {
+                u.set("outbound_id", J::s(&remap_id(oid)));
+                changed = true;
+            }
+            if let Some(extra) = u.get("sub_outbounds").map(|v| v.as_arr().to_vec()) {
+                let mut seen: Vec<String> = Vec::new();
+                for e in &extra {
+                    let id = remap_id(e.as_str());
+                    if !seen.contains(&id) { seen.push(id); }
+                }
+                let new_extra: Vec<J> = seen.iter().map(|i| J::s(i)).collect();
+                if new_extra.len() != extra.len()
+                    || new_extra.iter().zip(&extra)
+                        .any(|(a, b)| a.as_str() != b.as_str()) {
+                    u.set("sub_outbounds", J::Arr(new_extra));
+                    changed = true;
+                }
+            }
+            u
+        }).collect();
+        if changed {
+            doc.set("users", J::Arr(users));
+            let _ = write_secret_file(&cand, &doc.render());
+            panel_log::info(root, "outbound",
+                "remapped user outbound assignments after dedupe");
+        }
+        break;
+    }
+}
+
 /// Load the store, migrating legacy bridge exits + panel proxy on
 /// first run. Migration is additive and logged; legacy files stay.
+/// Duplicates (migration + manual adds) are cleaned on every load.
 pub fn load(root: &Path) -> J {
     if let Some(s) = read_json(&state_path(root)) {
-        if s.get("outbounds").is_some() { return s; }
+        if s.get("outbounds").is_some() {
+            let (deduped, remap) = dedupe_state(s);
+            if !remap.is_empty() {
+                save(root, &deduped);
+                panel_log::info(root, "outbound", &format!(
+                    "removed {} duplicate outbound(s): {}",
+                    remap.len(),
+                    remap.iter().map(|(a, b)| format!("{a}->{b}"))
+                        .collect::<Vec<_>>().join(", ")));
+                remap_assignments(root, &remap);
+            }
+            return deduped;
+        }
     }
     let mut state = default_state();
     let mut outs: Vec<J> = state.get("outbounds").unwrap().as_arr().to_vec();
@@ -139,6 +289,11 @@ pub fn load(root: &Path) -> J {
     state.set("outbounds", J::Arr(outs));
     state.set("active_id", J::s(&active));
     state.set("migrated_from", J::Arr(migrated.clone()));
+    let (state, remap) = dedupe_state(state);
+    if !remap.is_empty() {
+        panel_log::info(root, "outbound", &format!(
+            "migration dedupe removed {} duplicate(s)", remap.len()));
+    }
     save(root, &state);
     if !migrated.is_empty() {
         panel_log::info(root, "outbound", &format!(
@@ -360,6 +515,12 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
             if id_req.is_empty() {
                 // create
                 let mut o = validate(&j, None)?;
+                if let Some(dup) = outs.iter().find(|x| dup_key(x) == dup_key(&o)) {
+                    return Err((409, format!(
+                        "duplicate outbound: '{}' ({}) already exists — edit it instead of adding another",
+                        dup.get("name").map(|v| v.as_str()).unwrap_or(""),
+                        dup.get("type").map(|v| v.as_str()).unwrap_or(""))));
+                }
                 let id = new_id(o.get("name").map(|v| v.as_str()).unwrap_or(""), &outs);
                 o.set("id", J::s(&id));
                 refresh_health(root, &mut o);
@@ -379,6 +540,14 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
                 }
                 let mut o = validate(&j, Some(&outs[idx]))?;
                 o.set("id", J::s(id_req));
+                if let Some(dup) = outs.iter().enumerate()
+                    .find(|(i, x)| *i != idx && dup_key(x) == dup_key(&o))
+                    .map(|(_, x)| x) {
+                    return Err((409, format!(
+                        "duplicate outbound: '{}' ({}) already exists",
+                        dup.get("name").map(|v| v.as_str()).unwrap_or(""),
+                        dup.get("type").map(|v| v.as_str()).unwrap_or(""))));
+                }
                 refresh_health(root, &mut o);
                 panel_log::info(root, "outbound", &format!("edited '{}' id={id_req}",
                     o.get("name").map(|v| v.as_str()).unwrap_or("")));
@@ -500,9 +669,12 @@ pub fn test_one(root: &Path, id: &str) -> Result<String, (u16, String)> {
     match result {
         Ok(info) => {
             outs[idx].set("healthy", J::Bool(true));
-            outs[idx].set("last_error", J::s(""));
+            let note = info.get("note").map(|v| v.as_str()).unwrap_or("");
+            outs[idx].set("last_error", J::s(note));
             for k in ["exit_ip", "exit_country", "isp"] {
-                if let Some(v) = info.get(k) { outs[idx].set(k, v.clone()); }
+                if let Some(v) = info.get(k) {
+                    if !v.as_str().is_empty() { outs[idx].set(k, v.clone()); }
+                }
             }
             panel_log::info(root, "outbound", &format!("test '{name}' ok exit={} {}",
                 info.get("exit_ip").map(|v| v.as_str()).unwrap_or(""),
@@ -656,8 +828,10 @@ pub fn alias_uuid(user_uuid: &str, outbound_id: &str) -> String {
     format!("{}-{}-4{}-8{}-{}", &h[0..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
 }
 pub fn alias_name(user_name: &str, outbound: &J) -> String {
+    // By unique outbound id, not display name: two outbounds both
+    // named "warp" must not produce the same auth_user identity.
     format!("{}@{}", user_name,
-            slug(outbound.get("name").map(|v| v.as_str()).unwrap_or("out")))
+            outbound.get("id").map(|v| v.as_str()).unwrap_or("out"))
 }
 
 pub struct UserLink {
@@ -852,6 +1026,64 @@ mod tests {
         // psiphon region validation
         assert!(api(&root, "POST", "/api/outbounds",
             r#"{"name":"psi","type":"psiphon","region":"USA"}"#).is_err());
+        std::env::remove_var("GAK_HOME");
+    }
+
+    #[test]
+    fn dedupe_removes_duplicates_and_placeholder() {
+        // Mahdi's live state: warp placeholder + real warp,
+        // psiphon x2 (DE + any), panel proxy active, tor healthy.
+        let mk = |id: &str, name: &str, ty: &str, host: &str, port: f64,
+                  healthy: bool, wg: &str, region: &str| {
+            let mut o = blank_outbound(id, name, ty);
+            o.set("host", J::s(host));
+            o.set("port", J::Num(port));
+            o.set("healthy", J::Bool(healthy));
+            o.set("wg_config", J::s(wg));
+            o.set("region", J::s(region));
+            o
+        };
+        let state = obj(vec![
+            ("active_id", J::s("panel-proxy")),
+            ("outbounds", J::Arr(vec![
+                mk("direct", "Direct", "direct", "", 0.0, true, "", ""),
+                mk("warp", "warp", "warp", "127.0.0.1", 1080.0, false, "", ""),
+                mk("panel-proxy", "Panel proxy", "socks", "p.example.com", 1080.0, true, "", ""),
+                mk("warp-2", "warp", "warp", "", 0.0, false, "[Interface] x", ""),
+                mk("tor", "tor", "tor", "127.0.0.1", 19050.0, true, "", ""),
+                mk("ph", "ph", "psiphon", "127.0.0.1", 19081.0, false, "", "DE"),
+                mk("ps", "ps", "psiphon", "127.0.0.1", 19081.0, false, "", ""),
+            ])),
+        ]);
+        let (deduped, remap) = dedupe_state(state);
+        let ids: Vec<String> = list(&deduped).iter()
+            .map(|o| o.get("id").unwrap().as_str().to_string()).collect();
+        assert_eq!(ids, vec!["direct", "panel-proxy", "warp-2", "tor", "ph"]);
+        assert_eq!(active_id(&deduped), "panel-proxy");
+        assert!(remap.contains(&("warp".into(), "warp-2".into())));
+        assert!(remap.contains(&("ps".into(), "ph".into())));
+        // alias identity by id: same display name, different ids
+        let a = mk("warp-2", "warp", "warp", "", 0.0, false, "x", "");
+        let b = mk("warp-3", "warp", "warp", "", 0.0, false, "y", "");
+        assert_ne!(alias_name("eli", &a), alias_name("eli", &b));
+    }
+
+    #[test]
+    fn duplicate_create_rejected() {
+        let root = tmp_root("dup");
+        // Pre-seed a tor outbound (creating one would run ensure).
+        let mut tor = blank_outbound("tor", "tor", "tor");
+        tor.set("host", J::s("127.0.0.1"));
+        tor.set("port", J::Num(19050.0));
+        let mut state = default_state();
+        let mut outs = list(&state);
+        outs.push(tor);
+        state.set("outbounds", J::Arr(outs));
+        save(&root, &state);
+        let e = api(&root, "POST", "/api/outbounds",
+            r#"{"name":"tor2","type":"tor"}"#).unwrap_err();
+        assert_eq!(e.0, 409);
+        assert!(e.1.contains("duplicate"), "{}", e.1);
         std::env::remove_var("GAK_HOME");
     }
 

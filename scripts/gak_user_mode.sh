@@ -623,8 +623,17 @@ EOF
     # allocated port. sing-box running != reachable: the config port
     # MUST equal the allocation port or clients time out.
     echo "Sandbox mode: starting services now…"
-    GAK_HOME="$BASE" "$BASE/bin/grandgetta" sandbox-sync --root "$BASE/ui" || true
-    bash "$0" start || echo "WARNING: auto-start failed — run: bash $0 start ; bash $0 status ; bash $0 logs singbox" >&2
+    # Sync WITH the restart command in env, then RESTART (not
+    # start): on upgrade singbox/panel may already be running the
+    # old binary/config, and `start` would leave them untouched —
+    # alias users + traffic controller would exist on disk only.
+    GAK_HOME="$BASE" GAK_SANDBOX=1 \
+      GAK_SINGBOX_CONFIG="$BASE/etc/sing-box.json" \
+      GAK_SINGBOX_BIN="$BASE/bin/sing-box" \
+      GAK_SINGBOX_RESTART_CMD="$BASE/restart-singbox.sh" \
+      "$BASE/bin/grandgetta" sandbox-sync --root "$BASE/ui" || true
+    bash "$0" restart singbox || echo "WARNING: singbox restart failed — run: bash $0 restart singbox ; bash $0 logs singbox" >&2
+    bash "$0" restart panel || echo "WARNING: panel restart failed — run: bash $0 restart panel ; bash $0 logs panel" >&2
     bash "$0" status || true
     echo "Panel (SSH tunnel): ssh -L ${port}:127.0.0.1:${port} root@<node-host> -p <ssh-port>  then http://127.0.0.1:${port}"
     echo "Config won't connect? 1) allocation port in console Network == port in client link (GG_PORT) 2) bash $0 status 3) bash $0 logs singbox 4) re-copy link after any port change"
