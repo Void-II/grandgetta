@@ -1130,6 +1130,89 @@ pub fn parse_connections_full(payload: &J, known_users: &[String])
  out
 }
 
+/// Per-outbound attribution parse: conn_id -> (outbound_id, up,
+/// down). The matched rule ends in `route(out-<id>)` (or
+/// `route(direct)` / `route(blocked)`); the clash `chains` array
+/// (last = final outbound tag) is the fallback. Empty id =
+/// unattributed (never invented).
+pub fn parse_connections_outbounds(payload: &J)
+    -> BTreeMap<String, (String, u64, u64)> {
+ let mut out = BTreeMap::new();
+ for c in payload.get("connections").map(|v| v.as_arr()).unwrap_or(&[]) {
+ let id = c.get("id").map(|v| v.as_str()).unwrap_or("");
+ if id.is_empty() { continue; }
+ let up = c.get("upload").map(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as u64;
+ let down = c.get("download").map(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as u64;
+ let rule = c.get("rule").map(|v| v.as_str()).unwrap_or("");
+ let mut tag = rule.rsplit("route(").next()
+            .filter(|_| rule.contains("route("))
+            .map(|r| r.trim_end_matches(')').trim().to_string())
+            .unwrap_or_default();
+ if tag.is_empty() {
+ if let Some(chains) = c.get("chains") {
+ let arr = chains.as_arr();
+ if let Some(last) = arr.last() { tag = last.as_str().to_string(); }
+            }
+        }
+ let oid = if tag == "direct" { "direct".to_string() }
+            else if let Some(rest) = tag.strip_prefix("out-") {
+                rest.to_string()
+            } else { String::new() };
+ out.insert(id.to_string(), (oid, up, down));
+    }
+ out
+}
+
+/// Fold per-connection deltas into per-outbound (up, down).
+/// Pure; same counter-reset handling as fold_deltas.
+pub fn fold_outbound_deltas(prev: &BTreeMap<String, (String, u64, u64)>,
+ cur: &BTreeMap<String, (String, u64, u64)>)
+    -> BTreeMap<String, (u64, u64)> {
+ let mut per: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+ for (id, (oid, up, down)) in cur {
+ if oid.is_empty() { continue; }
+ let (pup, pdown) = prev.get(id)
+            .filter(|(po, _, _)| po == oid)
+            .map(|(_, u, d)| (*u, *d)).unwrap_or((0, 0));
+ let dup = if up >= &pup { up - pup } else { *up };
+ let ddown = if down >= &pdown { down - pdown } else { *down };
+ if dup == 0 && ddown == 0 { continue; }
+ let e = per.entry(oid.clone()).or_insert((0, 0));
+ e.0 += dup; e.1 += ddown;
+    }
+ per
+}
+
+/// Per-outbound data since panel start, from traffic-state:
+/// outbound_id -> (up, down, open_connections). Totals reset
+/// when the panel restarts (poll_traffic stamps panel_pid);
+/// bytes from connections that opened+closed between polls are
+/// in the global reconciliation, NOT attributed per outbound.
+pub fn outbound_traffic(root: &Path)
+    -> (BTreeMap<String, (u64, u64, u64)>, u64) {
+ let state = load_json(&traffic_state_path(root)).unwrap_or_else(|| obj(vec![]));
+ let mut out: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+ if let Some(J::Obj(m)) = state.get("outbound_totals") {
+ for (oid, v) in m {
+ let a = v.as_arr();
+ if a.len() >= 2 {
+ out.insert(oid.clone(), (
+ a[0].as_f64().max(0.0) as u64,
+ a[1].as_f64().max(0.0) as u64, 0));
+            }
+        }
+    }
+ if let Some(J::Obj(m)) = state.get("outbound_open") {
+ for (oid, v) in m {
+ out.entry(oid.clone()).or_insert((0, 0, 0)).2 =
+                v.as_f64().max(0.0) as u64;
+        }
+    }
+ let since = state.get("outbound_since_unix")
+        .map(|v| v.as_f64().max(0.0) as u64).unwrap_or(0);
+ (out, since)
+}
+
 /// Delta fold: given previous per-connection totals and current,
 /// return per-user (up, down) deltas + unattributed delta. Pure.
 pub fn fold_deltas(prev: &BTreeMap<String, (String, u64, u64)>,
@@ -1296,6 +1379,50 @@ pub fn poll_traffic(root: &Path) -> Result<(usize, Vec<String>), String> {
     // Persist connection baselines + unattributed totals.
  let prev_un_up = state.get("unattributed_up").map(|v| v.as_f64()).unwrap_or(0.0);
  let prev_un_down = state.get("unattributed_down").map(|v| v.as_f64()).unwrap_or(0.0);
+ // Per-outbound data (since panel start): fold connection
+ // deltas by outbound tag. Reset when panel pid changes.
+ let cur_out = parse_connections_outbounds(&payload);
+ let same_panel = state.get("panel_pid")
+        .map(|v| v.as_f64() as u32) == Some(std::process::id());
+ let mut prev_out: BTreeMap<String, (String, u64, u64)> = BTreeMap::new();
+ if same_panel {
+ if let Some(J::Obj(m)) = state.get("conns_out") {
+ for (id, v) in m {
+ let a = v.as_arr();
+ if a.len() == 3 {
+ prev_out.insert(id.clone(), (
+ a[0].as_str().to_string(),
+ a[1].as_f64().max(0.0) as u64,
+ a[2].as_f64().max(0.0) as u64));
+                }
+            }
+        }
+    }
+ let ob_deltas = fold_outbound_deltas(&prev_out, &cur_out);
+ let mut ob_totals: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+ if same_panel {
+ if let Some(J::Obj(m)) = state.get("outbound_totals") {
+ for (oid, v) in m {
+ let a = v.as_arr();
+ if a.len() >= 2 {
+ ob_totals.insert(oid.clone(), (
+ a[0].as_f64().max(0.0) as u64,
+ a[1].as_f64().max(0.0) as u64));
+                }
+            }
+        }
+    }
+ for (oid, (up, down)) in &ob_deltas {
+ let e = ob_totals.entry(oid.clone()).or_insert((0, 0));
+ e.0 += up; e.1 += down;
+    }
+ let mut ob_open: BTreeMap<String, u64> = BTreeMap::new();
+ for (oid, _, _) in cur_out.values() {
+ if !oid.is_empty() { *ob_open.entry(oid.clone()).or_insert(0) += 1; }
+    }
+ let ob_since = if same_panel {
+ state.get("outbound_since_unix").map(|v| v.as_f64()).unwrap_or(now as f64)
+    } else { now as f64 };
  let conns = J::Obj(cur.iter().map(|(id, (u, up, down))| (
  id.clone(),
  J::Arr(vec![J::s(u), J::Num(*up as f64), J::Num(*down as f64)]),
@@ -1315,6 +1442,17 @@ pub fn poll_traffic(root: &Path) -> Result<(usize, Vec<String>), String> {
         ("total_down", J::Num(payload.get("downloadTotal").map(|v| v.as_f64()).unwrap_or(0.0))),
         ("last_poll_unix", J::Num(now as f64)),
         ("last_error", J::s("")),
+        ("panel_pid", J::Num(std::process::id() as f64)),
+        ("outbound_since_unix", J::Num(ob_since)),
+        ("outbound_totals", J::Obj(ob_totals.iter().map(|(oid, (up, down))| (
+ oid.clone(), J::Arr(vec![J::Num(*up as f64), J::Num(*down as f64)]))
+            ).collect())),
+        ("outbound_open", J::Obj(ob_open.iter().map(|(oid, n)| (
+ oid.clone(), J::Num(*n as f64))).collect())),
+        ("conns_out", J::Obj(cur_out.iter().map(|(id, (oid, up, down))| (
+ id.clone(),
+ J::Arr(vec![J::s(oid), J::Num(*up as f64), J::Num(*down as f64)]),
+    )).collect())),
     ]);
  let _ = std::fs::create_dir_all(base(root).join("etc"));
  write_secret_file(&traffic_state_path(root), &new_state.render())?;
@@ -1799,6 +1937,34 @@ mod tests {
  let (_, new_managed, _) = merge_config(&cfg0(), &[], &state,
             &managed, 1000, Some((19090, "sek"))).unwrap();
  assert_eq!(new_managed.get("applied_hash").unwrap().as_str(), "abc123");
+    }
+
+    #[test]
+ fn outbound_attribution_and_fold() {
+ let payload = parse_json(r#"{"connections":[
+            {"id":"c1","upload":100,"download":1000,"rule":"auth_user=ali => route(out-tor-nl)"},
+            {"id":"c2","upload":50,"download":500,"rule":"domain_suffix=example.com => route(out-psiphon-us)"},
+            {"id":"c3","upload":10,"download":20,"rule":"auth_user=ali => route(direct)"},
+            {"id":"c4","upload":7,"download":8,"chains":["out-warp1"]},
+            {"id":"c5","upload":1,"download":2,"rule":"ip_is_private => route(blocked)"}
+        ]}"#).unwrap();
+ let cur = parse_connections_outbounds(&payload);
+ assert_eq!(cur["c1"].0, "tor-nl");
+ assert_eq!(cur["c2"].0, "psiphon-us");
+ assert_eq!(cur["c3"].0, "direct");
+ assert_eq!(cur["c4"].0, "warp1");
+ assert_eq!(cur["c5"].0, "");
+ let deltas = fold_outbound_deltas(&BTreeMap::new(), &cur);
+ assert_eq!(deltas["tor-nl"], (100, 1000));
+ assert_eq!(deltas["psiphon-us"], (50, 500));
+ // Next poll: c1 grows, c2 closed (absent), no double count.
+ let payload2 = parse_json(r#"{"connections":[
+            {"id":"c1","upload":130,"download":2000,"rule":"auth_user=ali => route(out-tor-nl)"}
+        ]}"#).unwrap();
+ let cur2 = parse_connections_outbounds(&payload2);
+ let d2 = fold_outbound_deltas(&cur, &cur2);
+ assert_eq!(d2["tor-nl"], (30, 1000));
+ assert!(!d2.contains_key("psiphon-us"));
     }
 
     #[test]

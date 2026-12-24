@@ -39,6 +39,15 @@ const I18N_FA = {
   "Detecting runtime mode…": "در حال تشخیص حالت اجرا…",
   "Light/dark theme": "تم روشن/تیره",
   "Refresh": "بازخوانی",
+  "CPU": "پردازنده",
+  "RAM": "حافظه",
+  "MB": "مگابایت",
+  "up": "فعال از",
+  "data": "داده",
+  "conn": "اتصال",
+  "Total": "مجموع",
+  "of limit": "از سقف",
+  "CPU% sampled between polls (first poll after panel start shows —); RAM = RSS. Data = clash_api bytes attributed by outbound tag since panel start (resets on panel restart); connections opening+closing between 1s polls may be missed, so idle-tunnel keepalive data is a lower bound.": "درصد پردازنده بین دو بازخوانی نمونه‌برداری می‌شود (اولین بازخوانی بعد از شروع پنل — نشان می‌دهد)؛ حافظه = RSS. داده = بایت‌های clash_api بر اساس برچسب خروجی از شروع پنل (با ری‌استارت پنل صفر می‌شود)؛ اتصال‌هایی که بین دو نمونهٔ ۱ ثانیه‌ای باز و بسته شوند ممکن است جا بیفتند، پس دادهٔ keepalive تونل بی‌کار کفِ مقدار واقعی است.",
   "Language": "زبان",
   "Everything is fine": "همه‌چیز مرتب است",
   "Loading service status…": "در حال دریافت وضعیت سرویس…",
@@ -528,6 +537,24 @@ function fmtUptime(sec) {
   if (d) return tf("{0} days and {1} hours", faNum(d), faNum(h));
   if (h) return tf("{0} hours and {1} minutes", faNum(h), faNum(m));
   return tf("{0} minutes", faNum(m));
+}
+/* Per-instance resource line: CPU% (sampled between polls),
+   RAM RSS, uptime, data since panel start, open connections. */
+function fmtMetrics(svc) {
+  const parts = [];
+  const m = svc.metrics, d = svc.data;
+  if (m) {
+    parts.push(t("CPU") + " " + (m.cpu_percent == null ? "—"
+      : faNum(m.cpu_percent) + "%"));
+    parts.push(t("RAM") + " " + faNum(m.ram_mb) + " " + t("MB"));
+    if (m.uptime_secs) parts.push(t("up") + " " + fmtUptime(m.uptime_secs));
+  }
+  if (d) {
+    parts.push(t("data") + " ↑" + fmtBytes(d.up_bytes || 0)
+      + " ↓" + fmtBytes(d.down_bytes || 0));
+    parts.push(faNum(d.open_connections || 0) + " " + t("conn"));
+  }
+  return parts.join(" · ");
 }
 let toastTimer = null;
 function toast(msg, isErr) {
@@ -1900,6 +1927,8 @@ function renderOutbounds() {
     info.append(
       element("b", o.name + " (" + o.type + ")" + (o.enabled ? "" : " — " + t("disabled"))),
       element("span", status + health + addr + region + exit + err));
+    const met = fmtMetrics(o);
+    if (met) info.append(element("span", met));
     const actions = element("div", "", "row-actions");
     const mkBtn = (label, fn, cls) => {
       const b = element("button", label, cls || "btn btn-ghost btn-sm");
@@ -2219,7 +2248,14 @@ outboundsSection(); subSettingsSection();
 /* ================= services (sandbox) ================= */
 let servicesState = null;
 let servicesResult = "";
+let servicesTimer = null;
 async function loadServices() {
+  if (!servicesTimer) {
+    servicesTimer = setInterval(() => {
+      const page = byId("page-services");
+      if (page && page.classList.contains("active")) loadServices();
+    }, 5000);
+  }
   const slot = byId("services-slot");
   if (!slot) return;
   try {
@@ -2262,6 +2298,8 @@ function renderServices() {
       svc.detail || "",
     ].filter(Boolean).join(" · ");
     info.append(element("strong", svc.name), element("small", tags));
+    const met = fmtMetrics(svc);
+    if (met) info.append(element("small", met));
     const actions = element("div", "", "row-actions");
     if (svc.controllable) {
       [["Start", "start"], ["Stop", "stop"], ["Restart", "restart"]].forEach(([label, act]) => {
@@ -2277,6 +2315,22 @@ function renderServices() {
     row.append(info, actions);
     box.append(row);
   });
+  const tot = servicesState.totals;
+  if (tot) {
+    const lim = (v, unit) => v == null ? "" : " / " + faNum(v) + " " + unit;
+    const pct = (v) => v == null ? "" : " (" + faNum(v) + "% " + t("of limit") + ")";
+    box.append(element("p",
+      t("Total") + ": " + t("CPU") + " "
+      + (tot.cpu_percent == null ? "—" : faNum(tot.cpu_percent) + "%")
+      + pct(tot.cpu_pct_of_limit)
+      + " · " + t("RAM") + " " + faNum(tot.ram_mb) + " " + t("MB")
+      + lim(tot.ram_limit_mb, t("MB")) + pct(tot.ram_pct_of_limit)
+      + " · " + t("data") + " ↑" + fmtBytes(tot.data_up_bytes || 0)
+      + " ↓" + fmtBytes(tot.data_down_bytes || 0), "hint"));
+  }
+  if (servicesState.metrics_note) {
+    box.append(element("p", t(servicesState.metrics_note), "hint"));
+  }
   const nuclear = element("div", "", "row");
   const mkNuclear = (label, act, confirmText) => {
     const b = element("button", t(label), "btn danger");

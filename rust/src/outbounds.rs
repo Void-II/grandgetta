@@ -449,11 +449,31 @@ fn public(o: &J, active: &str) -> J {
 pub fn status_json(root: &Path) -> String {
  let state = load(root);
  let active = active_id(&state);
+ let (ob_data, ob_since) = crate::sandbox::outbound_traffic(root);
+ let rows: Vec<J> = list(&state).iter().map(|o| {
+ let mut row = public(o, &active);
+ let oid = o.get("id").map(|v| v.as_str()).unwrap_or("");
+ let (up, down, open) = ob_data.get(oid).copied().unwrap_or((0, 0, 0));
+ row.set("data", obj(vec![
+            ("up_bytes", J::Num(up as f64)),
+            ("down_bytes", J::Num(down as f64)),
+            ("open_connections", J::Num(open as f64)),
+            ("since_unix", J::Num(ob_since as f64)),
+        ]));
+ if matches!(o.get("type").map(|v| v.as_str()),
+                    Some("tor") | Some("psiphon")) {
+ let inst = crate::exitsvc::instance_name(o);
+ let pid = crate::services::service_pid(root, &inst);
+ row.set("metrics", pid.map(crate::services::proc_metrics)
+                .unwrap_or(J::Null));
+        }
+ row
+    }).collect();
  obj(vec![
         ("ok", J::Bool(true)),
         ("active_id", J::s(&active)),
         ("types", J::Arr(TYPES.iter().map(|t| J::s(t)).collect())),
-        ("outbounds", J::Arr(list(&state).iter().map(|o| public(o, &active)).collect())),
+        ("outbounds", J::Arr(rows)),
         ("sandbox", J::Bool(crate::sandbox::enabled())),
     ]).render()
 }
