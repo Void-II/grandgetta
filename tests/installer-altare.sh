@@ -181,6 +181,49 @@ else
   note FAIL "psiphon seam guidance" "no psiphon line in install log"
 fi
 
+# 6b. Build-deps detection (bare sandbox has no cc -> cargo build dies
+# with "linker `cc` not found"): stub PATH + package manager, no real
+# installs. Extracts ensure_build_deps from the installer script.
+DEPS_WORK="$WORK/build-deps"; mkdir -p "$DEPS_WORK"
+BASH_BIN="$(command -v bash)"
+awk '/^# Rust source build needs/,/^# Grandgetta binary without root/' \
+  scripts/gak_user_mode.sh | sed '$d' > "$DEPS_WORK/deps.sh"
+run_deps_case() { # name with_cc opt_out
+  local dir="$DEPS_WORK/$1"; mkdir -p "$dir/bin"
+  printf '#!/bin/sh\necho 0\n' > "$dir/bin/id"
+  printf '#!/bin/sh\necho "apt-get $*" >> "%s/apt.log"\ncase "$*" in *install*) printf "#!/bin/sh\\nexit 0\\n" > "%s/bin/cc"; chmod +x "%s/bin/cc";; esac\n' \
+    "$dir" "$dir" "$dir" > "$dir/bin/apt-get"
+  [ "$2" = 1 ] && printf '#!/bin/sh\nexit 0\n' > "$dir/bin/cc"
+  chmod +x "$dir/bin/"*
+  ( PATH="$dir/bin" GAK_NO_PKG_INSTALL="$3" "$BASH_BIN" -c '. "$1"; ensure_build_deps' _ "$DEPS_WORK/deps.sh" ) \
+    > "$dir/out.log" 2>&1
+  echo $?
+}
+if [ -s "$DEPS_WORK/deps.sh" ]; then
+  RC_CC=$(run_deps_case cc-present 1 0)
+  if [ "$RC_CC" = 0 ] && [ ! -f "$DEPS_WORK/cc-present/apt.log" ]; then
+    note PASS "build deps: cc present" "no package install attempted"
+  else
+    note FAIL "build deps: cc present" "rc=$RC_CC apt.log present=$([ -f "$DEPS_WORK/cc-present/apt.log" ] && echo yes || echo no)"
+  fi
+  RC_APT=$(run_deps_case cc-missing-apt 0 0)
+  if [ "$RC_APT" = 0 ] && grep -q "apt-get update" "$DEPS_WORK/cc-missing-apt/apt.log" \
+     && grep -q "install -y -qq gcc libc6-dev" "$DEPS_WORK/cc-missing-apt/apt.log"; then
+    note PASS "build deps: cc missing + apt" "auto-installed gcc libc6-dev"
+  else
+    note FAIL "build deps: cc missing + apt" "rc=$RC_APT log=$(cat "$DEPS_WORK/cc-missing-apt/apt.log" 2>/dev/null | tr '\n' ';')"
+  fi
+  RC_OPT=$(run_deps_case cc-missing-optout 0 1)
+  if [ "$RC_OPT" != 0 ] && [ ! -f "$DEPS_WORK/cc-missing-optout/apt.log" ] \
+     && grep -q "apt-get install -y gcc libc6-dev" "$DEPS_WORK/cc-missing-optout/out.log"; then
+    note PASS "build deps: opt-out" "clear manual command, no install attempted"
+  else
+    note FAIL "build deps: opt-out" "rc=$RC_OPT out=$(tail -1 "$DEPS_WORK/cc-missing-optout/out.log" 2>/dev/null)"
+  fi
+else
+  note FAIL "build deps: extraction" "ensure_build_deps not found in scripts/gak_user_mode.sh"
+fi
+
 # 7. Counter did not move (GG_NO_TELEMETRY=1 on every run).
 COUNT_AFTER="$(counter_total || true)"
 echo "counter after: ${COUNT_AFTER:-unreadable}"

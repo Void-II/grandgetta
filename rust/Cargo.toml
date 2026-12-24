@@ -2,7 +2,7 @@
 name = "grandgetta"
 version = "1.0.9"
 edition = "2021"
-description = "Grandgetta v1.0.9.8 — fast, low-RAM Rust core (panel server + agent logic). Fully free."
+description = "Grandgetta v1.0.9.9 — fast, low-RAM Rust core (panel server + agent logic). Fully free."
 license = "GPL-3.0-or-later"
 
 # Zero dependencies on purpose: std only. Small binary, tiny RAM,

@@ -813,14 +813,35 @@ build_rust_core() { # src_dir
       log "Installing cargo (GAK_INSTALL_RUST=1) to build the Rust core…"
       pkg_install cargo || warn "cargo install failed."
     fi
+    # rustc links via a C compiler driver (cc) even for this
+    # zero-dependency crate; bare sandboxes have none and the build
+    # dies with "linker `cc` not found". Install gcc first when we
+    # can (root install; GAK_NO_PKG_INSTALL=1 opts out).
+    if command -v cargo >/dev/null 2>&1 \
+       && ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 \
+       && ! command -v clang >/dev/null 2>&1; then
+      if [ "${GAK_NO_PKG_INSTALL:-0}" = 1 ]; then
+        warn "No C compiler/linker (cc) and GAK_NO_PKG_INSTALL=1 — Rust build will fail. Manual fix: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y gcc libc6-dev (dnf: gcc glibc-devel; apk: gcc musl-dev), then re-run."
+      else
+        log "No C compiler/linker (cc) — installing gcc build deps…"
+        case "$PKG" in
+          apt) pkg_install gcc libc6-dev || warn "gcc install failed — manual fix: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y gcc libc6-dev, then re-run." ;;
+          dnf) pkg_install gcc glibc-devel || warn "gcc install failed — manual fix: dnf install -y gcc glibc-devel, then re-run." ;;
+          apk) pkg_install gcc musl-dev || warn "gcc install failed — manual fix: apk add --no-cache gcc musl-dev, then re-run." ;;
+          *)   warn "No package manager to install gcc — install a C compiler manually, then re-run." ;;
+        esac
+      fi
+    fi
     if command -v cargo >/dev/null 2>&1; then
       mkdir -p "$SHARE_DIR/rust"
       cp -a "$1/rust/Cargo.toml" "$SHARE_DIR/rust/" 2>/dev/null || true
       [ -f "$1/rust/Cargo.lock" ] && cp -a "$1/rust/Cargo.lock" "$SHARE_DIR/rust/" 2>/dev/null || true
       cp -a "$1/rust/src" "$SHARE_DIR/rust/" 2>/dev/null || true
-      (cd "$SHARE_DIR/rust" && cargo build --release >/dev/null 2>&1 \
+      _linker=""
+      command -v cc >/dev/null 2>&1 || _linker="-C linker=$(command -v gcc || command -v clang || echo cc)"
+      (cd "$SHARE_DIR/rust" && RUSTFLAGS="${RUSTFLAGS:-} $_linker" cargo build --release \
         && cp target/release/grandgetta "$SHARE_DIR/grandgetta") \
-        || warn "Rust build failed — install cargo or provide a prebuilt grandgetta binary."
+        || warn "Rust build failed (see cargo output above; missing cc? apt-get install -y gcc libc6-dev) — or provide a prebuilt grandgetta binary."
     fi
   fi
   if [ -x "$SHARE_DIR/grandgetta" ]; then

@@ -91,6 +91,71 @@ dl() { # url outfile — curl or wget, fail on HTTP error
 
 is_elf() { [ "$(head -c 3 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c" ]; }
 
+# Rust source build needs a C linker driver (`cc`): rustc links via cc
+# even though the crate has zero dependencies and no build.rs (so no
+# pkg-config/perl/etc.). Bare sandboxes (Altare Ubuntu) ship cargo via
+# rustup fine but have no gcc — the build then dies with
+# "linker `cc` not found". Detect that BEFORE building and install the
+# compiler with the system package manager when we can (root or sudo);
+# GAK_NO_PKG_INSTALL=1 opts out. Sets BUILD_DEPS_HINT to the exact
+# manual command when auto-install is impossible.
+BUILD_DEPS_HINT=""
+have_linker() { command -v cc >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1 || command -v clang >/dev/null 2>&1; }
+ensure_build_deps() {
+  have_linker && return 0
+  local sudo=""
+  if [ "$(id -u 2>/dev/null || echo 1)" != 0 ]; then
+    if command -v sudo >/dev/null 2>&1; then sudo="sudo"; else
+      BUILD_DEPS_HINT="install a C compiler as root, e.g. apt-get update && apt-get install -y gcc libc6-dev"
+      echo "No C compiler/linker (cc) and no root/sudo to install one. Manual fix: $BUILD_DEPS_HINT — then re-run." >&2
+      return 1
+    fi
+  fi
+  local mgr="" pkgs="" manual=""
+  if command -v apt-get >/dev/null 2>&1; then mgr=apt-get; pkgs="gcc libc6-dev"
+    manual="apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y gcc libc6-dev"
+  elif command -v dnf >/dev/null 2>&1; then mgr=dnf; pkgs="gcc glibc-devel"
+    manual="dnf install -y gcc glibc-devel"
+  elif command -v yum >/dev/null 2>&1; then mgr=yum; pkgs="gcc glibc-devel"
+    manual="yum install -y gcc glibc-devel"
+  elif command -v apk >/dev/null 2>&1; then mgr=apk; pkgs="gcc musl-dev"
+    manual="apk add --no-cache gcc musl-dev"
+  elif command -v pacman >/dev/null 2>&1; then mgr=pacman; pkgs="gcc"
+    manual="pacman -Sy --noconfirm --needed gcc"
+  fi
+  if [ -z "$mgr" ]; then
+    BUILD_DEPS_HINT="install a C compiler (gcc) with your package manager"
+    echo "No C compiler/linker (cc) and no known package manager (apt-get/dnf/yum/apk/pacman). Manual fix: $BUILD_DEPS_HINT — then re-run." >&2
+    return 1
+  fi
+  BUILD_DEPS_HINT="$manual"
+  if [ "${GAK_NO_PKG_INSTALL:-0}" = 1 ]; then
+    echo "No C compiler/linker (cc); package install disabled (GAK_NO_PKG_INSTALL=1). Manual fix: $manual — then re-run." >&2
+    return 1
+  fi
+  echo "No C compiler/linker (cc) — installing build deps via $mgr: $pkgs …"
+  # shellcheck disable=SC2086
+  case "$mgr" in
+    apt-get) $sudo apt-get update -qq && DEBIAN_FRONTEND=noninteractive $sudo apt-get install -y -qq $pkgs ;;
+    dnf|yum) $sudo "$mgr" install -y -q $pkgs ;;
+    apk)     $sudo apk add --no-cache -q $pkgs ;;
+    pacman)  $sudo pacman -Sy --noconfirm --needed $pkgs ;;
+  esac
+  if have_linker; then echo "Build deps installed: $(command -v cc || command -v gcc || command -v clang)"; return 0; fi
+  echo "Build-deps install via $mgr did not provide cc. Manual fix: $manual — then re-run." >&2
+  return 1
+}
+build_rust_src() { # src — cargo build with linker check; copies binary to $BASE/bin
+  ensure_build_deps || return 1
+  local linker_env=""
+  if ! command -v cc >/dev/null 2>&1; then
+    # gcc/clang present but no cc symlink: point rustc at it directly.
+    linker_env="-C linker=$(command -v gcc || command -v clang)"
+  fi
+  (cd "$1/rust" && RUSTFLAGS="${RUSTFLAGS:-} $linker_env" cargo build --release \
+     && cp target/release/grandgetta "$BASE/bin/grandgetta")
+}
+
 # Grandgetta binary without root and without assuming cargo exists.
 # Lightest first: local build -> PATH -> prebuilt release asset (arch
 # matched, ELF + version checked, sha256 if GAK_BIN_SHA256 set) ->
@@ -154,7 +219,7 @@ EOF_ASSETS
     rm -f "$_sums"
   fi
   if [ -f "$src/rust/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
-    (cd "$src/rust" && cargo build --release && cp target/release/grandgetta "$BASE/bin/grandgetta") && return 0
+    build_rust_src "$src" && return 0
   fi
   if [ "${GAK_ALLOW_GO_CORE:-0}" = 1 ] && [ -f "$src/go/go.mod" ] && command -v go >/dev/null 2>&1; then
     echo "WARNING: building the EXPERIMENTAL Go core (GAK_ALLOW_GO_CORE=1, no cargo found) — it is PANEL-ONLY: no user management, traffic accounting, backup/bootstrap/checker/agent helpers, and not a security equivalent of the Rust core. Install the Rust core for production." >&2
@@ -168,12 +233,12 @@ EOF_ASSETS
       # shellcheck disable=SC1091
       [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
       if command -v cargo >/dev/null 2>&1; then
-        (cd "$src/rust" && cargo build --release && cp target/release/grandgetta "$BASE/bin/grandgetta") && return 0
+        build_rust_src "$src" && return 0
       fi
     fi
     rm -f "$BASE/.rustup-init.sh"
   fi
-  echo "Could not get a grandgetta binary: no local build, no release asset for this arch, no cargo/go, rustup unavailable or disabled (GAK_NO_RUSTUP=1). Place a binary in $BASE/bin and re-run." >&2
+  echo "Could not get a grandgetta binary: no local build, no release asset for this arch, and the source build failed or was unavailable.${BUILD_DEPS_HINT:+ Missing build deps — manual fix: $BUILD_DEPS_HINT, then re-run.} Place a binary in $BASE/bin and re-run." >&2
   return 1
 }
 
