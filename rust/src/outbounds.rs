@@ -9,7 +9,11 @@
 //! assigned a specific outbound, and a subscription may carry extra
 //! per-outbound links (alias UUIDs, see `user_links`).
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::helpers::{obj, parse_json, write_secret_file, J};
@@ -61,6 +65,12 @@ fn blank_outbound(id: &str, name: &str, ty: &str) -> J {
         ("username", J::s("")), ("password", J::s("")),
         ("wg_config", J::s("")), ("region", J::s("")),
         ("control_port", J::Num(0.0)),
+        ("internal_port", J::Num(0.0)),
+        ("sleep_after_minutes", J::Num(match ty {
+            "psiphon" => 15.0, "tor" => 30.0, _ => 0.0 })),
+        ("sleep_state", J::s("awake")),
+        ("last_slept_at", J::Num(0.0)), ("last_woke_at", J::Num(0.0)),
+        ("wake_count", J::Num(0.0)), ("last_activity_at", J::Num(0.0)),
         ("healthy", J::Bool(ty == "direct")),
         ("last_error", J::s("")), ("exit_ip", J::s("")),
         ("exit_country", J::s("")), ("isp", J::s("")),
@@ -230,8 +240,49 @@ pub fn assign_instance_ports(outs: &mut [J]) -> bool {
             }
         }
     }
+    // Internal process ports behind the wake proxy (stable `port`
+    // stays sing-box-facing) + sleep defaults for old records.
+ for o in outs.iter_mut() {
+ let ty = o.get("type").map(|v| v.as_str()).unwrap_or("").to_string();
+ if ty != "tor" && ty != "psiphon" { continue; }
+ let stable = o.get("port").map(|v| v.as_f64() as u16).unwrap_or(0);
+ let internal = o.get("internal_port").map(|v| v.as_f64() as u16).unwrap_or(0);
+ if internal == 0 || internal == stable || used.contains(&internal) {
+ let pool: Vec<u16> = if ty == "tor" { (19610..19800).collect() }
+                else { (19710..19900).collect() };
+ let port = pool.into_iter().find(|p| !used.contains(p)).unwrap_or(0);
+ used.push(port);
+ o.set("internal_port", J::Num(port as f64));
+ changed = true;
+        } else {
+ used.push(internal);
+        }
+ if o.get("sleep_after_minutes").is_none() {
+ o.set("sleep_after_minutes",
+ J::Num(if ty == "psiphon" { 15.0 } else { 30.0 }));
+ changed = true;
+        }
+ if o.get("sleep_state").is_none() {
+ o.set("sleep_state", J::s("awake"));
+ changed = true;
+        }
+ for k in ["last_slept_at", "last_woke_at", "wake_count",
+                  "last_activity_at"] {
+ if o.get(k).is_none() { o.set(k, J::Num(0.0)); changed = true; }
+        }
+    }
  changed
 }
+
+pub fn sleep_after_minutes(o: &J) -> u64 {
+ o.get("sleep_after_minutes").map(|v| v.as_f64().max(0.0) as u64)
+        .unwrap_or(0)
+}
+pub fn sleep_state(o: &J) -> String {
+ o.get("sleep_state").map(|v| v.as_str().to_string())
+        .unwrap_or_else(|| "awake".into())
+}
+pub fn is_sleeping(o: &J) -> bool { sleep_state(o) == "sleeping" }
 
 /// After dedupe: remap user outbound assignments + sub default so
 /// nobody points at a removed duplicate. JSON users file only;
@@ -414,9 +465,19 @@ pub fn tag(o: &J) -> String {
     }
 }
 pub fn usable(o: &J) -> bool {
- o.get("enabled").map(|v| v.as_bool()).unwrap_or(false)
-        && (o.get("type").map(|v| v.as_str()) == Some("direct")
-            || o.get("healthy").map(|v| v.as_bool()).unwrap_or(false))
+ if !o.get("enabled").map(|v| v.as_bool()).unwrap_or(false) {
+ return false;
+    }
+ let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
+ if ty == "direct" || o.get("healthy").map(|v| v.as_bool()).unwrap_or(false) {
+ return true;
+    }
+    // Sleeping/waking Tor/Psiphon stay routable: sing-box points
+    // at the wake proxy, which holds the connection while the
+    // instance bootstraps and closes it (fail-closed) if wake
+    // fails. Blocking here would prevent the wake request itself.
+ matches!(ty, "tor" | "psiphon")
+        && matches!(sleep_state(o).as_str(), "sleeping" | "waking")
 }
 
 fn public(o: &J, active: &str) -> J {
@@ -464,8 +525,42 @@ pub fn status_json(root: &Path) -> String {
                     Some("tor") | Some("psiphon")) {
  let inst = crate::exitsvc::instance_name(o);
  let pid = crate::services::service_pid(root, &inst);
- row.set("metrics", pid.map(crate::services::proc_metrics)
-                .unwrap_or(J::Null));
+ row.set("metrics", if is_sleeping(o) {
+ obj(vec![("cpu_percent", J::Num(0.0)),
+                         ("ram_mb", J::Num(0.0)),
+                         ("uptime_secs", J::Num(0.0))])
+            } else {
+ pid.map(crate::services::proc_metrics).unwrap_or(J::Null)
+            });
+ let now = now_s();
+ let activity = [
+ o.get("last_activity_at").map(|v| v.as_f64() as u64).unwrap_or(0),
+ o.get("last_woke_at").map(|v| v.as_f64() as u64).unwrap_or(0),
+ wake_proxy_activity(oid),
+            ].into_iter().max().unwrap_or(0);
+ let window = sleep_after_minutes(o);
+ row.set("sleep", obj(vec![
+                ("state", J::s(&sleep_state(o))),
+                ("sleep_after_minutes", J::Num(window as f64)),
+                ("internal_port", J::Num(
+ crate::exitsvc::internal_port(o) as f64)),
+                ("proxy_open_connections",
+ J::Num(wake_proxy_open(oid) as f64)),
+                ("last_activity_at", J::Num(activity as f64)),
+                ("idle_for_secs", J::Num(
+ now.saturating_sub(activity) as f64)),
+                ("sleeps_in_secs", if window > 0
+                    && sleep_state(o) == "awake" && activity > 0 {
+ J::Num((window * 60).saturating_sub(
+ now.saturating_sub(activity)) as f64)
+                } else { J::Null }),
+                ("last_slept_at", o.get("last_slept_at")
+                    .cloned().unwrap_or(J::Num(0.0))),
+                ("last_woke_at", o.get("last_woke_at")
+                    .cloned().unwrap_or(J::Num(0.0))),
+                ("wake_count", o.get("wake_count")
+                    .cloned().unwrap_or(J::Num(0.0))),
+            ]));
         }
  row
     }).collect();
@@ -522,6 +617,13 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
  o.set("name", J::s(name));
  o.set("type", J::s(ty));
  if let Some(v) = body.get("enabled") { o.set("enabled", J::Bool(v.as_bool())); }
+ if let Some(v) = body.get("sleep_after_minutes") {
+ let m = v.as_f64();
+ if !(0.0..=1440.0).contains(&m) {
+ return Err(err("sleep_after_minutes must be 0-1440 (0 = always on)"));
+        }
+ o.set("sleep_after_minutes", J::Num(m));
+    }
  o.set("region", J::s(body.get("region").map(|v| v.as_str().trim()).unwrap_or("")));
  o.set("wg_config", J::s(&keep("wg_config")));
  o.set("username", J::s(body.get("username").map(|v| v.as_str()).unwrap_or("")));
@@ -612,10 +714,23 @@ fn spawn_ensure(root: &Path, o: &J) -> bool {
  Ok(msg) => {
  cur.set("healthy", J::Bool(true));
  cur.set("last_error", J::s(msg));
+ cur.set("sleep_state", J::s("awake"));
+ cur.set("last_woke_at", J::Num(now_s() as f64));
+ cur.set("last_activity_at", J::Num(now_s() as f64));
                         }
  Err(e) => {
  cur.set("healthy", J::Bool(false));
  cur.set("last_error", J::s(e));
+                            // Sleep-enabled: back to sleeping so the
+                            // next request retries the wake; held
+                            // connections close fail-closed.
+                            // Always-on: stay "awake" for self-heal.
+ if sleep_after_minutes(cur) > 0 {
+ cur.set("sleep_state", J::s("sleeping"));
+ cur.set("last_slept_at", J::Num(now_s() as f64));
+                            } else {
+ cur.set("sleep_state", J::s("awake"));
+                            }
                         }
                     }
  state.set("outbounds", J::Arr(outs));
@@ -643,6 +758,426 @@ fn spawn_ensure(root: &Path, o: &J) -> bool {
  true
 }
 
+// ---------------- idle sleep + wake-on-demand ----------------
+//
+// The stable outbound port (sing-box-facing) is held by a tiny
+// panel wake proxy; the Tor/Psiphon process binds internal_port.
+// Sleeping = process stopped, proxy listening. First connection
+// triggers bootstrap and is HELD (not refused) until the SOCKS
+// listener answers, then forwarded. Wake failure closes held
+// connections: fail-closed, never a direct fallback. Note the
+// honest latency bound: the first request waits out bootstrap
+// (Tor ~10-60s, Psiphon up to ~3min); clients with shorter
+// timeouts may give up and need a retry, by then it is awake.
+
+pub struct WakeProxy {
+    root: PathBuf,
+    id: String,
+    stable_port: u16,
+    open: AtomicUsize,
+    last_activity: AtomicU64,
+    stop: AtomicBool,
+}
+static WAKE_PROXIES: Mutex<Option<HashMap<String, Arc<WakeProxy>>>> =
+    Mutex::new(None);
+static IDLE_MONITOR: AtomicBool = AtomicBool::new(false);
+static TRAFFIC_SEEN: Mutex<Option<HashMap<String, (u64, u64)>>> =
+    Mutex::new(None);
+
+fn wake_timeout_secs(ty: &str) -> u64 {
+    std::env::var("GAK_WAKE_TIMEOUT_SECS").ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(if ty == "psiphon" { 200 } else { 140 })
+}
+pub fn wake_proxy_open(id: &str) -> usize {
+    WAKE_PROXIES.lock().unwrap().as_ref()
+        .and_then(|m| m.get(id)).map(|p| p.open.load(Ordering::Relaxed))
+        .unwrap_or(0)
+}
+fn wake_proxy_activity(id: &str) -> u64 {
+    WAKE_PROXIES.lock().unwrap().as_ref()
+        .and_then(|m| m.get(id))
+        .map(|p| p.last_activity.load(Ordering::Relaxed)).unwrap_or(0)
+}
+pub fn stop_wake_proxy(id: &str) {
+    if let Some(m) = WAKE_PROXIES.lock().unwrap().as_mut() {
+        if let Some(p) = m.remove(id) {
+            p.stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+pub fn stop_all_wake_proxies() {
+    if let Some(m) = WAKE_PROXIES.lock().unwrap().as_mut() {
+        for (_, p) in m.drain() { p.stop.store(true, Ordering::Relaxed); }
+    }
+}
+
+/// Caller holds OP_LOCK (or is startup). Idempotent per id+port.
+pub fn ensure_wake_proxy(root: &Path, o: &J) -> bool {
+    let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
+    if !matches!(ty, "tor" | "psiphon") { return false; }
+    if !o.get("enabled").map(|v| v.as_bool()).unwrap_or(false) {
+        return false;
+    }
+    let id = o.get("id").map(|v| v.as_str()).unwrap_or("").to_string();
+    let stable = o.get("port").map(|v| v.as_f64() as u16).unwrap_or(0);
+    if id.is_empty() || stable == 0 { return false; }
+    {
+        let map = WAKE_PROXIES.lock().unwrap();
+        if let Some(p) = map.as_ref().and_then(|m| m.get(&id)) {
+            if p.stable_port == stable && !p.stop.load(Ordering::Relaxed) {
+                return true;
+            }
+        }
+    }
+    stop_wake_proxy(&id);
+    let listener = match TcpListener::bind(("127.0.0.1", stable)) {
+        Ok(l) => l,
+        Err(first) => {
+            // Upgrade path: pre-sleep instance process still holds
+            // the stable port. Stop it, take the port, and (unless
+            // sleeping) restart it on its internal port via ensure.
+            if crate::exitsvc::running_outbound(root, o) {
+                panel_log::info(root, ty, &format!(
+                    "wake proxy taking stable port {stable} from running '{}' (restarting on internal port)",
+                    o.get("name").map(|v| v.as_str()).unwrap_or(&id)));
+                crate::exitsvc::stop_outbound(root, o);
+                std::thread::sleep(Duration::from_millis(300));
+                match TcpListener::bind(("127.0.0.1", stable)) {
+                    Ok(l) => {
+                        if !is_sleeping(o)
+                            && !crate::services::is_stopped(root,
+                                &crate::exitsvc::instance_name(o)) {
+                            spawn_ensure(root, o);
+                        }
+                        l
+                    }
+                    Err(e) => {
+                        panel_log::error(root, ty, &format!(
+                            "wake proxy bind 127.0.0.1:{stable} failed: {e}"));
+                        return false;
+                    }
+                }
+            } else {
+                panel_log::error(root, ty, &format!(
+                    "wake proxy bind 127.0.0.1:{stable} failed: {first}"));
+                return false;
+            }
+        }
+    };
+    let _ = listener.set_nonblocking(true);
+    let proxy = Arc::new(WakeProxy {
+        root: root.to_path_buf(), id: id.clone(), stable_port: stable,
+        open: AtomicUsize::new(0),
+        last_activity: AtomicU64::new(0),
+        stop: AtomicBool::new(false),
+    });
+    WAKE_PROXIES.lock().unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(id.clone(), proxy.clone());
+    panel_log::info(root, ty, &format!(
+        "wake proxy listening on 127.0.0.1:{stable} for '{}' (internal {})",
+        o.get("name").map(|v| v.as_str()).unwrap_or(&id),
+        crate::exitsvc::internal_port(o)));
+    std::thread::spawn(move || loop {
+        if proxy.stop.load(Ordering::Relaxed) { break; }
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let p = proxy.clone();
+                std::thread::spawn(move || handle_wake_conn(p, stream));
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
+        }
+    });
+    true
+}
+
+fn set_sleep_fields(root: &Path, id: &str, state: &str,
+                    reason: &str, count_wake: bool) {
+    // Caller holds OP_LOCK.
+    let mut st = load(root);
+    let mut outs = list(&st);
+    if let Some(o) = outs.iter_mut().find(|x|
+        x.get("id").map(|v| v.as_str()) == Some(id)) {
+        o.set("sleep_state", J::s(state));
+        if state == "sleeping" {
+            o.set("healthy", J::Bool(false));
+            o.set("last_error", J::s("sleeping — wakes on request"));
+            o.set("last_slept_at", J::Num(now_s() as f64));
+        }
+        if state == "waking" {
+            o.set("healthy", J::Bool(false));
+            o.set("last_error", J::s(&format!(
+                "waking ({reason}) — first request waits for bootstrap")));
+            if count_wake {
+                let c = o.get("wake_count").map(|v| v.as_f64()).unwrap_or(0.0);
+                o.set("wake_count", J::Num(c + 1.0));
+            }
+        }
+        st.set("outbounds", J::Arr(outs));
+        save(root, &st);
+    }
+}
+
+/// Trigger a wake if sleeping/down. Caller holds OP_LOCK.
+/// Returns true if a wake is now in flight or already was.
+fn trigger_wake_locked(root: &Path, id: &str, reason: &str) -> bool {
+    let st = load(root);
+    let outs = list(&st);
+    let Some(o) = outs.iter().find(|x|
+        x.get("id").map(|v| v.as_str()) == Some(id)).cloned()
+        else { return false };
+    if !o.get("enabled").map(|v| v.as_bool()).unwrap_or(false) {
+        return false;
+    }
+    if crate::services::is_stopped(root,
+        &crate::exitsvc::instance_name(&o)) {
+        return false;
+    }
+    let already = ENSURE_INFLIGHT.lock().unwrap().contains(&id.to_string());
+    if sleep_state(&o) != "waking" {
+        set_sleep_fields(root, id, "waking", reason, true);
+        panel_log::info(root, o.get("type").map(|v| v.as_str()).unwrap_or(""),
+            &format!("waking '{}' ({reason})",
+                o.get("name").map(|v| v.as_str()).unwrap_or(id)));
+    }
+    if !already { spawn_ensure(root, &o); }
+    true
+}
+
+fn handle_wake_conn(proxy: Arc<WakeProxy>, mut client: TcpStream) {
+    proxy.open.fetch_add(1, Ordering::Relaxed);
+    proxy.last_activity.store(now_s(), Ordering::Relaxed);
+    let _ = client.set_nodelay(true);
+    let root = proxy.root.clone();
+    let id = proxy.id.clone();
+    let mut upstream: Option<TcpStream> = None;
+    let mut attempted_wake = false;
+    let mut ty = String::new();
+    // Resolve type once for the hold deadline.
+    {
+        let st = load(&root);
+        if let Some(o) = find(&list(&st), &id) {
+            ty = o.get("type").map(|v| v.as_str()).unwrap_or("").to_string();
+        }
+    }
+    let deadline = Instant::now()
+        + Duration::from_secs(wake_timeout_secs(&ty));
+    while Instant::now() < deadline {
+        if proxy.stop.load(Ordering::Relaxed) { break; }
+        let (internal, enabled, stopped, state) = {
+            let st = load(&root);
+            match find(&list(&st), &id) {
+                Some(o) => (crate::exitsvc::internal_port(o),
+                    o.get("enabled").map(|v| v.as_bool()).unwrap_or(false),
+                    crate::services::is_stopped(&root,
+                        &crate::exitsvc::instance_name(o)),
+                    sleep_state(o)),
+                None => (0, false, true, String::new()),
+            }
+        };
+        if !enabled || stopped || internal == 0 { break; }
+        match TcpStream::connect_timeout(
+            &format!("127.0.0.1:{internal}").parse().unwrap(),
+            Duration::from_millis(700)) {
+            Ok(s) => { upstream = Some(s); break; }
+            Err(_) => {
+                let inflight = ENSURE_INFLIGHT.lock().unwrap()
+                    .contains(&id);
+                if attempted_wake && !inflight && state == "sleeping" {
+                    // Wake already tried and failed: close held
+                    // connection, fail-closed with error in row.
+                    panel_log::error(&root, &ty, &format!(
+                        "wake failed for '{id}'; closing held connection (fail-closed)"));
+                    break;
+                }
+                if !inflight {
+                    let _guard = OP_LOCK.lock().unwrap();
+                    if trigger_wake_locked(&root, &id, "request") {
+                        attempted_wake = true;
+                    } else { break; }
+                } else {
+                    attempted_wake = true;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+    if let Some(mut up) = upstream {
+        let _ = up.set_nodelay(true);
+        proxy.last_activity.store(now_s(), Ordering::Relaxed);
+        if let (Ok(mut c2), Ok(mut u2)) =
+            (client.try_clone(), up.try_clone()) {
+            let p2 = proxy.clone();
+            std::thread::spawn(move || {
+                copy_activity(&mut c2, &mut u2, &p2);
+                let _ = u2.shutdown(std::net::Shutdown::Write);
+            });
+        }
+        copy_activity(&mut up, &mut client, &proxy);
+        let _ = client.shutdown(std::net::Shutdown::Write);
+    }
+    proxy.open.fetch_sub(1, Ordering::Relaxed);
+    proxy.last_activity.store(now_s(), Ordering::Relaxed);
+}
+
+fn copy_activity(from: &mut TcpStream, to: &mut TcpStream,
+                 proxy: &WakeProxy) {
+    let mut buf = [0u8; 16384];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                proxy.last_activity.store(now_s(), Ordering::Relaxed);
+                if to.write_all(&buf[..n]).is_err() { break; }
+            }
+        }
+    }
+}
+
+/// Sleep one instance now. Caller holds OP_LOCK.
+pub fn sleep_now_locked(root: &Path, id: &str, reason: &str)
+    -> Result<String, (u16, String)> {
+    let st = load(root);
+    let outs = list(&st);
+    let o = find(&outs, id).cloned()
+        .ok_or((404u16, "no such outbound id".to_string()))?;
+    let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
+    if !matches!(ty, "tor" | "psiphon") {
+        return Err((400, "only Tor/Psiphon instances can sleep".into()));
+    }
+    if wake_proxy_open(id) > 0 {
+        return Err((409, format!(
+            "'{}' has open connections; not sleeping",
+            o.get("name").map(|v| v.as_str()).unwrap_or(id))));
+    }
+    ensure_wake_proxy(root, &o);
+    crate::exitsvc::stop_outbound(root, &o);
+    set_sleep_fields(root, id, "sleeping", reason, false);
+    panel_log::info(root, ty, &format!("'{}' sleeping ({reason}); wake proxy holds port {}",
+        o.get("name").map(|v| v.as_str()).unwrap_or(id),
+        o.get("port").map(|v| v.as_f64() as u16).unwrap_or(0)));
+    Ok(format!("{} sleeping", o.get("name").map(|v| v.as_str()).unwrap_or(id)))
+}
+/// Wake one instance now. Caller holds OP_LOCK.
+pub fn wake_now_locked(root: &Path, id: &str, reason: &str)
+    -> Result<String, (u16, String)> {
+    let st = load(root);
+    let outs = list(&st);
+    let o = find(&outs, id).cloned()
+        .ok_or((404u16, "no such outbound id".to_string()))?;
+    if !matches!(o.get("type").map(|v| v.as_str()),
+                 Some("tor") | Some("psiphon")) {
+        return Err((400, "only Tor/Psiphon instances sleep/wake".into()));
+    }
+    ensure_wake_proxy(root, &o);
+    if crate::exitsvc::running_outbound(root, &o)
+        && o.get("healthy").map(|v| v.as_bool()).unwrap_or(false) {
+        return Ok(format!("{} already awake",
+            o.get("name").map(|v| v.as_str()).unwrap_or(id)));
+    }
+    if trigger_wake_locked(root, id, reason) {
+        Ok(format!("{} waking ({reason})",
+            o.get("name").map(|v| v.as_str()).unwrap_or(id)))
+    } else {
+        Err((409, "instance disabled or stopped-flag set; press Start first".into()))
+    }
+}
+
+pub fn sleep_service(root: &Path, id: &str)
+    -> Result<String, (u16, String)> {
+    let _guard = OP_LOCK.lock().unwrap();
+    sleep_now_locked(root, id, "manual")
+}
+pub fn wake_service(root: &Path, id: &str)
+    -> Result<String, (u16, String)> {
+    let _guard = OP_LOCK.lock().unwrap();
+    wake_now_locked(root, id, "manual")
+}
+
+/// Pure idle decision (unit-tested): sleep when enabled, window
+/// set, awake, no open connections, idle for the full window.
+pub fn should_sleep(sleep_after_min: u64, state: &str, open: u64,
+                    last_activity: u64, now: u64) -> bool {
+    sleep_after_min > 0 && state == "awake" && open == 0
+        && last_activity > 0
+        && now.saturating_sub(last_activity) >= sleep_after_min * 60
+}
+
+fn idle_tick(root: &Path) {
+    if crate::services::is_stopped(root, "all") { return; }
+    let (ob_data, _) = crate::sandbox::outbound_traffic(root);
+    let now = now_s();
+    let _guard = OP_LOCK.lock().unwrap();
+    let st = load(root);
+    let outs = list(&st);
+    for o in &outs {
+        let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
+        if !matches!(ty, "tor" | "psiphon") { continue; }
+        if !o.get("enabled").map(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        ensure_wake_proxy(root, o);
+        let id = o.get("id").map(|v| v.as_str()).unwrap_or("");
+        let window = sleep_after_minutes(o);
+        if window == 0 || sleep_state(o) != "awake" { continue; }
+        if !crate::exitsvc::running_outbound(root, o) { continue; }
+        let (up, down, clash_open) =
+            ob_data.get(id).copied().unwrap_or((0, 0, 0));
+        let total = up + down;
+        let traffic_activity = {
+            let mut map = TRAFFIC_SEEN.lock().unwrap();
+            let map = map.get_or_insert_with(HashMap::new);
+            match map.get(id) {
+                Some(&(prev_total, last_change)) => {
+                    if total != prev_total {
+                        map.insert(id.to_string(), (total, now));
+                        now
+                    } else { last_change }
+                }
+                None => {
+                        let seed = o.get("last_activity_at")
+                            .map(|v| v.as_f64() as u64).unwrap_or(0);
+                        let seed = if seed > 0 { seed } else { now };
+                        map.insert(id.to_string(), (total, seed));
+                        seed
+                    }
+            }
+        };
+        let activity = [
+            o.get("last_activity_at").map(|v| v.as_f64() as u64).unwrap_or(0),
+            o.get("last_woke_at").map(|v| v.as_f64() as u64).unwrap_or(0),
+            wake_proxy_activity(id),
+            traffic_activity,
+        ].into_iter().max().unwrap_or(0);
+        let open = wake_proxy_open(id) as u64 + clash_open;
+        if should_sleep(window, &sleep_state(o), open, activity, now) {
+            let _ = sleep_now_locked(root, id, "idle");
+        }
+    }
+}
+
+/// Panel-startup: wake proxies for every enabled instance
+/// (sleeping ones stay down), idle monitor thread once.
+pub fn wake_background(root: PathBuf) {
+    {
+        let _guard = OP_LOCK.lock().unwrap();
+        let st = load(&root);
+        for o in &list(&st) { ensure_wake_proxy(&root, o); }
+    }
+    if IDLE_MONITOR.swap(true, Ordering::Relaxed) { return; }
+    std::thread::spawn(move || loop {
+        let poll: u64 = std::env::var("GAK_IDLE_POLL_SECS").ok()
+            .and_then(|v| v.parse().ok()).unwrap_or(15).clamp(1, 300);
+        std::thread::sleep(Duration::from_secs(poll));
+        idle_tick(&root);
+    });
+}
+
+
 /// Autostart / self-heal: every ENABLED tor/psiphon instance must
 /// be running without anyone clicking Test — after panel start,
 /// reinstall, sandbox restart, or the process dying. `force`
@@ -661,6 +1196,9 @@ pub fn autostart_services(root: &Path, force: bool) {
  let ty = o.get("type").map(|v| v.as_str()).unwrap_or("").to_string();
  if !matches!(ty.as_str(), "tor" | "psiphon") { continue; }
  if !o.get("enabled").map(|v| v.as_bool()).unwrap_or(false) { continue; }
+ ensure_wake_proxy(root, o);
+        // Sleeping instances stay down; wake proxy wakes on request.
+ if is_sleeping(o) { continue; }
         // Nuclear/per-service stop: never resurrect until Start.
  if crate::services::is_stopped(root,
             &crate::exitsvc::instance_name(o)) { continue; }
@@ -737,10 +1275,16 @@ fn refresh_health(root: &Path, o: &mut J) {
             }
         }
         "tor" | "psiphon" => {
+ ensure_wake_proxy(root, o);
+ if is_sleeping(o) {
+ o.set("healthy", J::Bool(false));
+ o.set("last_error", J::s("sleeping — wakes on request"));
+            } else {
  o.set("healthy", J::Bool(false));
  o.set("last_error", J::s(
-                "bootstrapping\u{2026} (Test waits for a verdict)"));
+                    "bootstrapping\u{2026} (Test waits for a verdict)"));
  spawn_ensure(root, o);
+            }
         }
         _ => {
  let host = o.get("host").map(|v| v.as_str()).unwrap_or("").to_string();
@@ -833,9 +1377,14 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
  if new_ty != old_ty || !new_en
                         || crate::exitsvc::instance_name(&old)
                            != crate::exitsvc::instance_name(&outs[idx]) {
+ stop_wake_proxy(id_req);
  crate::exitsvc::stop_outbound(root, &old);
                     }
                 }
+ if sleep_after_minutes(&outs[idx]) == 0 && is_sleeping(&outs[idx]) {
+                // Always-on pin: wake now.
+ outs[idx].set("sleep_state", J::s("awake"));
+            }
  state.set("outbounds", J::Arr(outs.clone()));
  save(root, &state);
  let mut o = outs[idx].clone();
@@ -859,6 +1408,7 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
                 .find(|o| o.get("id").map(|v| v.as_str()) == Some(id)).cloned() {
  if matches!(victim.get("type").map(|v| v.as_str()),
  Some("tor") | Some("psiphon")) {
+ stop_wake_proxy(id);
  crate::exitsvc::stop_outbound(root, &victim);
                 }
             }
@@ -886,6 +1436,7 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
  else if matches!(outs[idx].get("type").map(|v| v.as_str()),
  Some("tor") | Some("psiphon")) {
  let victim = outs[idx].clone();
+ stop_wake_proxy(id);
  crate::exitsvc::stop_outbound(root, &victim);
  outs[idx].set("healthy", J::Bool(false));
  outs[idx].set("last_error", J::s("disabled"));
@@ -941,6 +1492,18 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
  panel_log::info(root, "outbound", &msg);
  Ok(status_json(root))
         }
+        ("POST", "/api/outbounds/sleep") => {
+ let j = parse(body)?;
+ let id = j.get("id").map(|v| v.as_str().trim()).unwrap_or("");
+ sleep_now_locked(root, id, "manual")?;
+ Ok(status_json(root))
+        }
+        ("POST", "/api/outbounds/wake") => {
+ let j = parse(body)?;
+ let id = j.get("id").map(|v| v.as_str().trim()).unwrap_or("");
+ wake_now_locked(root, id, "manual")?;
+ Ok(status_json(root))
+        }
         ("POST", "/api/outbounds/test") => {
  let j = parse(body)?;
  let id = j.get("id").map(|v| v.as_str().trim()).unwrap_or("");
@@ -979,10 +1542,22 @@ pub fn test_one(root: &Path, id: &str) -> Result<String, (u16, String)> {
  let ty = outs[idx].get("type").map(|v| v.as_str()).unwrap_or("").to_string();
  let name = outs[idx].get("name").map(|v| v.as_str()).unwrap_or("").to_string();
     // Service-backed exits must be running before the exit test.
+    // Test is an explicit action: it wakes a sleeping instance.
  if ty == "tor" || ty == "psiphon" {
+ ensure_wake_proxy(root, &outs[idx]);
+ if is_sleeping(&outs[idx]) {
+ let _ = wake_now_locked(root, id, "test");
+            // wake_now spawns ensure in background; the direct
+            // ensure below waits on the same bootstrap.
+            let st2 = load(root);
+            outs = list(&st2);
+        }
  if let Err(e) = crate::exitsvc::ensure(root, &outs[idx]) {
  outs[idx].set("healthy", J::Bool(false));
  outs[idx].set("last_error", J::s(&e));
+ if sleep_after_minutes(&outs[idx]) > 0 {
+ outs[idx].set("sleep_state", J::s("sleeping"));
+            }
  outs[idx].set("last_test_at", J::Num(now_s() as f64));
  state.set("outbounds", J::Arr(outs));
  save(root, &state);
@@ -1007,6 +1582,11 @@ pub fn test_one(root: &Path, id: &str) -> Result<String, (u16, String)> {
  match result {
  Ok(info) => {
  outs[idx].set("healthy", J::Bool(true));
+ if ty == "tor" || ty == "psiphon" {
+ outs[idx].set("sleep_state", J::s("awake"));
+ outs[idx].set("last_woke_at", J::Num(now_s() as f64));
+ outs[idx].set("last_activity_at", J::Num(now_s() as f64));
+        }
  let note = info.get("note").map(|v| v.as_str()).unwrap_or("");
  outs[idx].set("last_error", J::s(note));
  for k in ["exit_ip", "exit_country", "isp"] {
@@ -2354,5 +2934,57 @@ mod tests {
             &format!(r#"{{"mode":"merge","backup":{bad}}}"#)).unwrap();
         assert!(out.contains("Bad WG"), "{out}");
         std::env::remove_var("GAK_HOME");
+    }
+
+    #[test]
+    fn idle_sleep_decision() {
+        // Window elapsed, awake, no connections -> sleep.
+        assert!(should_sleep(15, "awake", 0, 1000, 1000 + 15 * 60));
+        // Not yet idle long enough.
+        assert!(!should_sleep(15, "awake", 0, 1000, 1000 + 14 * 60));
+        // Open connections block sleep.
+        assert!(!should_sleep(15, "awake", 1, 1000, 1000 + 3600));
+        // Always-on pin (0) never sleeps.
+        assert!(!should_sleep(0, "awake", 0, 1000, 1000 + 86400));
+        // Already sleeping/waking: no re-sleep.
+        assert!(!should_sleep(15, "sleeping", 0, 1000, 1000 + 3600));
+        assert!(!should_sleep(15, "waking", 0, 1000, 1000 + 3600));
+        // Unknown activity never sleeps blind.
+        assert!(!should_sleep(15, "awake", 0, 0, 1000 + 3600));
+    }
+
+    #[test]
+    fn sleep_migration_defaults_and_internal_ports() {
+        let mk = |id: &str, ty: &str, port: f64| obj(vec![
+            ("id", J::s(id)), ("name", J::s(id)), ("type", J::s(ty)),
+            ("enabled", J::Bool(true)), ("port", J::Num(port))]);
+        let mut outs = vec![mk("tor", "tor", 19050.0),
+                            mk("ph", "psiphon", 19081.0)];
+        assert!(assign_instance_ports(&mut outs));
+        // Stable ports unchanged (sing-box/sub links untouched),
+        // internal ports allocated distinct from stable/control.
+        assert_eq!(outs[0].get("port").unwrap().as_f64(), 19050.0);
+        assert_eq!(outs[1].get("port").unwrap().as_f64(), 19081.0);
+        let ti = crate::exitsvc::internal_port(&outs[0]);
+        let pi = crate::exitsvc::internal_port(&outs[1]);
+        assert!(ti > 0 && ti != 19050 && ti != 19051);
+        assert!(pi > 0 && pi != 19081 && pi != ti);
+        // Defaults: psiphon 15, tor 30; state awake.
+        assert_eq!(sleep_after_minutes(&outs[0]), 30);
+        assert_eq!(sleep_after_minutes(&outs[1]), 15);
+        assert_eq!(sleep_state(&outs[0]), "awake");
+        // Explicit always-on (0) is preserved, not re-defaulted.
+        outs[1].set("sleep_after_minutes", J::Num(0.0));
+        assign_instance_ports(&mut outs);
+        assert_eq!(sleep_after_minutes(&outs[1]), 0);
+        // Sleeping stays routable (wake proxy); unhealthy awake
+        // stays blocked (fail-closed).
+        outs[0].set("healthy", J::Bool(false));
+        outs[0].set("sleep_state", J::s("sleeping"));
+        assert!(usable(&outs[0]));
+        outs[0].set("sleep_state", J::s("waking"));
+        assert!(usable(&outs[0]));
+        outs[0].set("sleep_state", J::s("awake"));
+        assert!(!usable(&outs[0]));
     }
 }

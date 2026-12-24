@@ -1947,6 +1947,17 @@ function renderOutbounds() {
       element("span", status + health + addr + region + exit + err));
     const met = fmtMetrics(o);
     if (met) info.append(element("span", met));
+    if ((o.type === "tor" || o.type === "psiphon") && o.sleep) {
+      const sl = o.sleep;
+      const parts = [t("sleep") + ": " + t(sl.state),
+        sl.sleep_after_minutes
+          ? tf("after {0} min idle", faNum(sl.sleep_after_minutes))
+          : t("always on")];
+      if (sl.state === "awake" && sl.sleeps_in_secs != null)
+        parts.push(tf("sleeps in {0}", fmtUptime(sl.sleeps_in_secs)));
+      if (sl.wake_count) parts.push(tf("wakes {0}", faNum(sl.wake_count)));
+      info.append(element("span", parts.join(" · ")));
+    }
     const actions = element("div", "", "row-actions");
     const mkBtn = (label, fn, cls) => {
       const b = element("button", label, cls || "btn btn-ghost btn-sm");
@@ -1965,6 +1976,12 @@ function renderOutbounds() {
       await obPost("/api/outbounds/test", { id: o.id });
       toast(t("Exit test passed."));
     }));
+    if (o.type === "tor" || o.type === "psiphon") {
+      const sleeping = o.sleep && o.sleep.state === "sleeping";
+      actions.append(mkBtn(sleeping ? t("Wake now") : t("Sleep now"),
+        () => obPost(sleeping ? "/api/outbounds/wake" : "/api/outbounds/sleep",
+          { id: o.id })));
+    }
     if (o.type === "tor") actions.append(mkBtn(t("New circuit"), async () => {
       await obPost("/api/outbounds/tor-newnym", { id: o.id });
       toast(t("Fresh Tor circuits requested. New connections use them; give it a few seconds."));
@@ -2008,10 +2025,11 @@ function renderOutbounds() {
     obField(t("Username"), mkInput("ob-username", "")),
     obField(t("Password"), mkInput("ob-password", "", "password")),
     obField(t("Region (Psiphon/Tor, e.g. DE; empty = any)"), mkInput("ob-region", "DE")),
+    obField(t("Sleep after idle minutes (Tor/Psiphon; 0 = always on)"), mkInput("ob-sleep", "15", "number")),
     obField(t("WireGuard config (WARP/Firefox/WireGuard)"), wg),
   );
   const hint = element("p", t(
-    "Psiphon: binary downloads automatically, region selectable, tunnel health is a real SOCKS CONNECT. Tor: auto-installed via apt when missing (exit country selectable — pinning a country is the biggest Tor slowdown; empty region = fastest. Use New circuit to rotate a slow circuit). WARP: Auto-register or paste a WireGuard config — location is automatic (nearest Cloudflare PoP, not selectable); use Psiphon region / Tor country / SOCKS / HTTP for location choice. Saving a Tor/Psiphon outbound starts it; Psiphon bootstrap can take up to ~3 min. WireGuard/WARP/Firefox: paste the whole .conf file — keys must be 44-char base64 ending in '=' (only the value after 'PrivateKey =', no quotes); WireGuard needs UDP egress from the sandbox, Test proves it (handshake timeout = UDP blocked). Multiple Tor/Psiphon outbounds are allowed — one per exit country/region (Tor DE + Tor NL + Psiphon US…), each its own process with its own port; each extra instance costs RAM and bootstrap time on the sandbox."), "hint");
+    "Psiphon: binary downloads automatically, region selectable, tunnel health is a real SOCKS CONNECT. Tor: auto-installed via apt when missing (exit country selectable — pinning a country is the biggest Tor slowdown; empty region = fastest. Use New circuit to rotate a slow circuit). WARP: Auto-register or paste a WireGuard config — location is automatic (nearest Cloudflare PoP, not selectable); use Psiphon region / Tor country / SOCKS / HTTP for location choice. Saving a Tor/Psiphon outbound starts it; Psiphon bootstrap can take up to ~3 min. WireGuard/WARP/Firefox: paste the whole .conf file — keys must be 44-char base64 ending in '=' (only the value after 'PrivateKey =', no quotes); WireGuard needs UDP egress from the sandbox, Test proves it (handshake timeout = UDP blocked). Multiple Tor/Psiphon outbounds are allowed — one per exit country/region (Tor DE + Tor NL + Psiphon US…), each its own process with its own port; each extra instance costs RAM and bootstrap time on the sandbox. Tor/Psiphon sleep when idle (Psiphon 15 min, Tor 30 min default; 0 = always on): the process stops, a wake proxy holds the port, and the first request directed to it wakes it and waits for bootstrap — Psiphon wake can take up to ~3 min, so a client with a short timeout may need one retry."), "hint");
   const actions = element("div", "", "row");
   const save = element("button", t("Save outbound"), "btn btn-primary");
   save.type = "button";
@@ -2027,6 +2045,8 @@ function renderOutbounds() {
         username: f["ob-username"].value,
         password: f["ob-password"].value,
         region: f["ob-region"].value.trim(),
+        sleep_after_minutes: f["ob-sleep"].value === "" ? undefined
+          : Number(f["ob-sleep"].value),
         wg_config: wg.value.trim(),
       });
       toast(t("Outbound saved."));
@@ -2137,6 +2157,8 @@ function renderOutbounds() {
     f["ob-host"].value = o.host || "";
     f["ob-port"].value = o.port || "";
     f["ob-username"].value = o.username || "";
+    if (f["ob-sleep"]) f["ob-sleep"].value =
+      o.sleep_after_minutes != null ? o.sleep_after_minutes : "";
     f["ob-password"].value = "";
     f["ob-password"].placeholder = o.has_password ? t("(unchanged)") : "";
     f["ob-region"].value = o.region || "";
@@ -2397,6 +2419,10 @@ function renderServices() {
       svc.pid ? "pid " + svc.pid : "",
       svc.port ? t("port") + " " + svc.port : "",
       svc.stopped_flag ? t("stopped flag") : "",
+      svc.sleep_state ? t("sleep") + ": " + t(svc.sleep_state)
+        + (svc.sleep_after_minutes
+            ? " (" + tf("after {0} min idle", faNum(svc.sleep_after_minutes)) + ")"
+            : " (" + t("always on") + ")") : "",
       svc.detail || "",
     ].filter(Boolean).join(" · ");
     info.append(element("strong", svc.name), element("small", tags));
@@ -2404,7 +2430,10 @@ function renderServices() {
     if (met) info.append(element("small", met));
     const actions = element("div", "", "row-actions");
     if (svc.controllable) {
-      [["Start", "start"], ["Stop", "stop"], ["Restart", "restart"]].forEach(([label, act]) => {
+      const acts = [["Start", "start"], ["Stop", "stop"], ["Restart", "restart"]];
+      if (svc.sleep_state) acts.push(svc.sleep_state === "sleeping"
+        ? ["Wake now", "wake"] : ["Sleep now", "sleep"]);
+      acts.forEach(([label, act]) => {
         const b = element("button", t(label), "btn small ghost");
         b.type = "button";
         b.addEventListener("click", async () => {

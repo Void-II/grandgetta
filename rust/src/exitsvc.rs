@@ -40,6 +40,15 @@ fn is_legacy(o: &J) -> bool {
 }
 /// Tor control port for an instance (persisted on the outbound
 /// as control_port by the allocator; legacy default 19051).
+/// Port the instance process itself binds. The outbound's `port`
+/// is the STABLE port sing-box points at, held by the panel wake
+/// proxy; the process runs on internal_port behind it so it can
+/// sleep while the stable port stays listening.
+pub fn internal_port(o: &J) -> u16 {
+    o.get("internal_port").map(|v| v.as_f64() as u16)
+        .filter(|p| *p > 0)
+        .unwrap_or_else(|| o.get("port").map(|v| v.as_f64() as u16).unwrap_or(0))
+}
 pub fn tor_control_port(o: &J) -> u16 {
     o.get("control_port").map(|v| v.as_f64() as u16)
         .filter(|p| *p > 0).unwrap_or(TOR_CONTROL_PORT)
@@ -366,8 +375,8 @@ fn config_changed(path: &Path, content: &str) -> bool {
 
 pub fn ensure_psiphon(root: &Path, outbound: &J) -> Result<String, String> {
     let name = instance_name(outbound);
-    let port = outbound.get("port").map(|v| v.as_f64() as u16)
-        .filter(|p| *p > 0).unwrap_or(PSIPHON_PORT);
+    let port = internal_port(outbound);
+    let port = if port > 0 { port } else { PSIPHON_PORT };
     let region = outbound.get("region").map(|v| v.as_str()).unwrap_or("");
     let data_dir = if is_legacy(outbound) {
         base(root).join("etc/psiphon-data")
@@ -519,8 +528,8 @@ fn tor_torrc_in(_root: &Path, port: u16, control: u16, region: &str,
 
 fn ensure_tor(root: &Path, outbound: &J) -> Result<String, String> {
     let name = instance_name(outbound);
-    let port = outbound.get("port").map(|v| v.as_f64() as u16)
-        .filter(|p| *p > 0).unwrap_or(TOR_PORT);
+    let port = internal_port(outbound);
+    let port = if port > 0 { port } else { TOR_PORT };
     let region = outbound.get("region").map(|v| v.as_str()).unwrap_or("");
     let data_dir = tor_instance_data_dir(root, outbound);
     let log_file = panel_log::log_dir(root).join(format!("{name}.log"));

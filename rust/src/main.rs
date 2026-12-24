@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 
 /// Public release version. Cargo.toml carries the SemVer core
 /// (1.0.9); the public four-part version lives here and in VERSION.
-pub(crate) const VERSION: &str = "1.2.6";
+pub(crate) const VERSION: &str = "1.2.7";
 static START: OnceLock<Instant> = OnceLock::new();
 static MEM_TOTAL_KB: OnceLock<u64> = OnceLock::new();
 /// Exact live stats from /proc: process RSS, CPU ticks, system memory, load.
@@ -2351,6 +2351,10 @@ fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
     {   // GrandRescue health/sync loop; idle-cheap while off.
         let root = root.clone();
         std::thread::spawn(move || rescue::background((*root).clone()));
+    }
+    {   // Wake proxies + idle-sleep monitor for Tor/Psiphon.
+        let root = root.clone();
+        std::thread::spawn(move || outbounds::wake_background((*root).clone()));
     }
     {   // Sandbox expiry/cap enforcement; no-op unless GAK_SANDBOX=1.
         let root = root.clone();

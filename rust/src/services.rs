@@ -428,7 +428,16 @@ pub fn status(root: &Path) -> J {
                     { "enabled" } else { "disabled" }))),
             ("stopped_flag", J::Bool(is_stopped(root, &inst))),
             ("controllable", J::Bool(true)),
-            ("metrics", pid.map(proc_metrics).unwrap_or(J::Null)),
+            ("sleep_state", J::s(&crate::outbounds::sleep_state(&o))),
+            ("sleep_after_minutes", J::Num(
+                crate::outbounds::sleep_after_minutes(&o) as f64)),
+            ("wake_count", o.get("wake_count").cloned()
+                .unwrap_or(J::Num(0.0))),
+            ("metrics", if crate::outbounds::is_sleeping(&o) {
+                obj(vec![("cpu_percent", J::Num(0.0)),
+                         ("ram_mb", J::Num(0.0)),
+                         ("uptime_secs", J::Num(0.0))])
+            } else { pid.map(proc_metrics).unwrap_or(J::Null) }),
             ("data", {
                 let oid = o.get("id").map(|v| v.as_str()).unwrap_or("");
                 let (u, d, open) = ob_data.get(oid).copied().unwrap_or((0, 0, 0));
@@ -522,6 +531,7 @@ pub fn action(root: &Path, body: &str) -> Result<String, (u16, String)> {
         "nuclear-stop" => {
             // Flag FIRST so self-heal can't resurrect mid-sweep.
             write_stopped(root, &["all".to_string()]);
+            crate::outbounds::stop_all_wake_proxies();
             let (killed, errors) = nuclear_sweep(root);
             panel_log::info(root, "services", &format!(
                 "nuclear stop: killed {} process(es); self-heal suppressed until Start",
@@ -530,6 +540,7 @@ pub fn action(root: &Path, body: &str) -> Result<String, (u16, String)> {
         }
         "nuclear-restart" | "nuclear-start" => {
             write_stopped(root, &["all".to_string()]);
+            crate::outbounds::stop_all_wake_proxies();
             let (killed, mut errors) = nuclear_sweep(root);
             clear_stopped(root, "all");
             let (started, errs) = start_all(root);
@@ -538,6 +549,26 @@ pub fn action(root: &Path, body: &str) -> Result<String, (u16, String)> {
                 "{act}: killed {}, started {}",
                 killed.len(), started.len()));
             summary(act, killed, started, errors, root)
+        }
+        "sleep" | "wake" => {
+            let outs = crate::outbounds::list(&crate::outbounds::load(root));
+            let Some(o) = outs.iter().find(|o|
+                matches!(o.get("type").map(|v| v.as_str()),
+                         Some("tor") | Some("psiphon"))
+                && crate::exitsvc::instance_name(o) == svc) else {
+                return Err((404, format!("unknown service '{svc}'")));
+            };
+            let oid = o.get("id").map(|v| v.as_str()).unwrap_or("");
+            // outbounds api lock is internal to sleep/wake helpers
+            // via a fresh OP_LOCK acquisition in this thread: use
+            // the public API route logic through spawn-free path.
+            let msg = if act == "sleep" {
+                crate::outbounds::sleep_service(root, oid)?
+            } else {
+                clear_stopped(root, svc);
+                crate::outbounds::wake_service(root, oid)?
+            };
+            summary(&format!("{act} {svc}"), vec![], vec![msg], vec![], root)
         }
         "start" | "stop" | "restart" => {
             if svc == "panel" {
@@ -580,6 +611,8 @@ pub fn action(root: &Path, body: &str) -> Result<String, (u16, String)> {
                 }
                 if act != "stop" {
                     clear_stopped(root, svc);
+                    let oid = o.get("id").map(|v| v.as_str()).unwrap_or("");
+                    let _ = crate::outbounds::wake_service(root, oid);
                     if crate::outbounds::spawn_ensure_pub(root, o) {
                         started.push(format!("{svc} bootstrap started"));
                     } else {

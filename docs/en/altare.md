@@ -336,6 +336,20 @@ config editing:
   control port (New circuit acts per instance). Exact duplicates
   (same type + same region) are rejected. Each extra instance
   costs RAM and its own bootstrap time on the sandbox.
+- **Idle sleep + wake on demand** (v1.2.7): Tor/Psiphon instances
+  sleep after an idle window (default Psiphon 15 min, Tor 30 min;
+  per-instance setting in the outbound form, 0 = always on). The
+  process stops; a panel wake proxy keeps holding the stable SOCKS
+  port sing-box points at (19050/19081 unchanged), and the first
+  request directed to that outbound wakes the instance and is held
+  while it bootstraps, then forwarded. Wake failure closes the
+  held connection (fail-closed, never direct). Honest latency: the
+  first request waits out bootstrap (Tor ~10-60s, Psiphon up to
+  ~3 min), so a client with a short timeout may need one retry.
+  Sleep now / Wake now buttons on Outbounds and Services; Test
+  wakes explicitly; sleeping survives panel restart and is not
+  revived by self-heal. Nuclear stop kills wake proxies too;
+  nuclear start respects sleep state.
 - **Routing rules** (Routes tab in sandbox mode): match by
   domain suffix, domain keyword, IP CIDR or port/range and send
   matching traffic to a chosen outbound (or Block). Rules run in
@@ -343,7 +357,8 @@ config editing:
   overrides the user's assigned exit for matching traffic;
   everything else keeps the per-user assignment, then the active
   outbound. A rule whose outbound is deleted/disabled/unhealthy
-  blocks matching traffic (fail-closed) and logs the reason.
+  blocks matching traffic (fail-closed) and logs the reason; a
+  rule to a sleeping Tor/Psiphon wakes it on demand.
   Outside sandbox mode the Routes tab keeps the upstream
   15-configs list (that profile needs 15 real servers; a sandbox
   is one server/one allocation port, so it cannot run there).
