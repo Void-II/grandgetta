@@ -36,6 +36,7 @@ mod panel_log;
 mod outbounds;
 mod exitsvc;
 mod inbounds;
+mod services;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -2596,6 +2597,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
         || path == "/api/routes" || path.starts_with("/api/routes/")
         || path == "/api/inbounds" || path.starts_with("/api/inbounds/")
         || path == "/api/sub-settings" || path == "/api/logs"
+        || path == "/api/services" || path.starts_with("/api/services/")
         || path == "/api/traffic" {
         if method == "POST" && !json_content_type(req) {
             ("415 Unsupported Media Type", "application/json",
@@ -2603,7 +2605,9 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
         } else {
             let target = req.split_whitespace().nth(1).unwrap_or(path);
             let query = target.split('?').nth(1).unwrap_or("");
-            let result = if path.starts_with("/api/inbounds") {
+            let result = if path.starts_with("/api/services") {
+                services::api(root, method, path, body)
+            } else if path.starts_with("/api/inbounds") {
                 inbounds::api(root, method, path, body)
             } else if path.starts_with("/api/routes") {
                 outbounds::routes_api(root, method, path, body)
@@ -2618,8 +2622,11 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
             };
             match result {
                 Ok(j) => {
+                    // No sync after service actions: sync would
+                    // restart a singbox the operator just nuked.
                     let j = if method == "POST" && sandbox::enabled()
-                        && path != "/api/logs" {
+                        && path != "/api/logs"
+                        && !path.starts_with("/api/services") {
                         sandbox_sync_response(&j, &sandbox::sync(root))
                     } else { j };
                     ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store")
@@ -2627,7 +2634,8 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                 Err((code, e)) => {
                     // Still sync: an activated-but-unhealthy outbound
                     // must fail closed in the running config.
-                    if method == "POST" && sandbox::enabled() {
+                    if method == "POST" && sandbox::enabled()
+                        && !path.starts_with("/api/services") {
                         let _ = sandbox::sync(root);
                     }
                     panel_log::error(root, "outbound", &format!("{method} {path}: {e}"));

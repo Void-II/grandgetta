@@ -621,6 +621,11 @@ fn singbox_log_tail(root: &Path) -> String {
 }
 
 fn restart_singbox(root: &Path) -> Result<bool, String> {
+    if crate::services::is_stopped(root, "singbox") {
+        panel_log::info(root, "sync",
+            "singbox stopped by operator: config written, not restarting");
+        return Ok(false);
+    }
     let cmd = std::env::var("GAK_SINGBOX_RESTART_CMD").unwrap_or_default();
     if cmd.is_empty() { return Ok(false); }
     let out = Command::new("sh").arg("-c").arg(&cmd)
@@ -705,7 +710,8 @@ fn sync_locked_force(root: &Path, force_restart: bool) -> Result<Outcome, String
     // config that checks clean: restart even if hash says no
     // change — delete/disable must always bring singbox back.
     let singbox_down = !std::env::var("GAK_SINGBOX_RESTART_CMD")
-        .unwrap_or_default().is_empty() && !singbox_running(root);
+        .unwrap_or_default().is_empty() && !singbox_running(root)
+        && !crate::services::is_stopped(root, "singbox");
     if !disk_changed && !force_restart && !singbox_down
         && applied_hash == new_hash {
         let _ = write_secret_file(&state_path(root), &new_managed.render());
@@ -1095,9 +1101,18 @@ pub fn background(root: PathBuf) {
     let mut tick = 0u64;
     let mut last_err = String::new();
     let mut last_heal = 0u64;
+    // Nuclear stop persists across panel restarts: stay down
+    // until an explicit Start (Services page / nuclear-start).
+    if crate::services::is_stopped(&root, "all") {
+        panel_log::info(&root, "services",
+            "services-stopped flag set (nuclear stop): skipping startup sync/autostart");
+    }
     // First sync on panel start: applies any config the installer
     // wrote without restarting singbox (upgrade path).
-    match sync(&root) {
+    match if crate::services::is_stopped(&root, "singbox") {
+        Ok(Outcome { configured: true, changed: false, restarted: false,
+                     active_users: 0, outbound: String::new() })
+    } else { sync(&root) } {
         Ok(o) if o.changed => panel_log::info(&root, "sync", &format!(
             "startup sync: {} panel users, outbound {}, restarted={}",
             o.active_users, o.outbound, o.restarted)),
@@ -1110,6 +1125,10 @@ pub fn background(root: PathBuf) {
     loop {
         std::thread::sleep(Duration::from_secs(poll_secs));
         tick += poll_secs;
+        if crate::services::is_stopped(&root, "all") {
+            // Nuked: no traffic poll spam, no self-heal, no sync.
+            continue;
+        }
         match poll_traffic(&root) {
             Ok(_) => { last_err.clear(); }
             Err(e) => {
@@ -1122,7 +1141,8 @@ pub fn background(root: PathBuf) {
                 // predate the merged config. Force one restart
                 // (throttled) instead of counting zero forever.
                 let now = now_s();
-                if e.contains("unreachable") && now.saturating_sub(last_heal) >= 60 {
+                if e.contains("unreachable") && now.saturating_sub(last_heal) >= 60
+                    && !crate::services::is_stopped(&root, "singbox") {
                     last_heal = now;
                     panel_log::info(&root, "traffic",
                         "clash_api unreachable; forcing singbox restart with merged config");
@@ -1136,9 +1156,11 @@ pub fn background(root: PathBuf) {
         }
         if tick >= 60 {
             tick = 0;
-            // Self-heal dead tor/psiphon instances (backoff inside).
+            // Self-heal dead tor/psiphon instances (backoff inside;
+            // stopped-flag instances are skipped there).
             outbounds::autostart_services(&root, false);
-            if !singbox_running(&root) {
+            if !singbox_running(&root)
+                && !crate::services::is_stopped(&root, "singbox") {
                 panel_log::error(&root, "sync",
                     "singbox is DOWN; forcing restart with current config");
                 let _guard = SYNC_LOCK.lock().unwrap();
@@ -1147,7 +1169,10 @@ pub fn background(root: PathBuf) {
                         &format!("singbox self-heal restart: {e}"));
                 }
             }
-            match sync(&root) {
+            match if crate::services::is_stopped(&root, "singbox") {
+                Ok(Outcome { configured: true, changed: false, restarted: false,
+                             active_users: 0, outbound: String::new() })
+            } else { sync(&root) } {
                 Ok(o) if o.changed => panel_log::info(&root, "sync", &format!(
                     "periodic sync: {} panel users, outbound {}",
                     o.active_users, o.outbound)),

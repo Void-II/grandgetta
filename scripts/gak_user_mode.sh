@@ -39,6 +39,8 @@ EOF
   cat > "$BASE/keepalive.sh" <<EOF
 #!/usr/bin/env bash
 # Cron-safe keepalive for sleep/idle free servers (no root, no systemd).
+# Respect nuclear stop: stay down until explicit nuclear-start/start.
+[ -f "$BASE/etc/services-stopped" ] && grep -qx 'all' "$BASE/etc/services-stopped" && exit 0
 export GAK_HOME="$BASE"
 exec bash "$self" start
 EOF
@@ -642,7 +644,7 @@ EOF
   elif command -v crontab >/dev/null 2>&1; then
     ( crontab -l 2>/dev/null | grep -v 'gak_user_mode.sh start' || true
       echo "@reboot GAK_HOME=$BASE bash $src/scripts/gak_user_mode.sh start # grandgetta no-root"
-      echo "*/5 * * * * GAK_HOME=$BASE bash $src/scripts/gak_user_mode.sh start >/dev/null 2>&1 # grandgetta keepalive"
+      echo "*/5 * * * * GAK_HOME=$BASE bash $BASE/keepalive.sh >/dev/null 2>&1 # grandgetta keepalive"
     ) | crontab - 2>/dev/null && echo "cron @reboot + keepalive installed" || echo "cron not writable — add manually: @reboot GAK_HOME=$BASE bash $src/scripts/gak_user_mode.sh start"
   else
     echo "No systemd --user and no crontab: services will not survive reboot. Add if your host allows it:"
@@ -804,6 +806,105 @@ $(each_service)
 EOF
 }
 
+# ---- Nuclear stop/start/restart ----
+# Force-kill (SIGKILL) every process running OUR binaries/configs
+# (sing-box with $BASE/etc/sing-box.json, tor with $BASE/etc/torrc*,
+# psiphon-tunnel-core with $BASE/etc/psiphon*.config) including
+# stale orphans with lost pidfiles, clear pidfiles/locks, wait for
+# death (ports free). Never a blanket pkill: unrelated user
+# sing-box/tor/psiphon processes are untouched. The stopped flag
+# ($BASE/etc/services-stopped, one name per line or "all") stops
+# panel self-heal/autostart, keepalive and supervise from
+# resurrecting nuked services until an explicit start.
+STOPPED_FLAG="$BASE/etc/services-stopped"
+nuclear_log() {
+  mkdir -p "$BASE/logs" 2>/dev/null || true
+  printf '%s [info] [services] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)" "$*" \
+    >> "$BASE/logs/panel-events.log" 2>/dev/null || true
+  echo "$*"
+}
+is_stopped_flag() { # name -> 0 if flag covers it
+  [ -f "$STOPPED_FLAG" ] || return 1
+  grep -qx 'all' "$STOPPED_FLAG" 2>/dev/null && return 0
+  grep -qx "$1" "$STOPPED_FLAG" 2>/dev/null
+}
+set_stopped_flag() { mkdir -p "$BASE/etc"; printf '%s\n' "$1" > "$STOPPED_FLAG"; }
+clear_stopped_flag() { rm -f "$STOPPED_FLAG"; }
+
+nuclear_sweep() {
+  local p cmdline pid killed=0 tries=0
+  for p in /proc/[0-9]*/cmdline; do
+    [ -r "$p" ] || continue
+    cmdline="$(tr '\0' ' ' < "$p" 2>/dev/null)"
+    case "$cmdline" in
+      *"sing-box"*" run "*"$BASE/etc/sing-box.json"*|\
+      *"psiphon-tunnel-core"*"$BASE/etc/psiphon"*|\
+      *"tor -f $BASE/etc/torrc"*|*"/tor -f $BASE/etc/torrc"*)
+        pid="${p#/proc/}"; pid="${pid%%/*}"
+        [ "$pid" = "$$" ] && continue
+        nuclear_log "nuclear: SIGKILL pid=$pid cmd=$(printf '%s' "$cmdline" | cut -c1-160)"
+        kill -9 "$pid" 2>/dev/null && killed=$((killed+1)) ;;
+    esac
+  done
+  rm -f "$BASE"/run/singbox.pid "$BASE"/run/tor*.pid "$BASE"/run/psiphon*.pid \
+        "$BASE"/run/.tor*.lock "$BASE"/run/.psiphon*.lock "$BASE"/run/.singbox.lock 2>/dev/null || true
+  # Wait until no our-process remains (ports actually free).
+  while [ $tries -lt 50 ]; do
+    local alive=0
+    for p in /proc/[0-9]*/cmdline; do
+      [ -r "$p" ] || continue
+      cmdline="$(tr '\0' ' ' < "$p" 2>/dev/null)"
+      case "$cmdline" in
+        *"sing-box"*" run "*"$BASE/etc/sing-box.json"*|\
+        *"psiphon-tunnel-core"*"$BASE/etc/psiphon"*|\
+        *"tor -f $BASE/etc/torrc"*|*"/tor -f $BASE/etc/torrc"*)
+          # Zombies hold no ports; ignore them.
+          pid="${p#/proc/}"; pid="${pid%%/*}"
+          if [ -r "/proc/$pid/stat" ]; then
+            local st; st="$(cat "/proc/$pid/stat" 2>/dev/null)"; st="${st##*) }"
+            case "$st" in Z*) ;; *) alive=1 ;; esac
+          fi ;;
+      esac
+    done
+    [ "$alive" = 0 ] && break
+    tries=$((tries+1)); sleep 0.1
+  done
+  nuclear_log "nuclear sweep: killed $killed process(es)"
+}
+
+start_all() {
+  local name command rc=0
+  while IFS='|' read -r name command; do
+    [ -n "$name" ] && { start_one "$name" "$command" || rc=1; }
+  done <<EOF
+$(each_service)
+EOF
+  return $rc
+}
+
+nuclear_stop() {
+  set_stopped_flag all
+  # Graceful stop of configured services (incl. panel) first,
+  # then SIGKILL sweep for stale/orphan leftovers.
+  stop_all
+  nuclear_sweep
+  nuclear_log "nuclear stop complete: everything down, self-heal suppressed until nuclear-start/start"
+}
+nuclear_start() {
+  nuclear_sweep
+  clear_stopped_flag
+  start_all
+  nuclear_log "nuclear start complete (Tor/Psiphon bootstrap via panel autostart)"
+}
+nuclear_restart() {
+  set_stopped_flag all
+  stop_all
+  nuclear_sweep
+  clear_stopped_flag
+  start_all
+  nuclear_log "nuclear restart complete (Tor/Psiphon bootstrap via panel autostart)"
+}
+
 # Long-running watchdog: pidfile-check every configured service and
 # restart the dead ones (min 30s between restarts of the same service,
 # so a crash-looping config surfaces in the log instead of storming).
@@ -818,6 +919,8 @@ supervise() {
   while true; do
     while IFS='|' read -r name command; do
       [ -z "$name" ] && continue
+      # Nuclear/per-service stop: do not resurrect until Start.
+      if is_stopped_flag "$name"; then continue; fi
       if pid_alive "$BASE/run/$name.pid"; then seen_alive[$name]=1; continue; fi
       now="$(date +%s)"
       # A service that was up and then died restarts immediately; the
@@ -844,6 +947,9 @@ case "$cmd" in
   init) init ;;
   install) install_user ;;
   supervise) supervise ;;
+  nuclear-stop) nuclear_stop ;;
+  nuclear-start) nuclear_start ;;
+  nuclear-restart) nuclear_restart ;;
   start|stop|restart|status)
     # Stopping everything must also stop the supervisor unit, or it
     # would (correctly, by design) restart the services we just stopped.
@@ -854,6 +960,30 @@ case "$cmd" in
       [ "$cmd" = restart ] && echo "note: supervisor stopped; re-enable with: systemctl --user start grandgetta-noroot"
     fi
     [ -f "$CONF" ] || { echo "run: $0 init first" >&2; exit 1; }
+    # Explicit CLI start/restart clears the stopped flag (manual
+    # intent); explicit stop sets it so self-heal/keepalive/
+    # supervise do not resurrect. Keepalive uses keepalive.sh,
+    # which checks the flag before calling start.
+    if [ "$cmd" = start ] || [ "$cmd" = restart ]; then
+      if [ -z "$only" ]; then clear_stopped_flag
+      elif [ -f "$STOPPED_FLAG" ]; then
+        grep -vx "$only" "$STOPPED_FLAG" > "$STOPPED_FLAG.tmp" 2>/dev/null || true
+        # "all" with one service started: keep the rest stopped
+        # is panel-side logic; CLI start of one named service
+        # after nuclear-stop should not free everything else.
+        if grep -qx 'all' "$STOPPED_FLAG" 2>/dev/null; then
+          printf 'singbox\ntor\npsiphon\n' | grep -vx "$only" > "$STOPPED_FLAG.tmp" || true
+        fi
+        if [ -s "$STOPPED_FLAG.tmp" ]; then mv "$STOPPED_FLAG.tmp" "$STOPPED_FLAG"
+        else rm -f "$STOPPED_FLAG.tmp" "$STOPPED_FLAG"; fi
+      fi
+    elif [ "$cmd" = stop ]; then
+      if [ -z "$only" ]; then set_stopped_flag all
+      else
+        mkdir -p "$BASE/etc"
+        grep -qx "$only" "$STOPPED_FLAG" 2>/dev/null || echo "$only" >> "$STOPPED_FLAG"
+      fi
+    fi
     rc=0; found=0
     while IFS='|' read -r name command; do
       [ -z "$name" ] && continue
@@ -875,5 +1005,5 @@ EOF
     [ "$found" = 1 ] || { echo "no services enabled in $CONF (uncomment lines first)" >&2; rc=1; }
     exit $rc ;;
   logs) tail -n 50 "$BASE/logs/${only:-panel}.log" 2>/dev/null || echo "no log yet" ;;
-  *) echo "Usage: $0 {install|init|start|stop|restart|status|supervise|logs} [name]" >&2; exit 1 ;;
+  *) echo "Usage: $0 {install|init|start|stop|restart|status|supervise|logs|nuclear-stop|nuclear-start|nuclear-restart} [name]" >&2; exit 1 ;;
 esac

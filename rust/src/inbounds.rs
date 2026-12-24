@@ -682,31 +682,31 @@ pub fn link(inbound: &J, host: &str, uuid: &str, remark: &str,
             inbound.get("public_key").map(|v| v.as_str()).unwrap_or(""),
             inbound.get("short_id").map(|v| v.as_str()).unwrap_or("")),
         "vless-ws" => format!(
-            "vless://{uuid}@{host}:{port}?encryption=none&security=tls&sni={sni}&fp={fingerprint}&type=ws&path={}&host={sni}&allowInsecure=1#{remark}",
+            "vless://{uuid}@{host}:{port}?encryption=none&security=tls&sni={sni}&fp={fingerprint}&type=ws&path={}&host={sni}&allowInsecure=1&insecure=1#{remark}",
             urlenc(inbound.get("path").map(|v| v.as_str())
                 .filter(|p| !p.is_empty()).unwrap_or("/ws"))),
         "vless-grpc" => format!(
-            "vless://{uuid}@{host}:{port}?encryption=none&security=tls&sni={sni}&fp={fingerprint}&type=grpc&serviceName={}&allowInsecure=1#{remark}",
+            "vless://{uuid}@{host}:{port}?encryption=none&security=tls&sni={sni}&fp={fingerprint}&type=grpc&serviceName={}&allowInsecure=1&insecure=1#{remark}",
             urlenc(inbound.get("service_name").map(|v| v.as_str())
                 .filter(|p| !p.is_empty()).unwrap_or("grpc"))),
         "trojan" => format!(
-            "trojan://{uuid}@{host}:{port}?security=tls&sni={sni}&fp={fingerprint}&allowInsecure=1&type=tcp#{remark}"),
+            "trojan://{uuid}@{host}:{port}?security=tls&sni={sni}&fp={fingerprint}&allowInsecure=1&insecure=1&type=tcp#{remark}"),
         "shadowsocks" => format!(
             "ss://2022-blake3-aes-128-gcm:{}:{}@{host}:{port}#{remark}",
             urlenc(inbound.get("password").map(|v| v.as_str()).unwrap_or("")),
             urlenc(&ss_user_password(uuid))),
         "anytls" => format!(
-            "anytls://{uuid}@{host}:{port}?sni={sni}&fp={fingerprint}&insecure=1#{remark}"),
+            "anytls://{uuid}@{host}:{port}?sni={sni}&fp={fingerprint}&insecure=1&allowInsecure=1&allow_insecure=1#{remark}"),
         "hysteria2" => {
             let obfs = inbound.get("obfs_password")
                 .map(|v| v.as_str()).unwrap_or("");
             let obfs_q = if obfs.is_empty() { String::new() } else {
                 format!("&obfs=salamander&obfs-password={}", urlenc(obfs))
             };
-            format!("hysteria2://{uuid}@{host}:{port}?sni={sni}&insecure=1{obfs_q}#{remark}")
+            format!("hysteria2://{uuid}@{host}:{port}?sni={sni}&insecure=1&allowInsecure=1{obfs_q}#{remark}")
         }
         "tuic" => format!(
-            "tuic://{uuid}:{uuid}@{host}:{port}?sni={sni}&congestion_control=bbr&udp_relay_mode=native&allow_insecure=1&alpn=h3#{remark}"),
+            "tuic://{uuid}:{uuid}@{host}:{port}?sni={sni}&congestion_control=bbr&udp_relay_mode=native&allow_insecure=1&insecure=1&allowInsecure=1&alpn=h3#{remark}"),
         _ => String::new(),
     }
 }

@@ -576,6 +576,7 @@ const PAGE_META = {
   inbounds: ["Inbounds", "Allocation ports and protocols"],
   outbounds:["Outbounds", "Exits, per-user routing, subscription"],
   logs:     ["Logs", "Panel and service logs"],
+  services: ["Services", "Start, stop, nuclear restart"],
   ads:      ["Ads", "Subscription page revenue"],
   rescue:   ["Subscription rescue", "Backup server with mutual consent"],
   settings: ["Settings", "Modules and server specs"],
@@ -589,6 +590,7 @@ function showPage(id) {
   if (id === "routes") loadRoutesPage();
   if (id === "inbounds") loadInbounds();
   if (id === "logs") loadLogs();
+  if (id === "services") loadServices();
   $("#top-title").textContent = t(PAGE_META[id][0]);
   $("#top-crumb").textContent = t(PAGE_META[id][1]);
   window.scrollTo({ top: 0 });
@@ -2213,3 +2215,93 @@ async function loadLogs() {
 }
 function logsSection() { if (byId("logs-slot")) loadLogs(); }
 outboundsSection(); subSettingsSection();
+
+/* ================= services (sandbox) ================= */
+let servicesState = null;
+let servicesResult = "";
+async function loadServices() {
+  const slot = byId("services-slot");
+  if (!slot) return;
+  try {
+    servicesState = await api("/api/services");
+    renderServices();
+  } catch (e) { toast(e.message, true); }
+}
+async function serviceAction(action, service) {
+  const d = await api("/api/services/action", {
+    method: "POST", body: { action, service: service || "" },
+  });
+  servicesResult = d.message || action + " done";
+  if ((d.killed || []).length) servicesResult += " · killed: " + d.killed.join(", ");
+  if ((d.started || []).length) servicesResult += " · " + d.started.join("; ");
+  if ((d.errors || []).length) servicesResult += " · ERRORS: " + d.errors.join("; ");
+  toast(servicesResult, (d.errors || []).length > 0);
+  await loadServices();
+}
+function renderServices() {
+  const slot = byId("services-slot");
+  if (!slot || !servicesState) return;
+  const box = element("section", "", "card");
+  box.append(element("h2", t("Services")));
+  if (!servicesState.sandbox) {
+    box.append(element("p", t("Service controls are for sandbox mode; this install uses the engine services."), "hint"));
+  }
+  if ((servicesState.stopped || []).length) {
+    box.append(element("p", t("Stopped flag set") + ": " + servicesState.stopped.join(", ")
+      + " — " + t("self-heal/autostart will NOT restart these until you press Start."), "hint"));
+  }
+  (servicesState.services || []).forEach((svc) => {
+    const row = element("div", "", "switch-row");
+    const info = element("div", "", "switch-text");
+    const tags = [
+      svc.kind,
+      svc.running ? t("running") : t("stopped"),
+      svc.pid ? "pid " + svc.pid : "",
+      svc.port ? t("port") + " " + svc.port : "",
+      svc.stopped_flag ? t("stopped flag") : "",
+      svc.detail || "",
+    ].filter(Boolean).join(" · ");
+    info.append(element("strong", svc.name), element("small", tags));
+    const actions = element("div", "", "row-actions");
+    if (svc.controllable) {
+      [["Start", "start"], ["Stop", "stop"], ["Restart", "restart"]].forEach(([label, act]) => {
+        const b = element("button", t(label), "btn small ghost");
+        b.type = "button";
+        b.addEventListener("click", async () => {
+          try { await serviceAction(act, svc.id); }
+          catch (e) { toast(e.message, true); }
+        });
+        actions.append(b);
+      });
+    }
+    row.append(info, actions);
+    box.append(row);
+  });
+  const nuclear = element("div", "", "row");
+  const mkNuclear = (label, act, confirmText) => {
+    const b = element("button", t(label), "btn danger");
+    b.type = "button";
+    b.addEventListener("click", async () => {
+      if (!window.confirm(t(confirmText))) return;
+      try { await serviceAction(act, ""); }
+      catch (e) { toast(e.message, true); }
+    });
+    return b;
+  };
+  nuclear.append(
+    mkNuclear("Nuclear stop all", "nuclear-stop",
+      "Force-kill (SIGKILL) every sing-box, Tor and Psiphon process, including stale orphans not in pidfiles, and clear pidfiles? Everything stays down (self-heal suppressed) until you press Start. The panel stays up."),
+    mkNuclear("Nuclear restart all", "nuclear-restart",
+      "Force-kill (SIGKILL) every sing-box, Tor and Psiphon process, including stale orphans, clear pidfiles, wait for ports to free, then start sing-box clean and bootstrap Tor/Psiphon? The panel stays up."),
+  );
+  const refresh = element("button", t("Refresh"), "btn");
+  refresh.type = "button";
+  refresh.addEventListener("click", loadServices);
+  nuclear.append(refresh);
+  box.append(nuclear);
+  box.append(element("p", t(
+    "Panel itself is not restarted by these buttons. Full nuclear including the panel (for when the panel is down): "
+    + "bash ~/.gak-panel/gak_user_mode.sh nuclear-stop | nuclear-start | nuclear-restart"), "hint"));
+  if (servicesResult) box.append(element("p", servicesResult, "hint"));
+  slot.replaceChildren(box);
+}

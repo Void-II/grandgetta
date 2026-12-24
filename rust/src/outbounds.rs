@@ -520,6 +520,11 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
     Ok(o)
 }
 
+/// Public wrapper for the Services page start/restart buttons.
+pub fn spawn_ensure_pub(root: &Path, o: &J) -> bool {
+    spawn_ensure(root, o)
+}
+
 /// Background ensure+health for one tor/psiphon outbound.
 /// Returns false if an ensure for this id is already in flight.
 fn spawn_ensure(root: &Path, o: &J) -> bool {
@@ -603,6 +608,9 @@ pub fn autostart_services(root: &Path, force: bool) {
         let ty = o.get("type").map(|v| v.as_str()).unwrap_or("").to_string();
         if !matches!(ty.as_str(), "tor" | "psiphon") { continue; }
         if !o.get("enabled").map(|v| v.as_bool()).unwrap_or(false) { continue; }
+        // Nuclear/per-service stop: never resurrect until Start.
+        if crate::services::is_stopped(root,
+            &crate::exitsvc::instance_name(o)) { continue; }
         let id = o.get("id").map(|v| v.as_str()).unwrap_or("").to_string();
         let running = crate::exitsvc::running_outbound(root, o);
         let healthy = o.get("healthy").map(|v| v.as_bool()).unwrap_or(false);
