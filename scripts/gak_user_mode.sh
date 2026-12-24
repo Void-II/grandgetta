@@ -424,6 +424,63 @@ set_service() { # name command — replace or add one services.conf line
   mv "$tmp" "$CONF"; chmod 600 "$CONF"
 }
 
+
+# Psiphon: official ConsoleClient binary (x86_64 only upstream; no
+# releases/checksums published, so pin commit + recorded SHA-256).
+# The panel generates the config and manages the process; the
+# installer only fetches the binary. GAK_NO_PSIPHON=1 skips.
+setup_psiphon() {
+  [ "${GAK_NO_PSIPHON:-0}" = 1 ] && { echo "psiphon skipped (GAK_NO_PSIPHON=1)"; return 0; }
+  if [ -x "$BASE/bin/psiphon-tunnel-core" ]; then
+    echo "psiphon binary present (panel manages config/process; add a Psiphon outbound in the panel)"
+    return 0
+  fi
+  case "$(uname -m)" in
+    x86_64|amd64) ;;
+    *) echo "psiphon: no official linux/$(uname -m) binary (x86_64 only upstream). Build ConsoleClient from source or place a binary at $BASE/bin/psiphon-tunnel-core" >&2; return 0 ;;
+  esac
+  local commit="5ef8dc79dc7cb19b0db998bbe6c595e856f49439"
+  local want="1bc1bffba94284562e3387e45be184ccfc9edbd753da6f9d058d4c9c167e3cfb"
+  local url="https://raw.githubusercontent.com/Psiphon-Labs/psiphon-tunnel-core-binaries/${commit}/linux/psiphon-tunnel-core-x86_64"
+  echo "Downloading official Psiphon binary (pinned commit ${commit})…"
+  local tmp="$BASE/bin/.psiphon-download.$$"
+  if curl -fsSL --max-time 180 -o "$tmp" "$url" 2>/dev/null; then
+    local got; got="$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')"
+    if [ "$got" = "$want" ]; then
+      chmod +x "$tmp" && mv "$tmp" "$BASE/bin/psiphon-tunnel-core"
+      echo "psiphon binary installed + SHA-256 verified (add a Psiphon outbound in the panel; region selectable there)"
+    else
+      rm -f "$tmp"
+      echo "psiphon download SHA-256 mismatch (got $got) — refusing unverified binary; panel will retry on outbound creation" >&2
+    fi
+  else
+    rm -f "$tmp"
+    echo "psiphon download failed (network?) — panel will retry when you add a Psiphon outbound" >&2
+  fi
+}
+
+# Tor: auto-install via package manager in sandbox/root installs
+# when missing (GAK_NO_PKG_INSTALL=1 / GAK_NO_TOR=1 opt out).
+ensure_tor() {
+  [ "${GAK_NO_TOR:-0}" = 1 ] && return 0
+  command -v tor >/dev/null 2>&1 && return 0
+  [ -x "$BASE/bin/tor" ] && return 0
+  [ "${GAK_NO_PKG_INSTALL:-0}" = 1 ] && return 0
+  if command -v apt-get >/dev/null 2>&1; then
+    echo "Installing tor via apt-get…"
+    apt-get update -qq >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tor >/dev/null 2>&1 \
+      && echo "tor installed" \
+      || echo "tor install failed — panel will retry when you add a Tor outbound, or place tor at $BASE/bin/tor" >&2
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y tor >/dev/null 2>&1 && echo "tor installed" \
+      || echo "tor install failed — place tor at $BASE/bin/tor" >&2
+  elif command -v apk >/dev/null 2>&1; then
+    apk add --no-cache tor >/dev/null 2>&1 && echo "tor installed" \
+      || echo "tor install failed — place tor at $BASE/bin/tor" >&2
+  fi
+}
+
 install_user() {
   init
   local panel_file
@@ -451,8 +508,12 @@ EOF
   cp -a "$src/docs/index.html" "$BASE/docs/index.html"
   [ -s "$BASE/docs/index.html" ] || { echo "UI copy failed: $BASE/docs/index.html empty" >&2; return 1; }
   cp -a "$src/assets/grandgetta.webp" "$BASE/assets/" 2>/dev/null || true
-  # Real VPN core (sing-box Reality) + tor if the binary exists.
+  # Real VPN core (sing-box Reality) + tor/psiphon exit binaries.
   setup_singbox
+  if [ "${GAK_SANDBOX:-0}" = 1 ] || [ -n "${GG_PORT:-${GAK_ALLOCATED_PORT:-}}" ]; then
+    ensure_tor
+    setup_psiphon
+  fi
   local port="${GAK_PANEL_PORT:-12053}" workers="${GAK_WORKERS:-1}" bind="${GAK_PANEL_BIND:-127.0.0.1}" token="${GAK_PANEL_TOKEN:-}"
   if [ "$bind" != "127.0.0.1" ] && [ "$bind" != "::1" ] && [ "$bind" != "localhost" ] && [ -z "$token" ]; then
     # External panel bind is only safe with a login token: generate one.
@@ -502,16 +563,16 @@ EOF
     echo "tor service registered (SOCKS5 127.0.0.1:19050; add a Tor exit in the panel and activate it)"
   else
     remove_service tor
-    echo "tor binary not found — Tor exit needs one: place tor at $BASE/bin/tor (or install tor) and re-run install"
+    echo "tor binary not found — add a Tor outbound in the panel (it auto-installs via apt when possible) or place tor at $BASE/bin/tor"
   fi
-  # Psiphon exit: tunnel core is NOT bundled (separate network/
-  # client). Seam: user-supplied binary + config, local SOCKS5.
-  if [ -x "$BASE/bin/psiphon-tunnel-core" ] && [ -f "$BASE/etc/psiphon.config" ]; then
-    set_service psiphon "$BASE/bin/psiphon-tunnel-core -config $BASE/etc/psiphon.config"
-    echo "psiphon service registered (add a Psiphon exit in the panel with its local SOCKS port and activate it)"
+  # Psiphon exit: official binary auto-downloaded above; the panel
+  # generates the config (region selectable) and manages the
+  # process, so no services.conf entry (that would double-run it).
+  remove_service psiphon
+  if [ -x "$BASE/bin/psiphon-tunnel-core" ]; then
+    echo "psiphon ready: add a Psiphon outbound in the panel (Outbounds > Add > Psiphon), pick region, Activate"
   else
-    remove_service psiphon
-    echo "psiphon not bundled: to use it, place psiphon-tunnel-core at $BASE/bin/psiphon-tunnel-core and its config at $BASE/etc/psiphon.config (LocalSocksProxyPort, e.g. 19081), then re-run install"
+    echo "psiphon binary not present yet: adding a Psiphon outbound in the panel downloads it (x86_64)"
   fi
   # Survival without root: systemd --user unit if available, else cron
   # @reboot + 5-min keepalive, else print the exact line to add.

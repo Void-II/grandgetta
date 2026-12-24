@@ -32,6 +32,9 @@ mod rescue;
 mod bridge;
 mod metrics;
 mod storage;
+mod panel_log;
+mod outbounds;
+mod exitsvc;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -41,7 +44,7 @@ use std::time::{Duration, Instant};
 
 /// Public release version. Cargo.toml carries the SemVer core
 /// (1.0.9); the public four-part version lives here and in VERSION.
-pub(crate) const VERSION: &str = "1.0.9.9";
+pub(crate) const VERSION: &str = "1.1.0";
 static START: OnceLock<Instant> = OnceLock::new();
 static MEM_TOTAL_KB: OnceLock<u64> = OnceLock::new();
 /// Exact live stats from /proc: process RSS, CPU ticks, system memory, load.
@@ -1470,6 +1473,11 @@ fn user_public(u: &helpers::J) -> helpers::J {
         ("expiry_unix", u.get("expiry_unix").cloned().unwrap_or(helpers::J::Num(0.0))),
         ("disabled", u.get("disabled").cloned().unwrap_or(helpers::J::Bool(false))),
         ("uuid", u.get("uuid").cloned().unwrap_or(helpers::J::s(""))),
+        ("last_seen_unix", u.get("last_seen_unix").cloned().unwrap_or(helpers::J::Num(0.0))),
+        ("outbound_id", u.get("outbound_id").cloned().unwrap_or(helpers::J::s(""))),
+        ("sub_enabled", u.get("sub_enabled").cloned().unwrap_or(helpers::J::Bool(true))),
+        ("sub_outbounds", u.get("sub_outbounds").cloned()
+            .unwrap_or(helpers::J::Arr(Vec::new()))),
     ]);
     // GrandRescue: a rescued user sees honestly that they are on the
     // backup server (and which primary they came from).
@@ -1564,6 +1572,7 @@ fn sub_user(root: &Path, tok: &str) -> Option<helpers::J> {
     };
     let cap = u.get("volume_gb").map(|v| v.as_f64()).unwrap_or(0.0);
     if u.get("disabled").map(|v| v.as_bool()).unwrap_or(false)
+        || u.get("sub_enabled").map(|v| !v.as_bool()).unwrap_or(false)
         || user_expired(&u)
         || (cap > 0.0 && u.get("used_bytes").map(|v| v.as_f64()).unwrap_or(0.0) >= cap * 1073741824.0)
         || u.get("uuid").map(|v| v.as_str()).unwrap_or("").is_empty() {
@@ -1572,7 +1581,16 @@ fn sub_user(root: &Path, tok: &str) -> Option<helpers::J> {
     Some(u)
 }
 fn sub_raw_body(root: &Path, u: &helpers::J, host: &str) -> String {
-    // Sandbox: the subscription is the user's Reality link.
+    sub_raw_body_fmt(root, u, host, "")
+}
+fn sub_raw_body_fmt(root: &Path, u: &helpers::J, host: &str, format: &str) -> String {
+    // Sandbox: subscription = Reality link(s) honoring sub settings
+    // (host/port/SNI/fingerprint/flow/remark/format/outbounds).
+    if sandbox::enabled() {
+        if let Some(body) = outbounds::sub_body(root, u, format) {
+            return body;
+        }
+    }
     if let Some(link) = sandbox::reality_link(root, u) {
         return crypto::b64(format!("{link}\n").as_bytes());
     }
@@ -1594,6 +1612,27 @@ fn sub_host(req: &str) -> String {
         && host.chars().all(|c| c.is_alphanumeric() || "-.[]:".contains(c));
     if ok { host } else { "127.0.0.1".to_string() }
 }
+/// Per-user subscription/outbound controls: assigned outbound,
+/// sub enable/disable, extra sub outbounds (alias links).
+fn apply_user_sub_settings(u: &mut helpers::J, j: &helpers::J)
+    -> Result<(), (u16, String)> {
+    let err = |m: &str| (400u16, m.to_string());
+    if let Some(v) = j.get("outbound_id") {
+        u.set("outbound_id", helpers::J::s(v.as_str().trim()));
+    }
+    if let Some(v) = j.get("sub_enabled") {
+        match v { helpers::J::Bool(b) => u.set("sub_enabled", helpers::J::Bool(*b)),
+                  _ => return Err(err("sub_enabled must be a boolean")) }
+    }
+    if let Some(v) = j.get("sub_outbounds") {
+        let ids: Vec<helpers::J> = v.as_arr().iter()
+            .map(|x| helpers::J::s(x.as_str().trim()))
+            .filter(|x| !x.as_str().is_empty()).collect();
+        if ids.len() > 16 { return Err(err("max 16 sub outbounds")); }
+        u.set("sub_outbounds", helpers::J::Arr(ids));
+    }
+    Ok(())
+}
 fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, (u16, String)> {
     if storage::mode(&users_path(root)) == storage::Mode::Sqlite {
         return users_api_sqlite(root, method, path, body);
@@ -1604,6 +1643,18 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
         .map_err(|e| (503u16, e))?;
     let (path, query) = match path.split_once('?') {
         Some((p, q)) => (p, q), None => (path, "") };
+    if method == "GET" && path == "/api/users" && sandbox::enabled() {
+        // Sandbox installs are small; serve full records so traffic
+        // (up/down/last-seen), outbound assignment and sub controls
+        // are visible. Large root installs keep the snapshot path.
+        let users = load_users_checked(root).map_err(|e| (500u16, e))?;
+        let page: Vec<_> = users.iter().map(user_public).collect();
+        return Ok(helpers::obj(vec![
+            ("users", helpers::J::Arr(page)),
+            ("total", helpers::J::Num(users.len() as f64)),
+            ("offset", helpers::J::Num(0.0)),
+            ("limit", helpers::J::Num(users.len() as f64))]).render());
+    }
     if method == "GET" && path == "/api/users" {
         let snap = load_users_snap(root).map_err(|e| (500u16, e))?;
         let qnum = |k: &str, d: usize| query.split('&').find_map(|kv| {
@@ -1650,6 +1701,17 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
             ("uuid", helpers::J::s(&uuid)), ("reality_link", helpers::J::s(&link)),
             ("note", helpers::J::s("uuid changed; the old link stops working")),
         ]).render());
+    }
+    if method == "POST" && path == "/api/users/sub-settings" {
+        let j = helpers::parse_json(body).map_err(|e| err(&e))?;
+        let name = j.get("name").map(|v| v.as_str().to_string()).unwrap_or_default();
+        let idx = users.iter().position(|u| u.get("name").map(|v| v.as_str()) == Some(&name))
+            .ok_or_else(|| err("no such user"))?;
+        apply_user_sub_settings(&mut users[idx], &j)?;
+        store_users(root, &users).map_err(|e| (500, e))?;
+        panel_log::info(root, "sub", &format!("user '{name}' sub/outbound settings updated"));
+        return Ok(helpers::obj(vec![("ok", helpers::J::Bool(true)),
+            ("user", user_public(&users[idx]))]).render());
     }
     match (method, path) {
         ("POST", "/api/users") => {
@@ -1799,6 +1861,21 @@ fn users_api_sqlite(root: &Path, method: &str, path: &str, body: &str) -> Result
             ("uuid", helpers::J::s(&uuid)), ("reality_link", helpers::J::s(&link)),
             ("note", helpers::J::s("uuid changed; the old link stops working")),
         ]).render());
+    }
+    if method == "POST" && path == "/api/users/sub-settings" {
+        let j = helpers::parse_json(body).map_err(|e| err(&e))?;
+        let name = j.get("name").map(|v| v.as_str().to_string()).unwrap_or_default();
+        let mut u = conn.by_name(&name).map_err(|e| (500, e))?
+            .ok_or_else(|| err("no such user"))?;
+        apply_user_sub_settings(&mut u, &j)?;
+        let fields: Vec<(String, helpers::J)> = ["outbound_id", "sub_enabled", "sub_outbounds"]
+            .iter().filter_map(|k| u.get(k).map(|v| (k.to_string(), v.clone()))).collect();
+        if !conn.update_extra(&name, &fields).map_err(|e| (500, e))? {
+            return Err(err("no such user"));
+        }
+        panel_log::info(root, "sub", &format!("user '{name}' sub/outbound settings updated"));
+        return Ok(helpers::obj(vec![("ok", helpers::J::Bool(true)),
+            ("user", user_public(&u))]).render());
     }
     match (method, path) {
         ("POST", "/api/users") => {
@@ -2449,8 +2526,16 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                 let total = (u.get("volume_gb").map(|v| v.as_f64()).unwrap_or(0.0) * 1073741824.0) as u64;
                 let used = u.get("used_bytes").map(|v| v.as_f64()).unwrap_or(0.0) as u64;
                 let exp = u.get("expiry_unix").map(|v| v.as_f64()).unwrap_or(0.0) as u64;
-                extra_hdr = format!("Subscription-Userinfo: upload=0; download={used}; total={total}; expire={exp}\r\nProfile-Title: Grandgetta\r\nProfile-Update-Interval: 12\r\n");
-                ("200 OK", "text/plain", Arc::new(sub_raw_body(root, &u, &sub_host(req)).into_bytes()), "no-store")
+                let up = u.get("up_bytes").map(|v| v.as_f64()).unwrap_or(0.0) as u64;
+                let down = u.get("down_bytes").map(|v| v.as_f64()).unwrap_or(0.0) as u64;
+                let _ = used;
+                extra_hdr = format!("Subscription-Userinfo: upload={up}; download={down}; total={total}; expire={exp}\r\nProfile-Title: Grandgetta\r\nProfile-Update-Interval: 12\r\n");
+                let target = req.split_whitespace().nth(1).unwrap_or("");
+                let fmt = target.split('?').nth(1).unwrap_or("")
+                    .split('&').find_map(|kv| kv.split_once('=')
+                        .filter(|(a, _)| *a == "format").map(|(_, v)| v.to_string()))
+                    .unwrap_or_default();
+                ("200 OK", "text/plain", Arc::new(sub_raw_body_fmt(root, &u, &sub_host(req), &fmt).into_bytes()), "no-store")
             }
             None => ("403 Forbidden", "text/plain",
                 Arc::new(b"subscription invalid, expired, disabled or out of volume".to_vec()), "no-store"),
@@ -2482,6 +2567,13 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                     // fails, say so in the response instead of a bare
                     // ok:true (the edit IS saved; the engine just has
                     // not picked it up yet).
+                    if method == "POST" {
+                        let uname = helpers::parse_json(body).ok()
+                            .and_then(|j| j.get("name").map(|v| v.as_str().to_string()))
+                            .unwrap_or_default();
+                        panel_log::info(root, "user",
+                            &format!("POST {path} user='{uname}' ok"));
+                    }
                     let j = if method == "POST" && sandbox::enabled() {
                         sandbox_sync_response(&j, &sandbox::sync(root))
                     } else if method == "POST" {
@@ -2495,6 +2587,49 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                     (if code == 404 { "404 Not Found" } else if code == 500 {
                         "500 Internal Server Error" } else if code == 503 {
                         "503 Service Unavailable" } else { "400 Bad Request" },
+                     "application/json", Arc::new(m.into_bytes()), "no-store")
+                }
+            }
+        }
+    } else if path == "/api/outbounds" || path.starts_with("/api/outbounds/")
+        || path == "/api/sub-settings" || path == "/api/logs"
+        || path == "/api/traffic" {
+        if method == "POST" && !json_content_type(req) {
+            ("415 Unsupported Media Type", "application/json",
+             Arc::new(b"{\"error\":\"send Content-Type: application/json\"}".to_vec()), "no-store")
+        } else {
+            let target = req.split_whitespace().nth(1).unwrap_or(path);
+            let query = target.split('?').nth(1).unwrap_or("");
+            let result = if path.starts_with("/api/outbounds") {
+                outbounds::api(root, method, path, body)
+            } else if path == "/api/sub-settings" {
+                outbounds::sub_settings_api(root, method, body)
+            } else if path == "/api/logs" {
+                panel_log::api(root, query)
+            } else {
+                Ok(sandbox::traffic_status(root))
+            };
+            match result {
+                Ok(j) => {
+                    let j = if method == "POST" && sandbox::enabled()
+                        && path != "/api/logs" {
+                        sandbox_sync_response(&j, &sandbox::sync(root))
+                    } else { j };
+                    ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store")
+                }
+                Err((code, e)) => {
+                    // Still sync: an activated-but-unhealthy outbound
+                    // must fail closed in the running config.
+                    if method == "POST" && sandbox::enabled() {
+                        let _ = sandbox::sync(root);
+                    }
+                    panel_log::error(root, "outbound", &format!("{method} {path}: {e}"));
+                    let mut m = String::from("{\"error\":\"");
+                    esc_into(&mut m, &e); m.push_str("\"}");
+                    (if code == 404 { "404 Not Found" }
+                     else if code == 502 { "502 Bad Gateway" }
+                     else if code == 500 { "500 Internal Server Error" }
+                     else { "400 Bad Request" },
                      "application/json", Arc::new(m.into_bytes()), "no-store")
                 }
             }

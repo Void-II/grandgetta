@@ -276,6 +276,49 @@ impl Conn {
         unsafe { (self.api.finalize)(st); }
         if rc == DONE { Ok(self.changes() > 0) } else { Err(self.err()) }
     }
+    /// Atomic traffic fold: up/down/used += deltas, last_seen set
+    /// (in extra_json), cap reported. Returns (used, capped).
+    pub fn add_traffic(&self, name: &str, up: f64, down: f64, now: f64)
+        -> Result<Option<(f64, bool)>, String> {
+        self.exec("BEGIN IMMEDIATE")?;
+        let r = (|| {
+            let Some(mut u) = self.by_name(name)? else { return Ok(None) };
+            let total_up = u.get("up_bytes").map(|v| v.as_f64()).unwrap_or(0.0) + up;
+            let total_down = u.get("down_bytes").map(|v| v.as_f64()).unwrap_or(0.0) + down;
+            let used = total_up + total_down;
+            let cap = u.get("volume_gb").map(|v| v.as_f64()).unwrap_or(0.0);
+            let capped = cap > 0.0 && used >= cap * 1073741824.0;
+            u.set("last_seen_unix", J::Num(now));
+            let st = self.prepare(
+                "UPDATE users SET up_bytes=?2, down_bytes=?3, used_bytes=?4, extra_json=?5 WHERE name=?1")?;
+            self.bind_text(st, 1, name);
+            unsafe {
+                (self.api.bind_double)(st, 2, total_up);
+                (self.api.bind_double)(st, 3, total_down);
+                (self.api.bind_double)(st, 4, used);
+            }
+            self.bind_text(st, 5, &extra_json(&u));
+            let rc = unsafe { (self.api.step)(st) };
+            unsafe { (self.api.finalize)(st); }
+            if rc != DONE { return Err(self.err()); }
+            Ok(Some((used, capped)))
+        })();
+        match r { Ok(v) => { self.exec("COMMIT")?; Ok(v) }
+                  Err(e) => { let _ = self.exec("ROLLBACK"); Err(e) } }
+    }
+    /// Merge fields into extra_json (outbound assignment, sub
+    /// settings per user). Returns false when user is missing.
+    pub fn update_extra(&self, name: &str, fields: &[(String, J)])
+        -> Result<bool, String> {
+        let Some(mut u) = self.by_name(name)? else { return Ok(false) };
+        for (k, v) in fields { u.set(k, v.clone()); }
+        let st = self.prepare("UPDATE users SET extra_json=?2 WHERE name=?1")?;
+        self.bind_text(st, 1, name);
+        self.bind_text(st, 2, &extra_json(&u));
+        let rc = unsafe { (self.api.step)(st) };
+        unsafe { (self.api.finalize)(st); }
+        if rc == DONE { Ok(self.changes() > 0) } else { Err(self.err()) }
+    }
     /// Atomic single-row usage add; returns (used, capped, expired).
     pub fn add_usage(&self, name: &str, add: f64) -> Result<Option<(f64, bool, bool)>, String> {
         self.exec("BEGIN IMMEDIATE")?;

@@ -1,0 +1,387 @@
+//! Local exit services: Psiphon and Tor, managed by the panel in
+//! sandbox mode (no systemd). The panel downloads the official
+//! Psiphon ConsoleClient binary, generates its config, starts/stops
+//! the process (pidfile + log under ~/.gak-panel), and health-checks
+//! the SOCKS listener with a real CONNECT through the tunnel — the
+//! listener binds before the tunnel is up, so listener-up alone is
+//! never reported as healthy. Tor: system/apt binary or a supplied
+//! bin/tor, panel-generated torrc, same process management.
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use crate::helpers::{obj, write_secret_file, J};
+use crate::panel_log;
+
+pub const TOR_PORT: u16 = 19050;
+pub const PSIPHON_PORT: u16 = 19081;
+
+/// Official Psiphon binaries repo, pinned commit (no releases /
+/// checksums are published upstream; pin + our recorded SHA-256 is
+/// the integrity check). x86_64 only upstream — no official
+/// linux/arm64 ConsoleClient exists.
+const PSIPHON_COMMIT: &str = "5ef8dc79dc7cb19b0db998bbe6c595e856f49439";
+const PSIPHON_SHA256: &str =
+    "1bc1bffba94284562e3387e45be184ccfc9edbd753da6f9d058d4c9c167e3cfb";
+
+fn base(root: &Path) -> PathBuf { panel_log::base_dir(root) }
+fn bin_dir(root: &Path) -> PathBuf { base(root).join("bin") }
+fn run_dir(root: &Path) -> PathBuf { base(root).join("run") }
+fn pid_path(root: &Path, name: &str) -> PathBuf { run_dir(root).join(format!("{name}.pid")) }
+
+fn pid_alive(pid: i32) -> bool {
+    pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
+}
+fn read_pid(root: &Path, name: &str) -> Option<i32> {
+    std::fs::read_to_string(pid_path(root, name)).ok()
+        .and_then(|s| s.trim().parse().ok())
+}
+pub fn running(root: &Path, name: &str) -> bool {
+    read_pid(root, name).map(pid_alive).unwrap_or(false)
+}
+
+fn stop(root: &Path, name: &str) {
+    if let Some(pid) = read_pid(root, name) {
+        if pid_alive(pid) {
+            let _ = Command::new("kill").arg(pid.to_string()).output();
+            for _ in 0..20 {
+                if !pid_alive(pid) { break; }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if pid_alive(pid) {
+                let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
+            }
+        }
+    }
+    let _ = std::fs::remove_file(pid_path(root, name));
+}
+
+fn spawn_logged(root: &Path, name: &str, bin: &Path, args: &[String])
+    -> Result<i32, String> {
+    stop(root, name);
+    let _ = std::fs::create_dir_all(run_dir(root));
+    let _ = std::fs::create_dir_all(panel_log::log_dir(root));
+    let log_file = panel_log::log_dir(root).join(format!("{name}.log"));
+    // Cap service log growth: rotate at 2 MiB on (re)start.
+    if std::fs::metadata(&log_file).map(|m| m.len()).unwrap_or(0) > 2 * 1024 * 1024 {
+        let _ = std::fs::rename(&log_file,
+            panel_log::log_dir(root).join(format!("{name}.log.1")));
+    }
+    let out = std::fs::OpenOptions::new().create(true).append(true)
+        .open(&log_file).map_err(|e| format!("open {name} log: {e}"))?;
+    let err = out.try_clone().map_err(|e| e.to_string())?;
+    let child = Command::new(bin).args(args)
+        .stdout(Stdio::from(out)).stderr(Stdio::from(err))
+        .stdin(Stdio::null())
+        .spawn().map_err(|e| format!("start {name} ({}): {e}", bin.display()))?;
+    let pid = child.id() as i32;
+    // Detach: the panel must not wait on the service. The child is
+    // reaped by init when it exits; pidfile is our handle.
+    std::mem::forget(child);
+    write_secret_file(&pid_path(root, name), &pid.to_string())?;
+    panel_log::info(root, name, &format!("started pid={pid} bin={}", bin.display()));
+    Ok(pid)
+}
+
+/// SOCKS5 CONNECT through 127.0.0.1:port to host:port. Real egress
+/// proof for Psiphon/Tor (listener alone proves nothing).
+pub fn socks_connect_check(port: u16, host: &str, dest_port: u16) -> Result<(), String> {
+    let mut s = TcpStream::connect_timeout(
+        &format!("127.0.0.1:{port}").parse().unwrap(), Duration::from_secs(5))
+        .map_err(|e| format!("socks 127.0.0.1:{port} connect: {e}"))?;
+    s.set_read_timeout(Some(Duration::from_secs(20))).ok();
+    s.set_write_timeout(Some(Duration::from_secs(5))).ok();
+    s.write_all(&[5, 1, 0]).map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 2];
+    s.read_exact(&mut buf).map_err(|e| format!("socks greeting: {e}"))?;
+    if buf != [5, 0] { return Err(format!("socks greeting rejected: {buf:?}")); }
+    let mut req = vec![5, 1, 0, 3, host.len() as u8];
+    req.extend_from_slice(host.as_bytes());
+    req.extend_from_slice(&dest_port.to_be_bytes());
+    s.write_all(&req).map_err(|e| e.to_string())?;
+    let mut head = [0u8; 4];
+    s.read_exact(&mut head).map_err(|e| format!("socks connect reply: {e}"))?;
+    if head[1] != 0 {
+        return Err(format!("socks CONNECT to {host}:{dest_port} failed, reply code {} \
+            (tunnel not established yet, or egress blocked)", head[1]));
+    }
+    // Drain bound-address bytes.
+    let extra = match head[3] {
+        1 => 4 + 2,
+        3 => { let mut l = [0u8; 1]; s.read_exact(&mut l).map_err(|e| e.to_string())?;
+               l[0] as usize + 2 }
+        4 => 16 + 2,
+        _ => return Err("socks reply: unknown address type".into()),
+    };
+    let mut sink = vec![0u8; extra];
+    s.read_exact(&mut sink).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn wait_socks(root: &Path, name: &str, port: u16, secs: u64) -> Result<String, String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    let mut last = String::new();
+    while std::time::Instant::now() < deadline {
+        if !running(root, name) {
+            let tail = std::fs::read_to_string(
+                panel_log::log_dir(root).join(format!("{name}.log")))
+                .unwrap_or_default();
+            let last_lines: Vec<&str> = tail.lines().rev().take(5).collect();
+            return Err(format!("{name} process exited during startup; last log lines: {}",
+                last_lines.into_iter().rev().collect::<Vec<_>>().join(" | ")));
+        }
+        match socks_connect_check(port, "example.com", 80) {
+            Ok(()) => return Ok(format!("{name} tunnel up (SOCKS CONNECT ok on 127.0.0.1:{port})")),
+            Err(e) => last = e,
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    Err(format!("{name} did not establish a tunnel within {secs}s: {last} \
+                 (see Logs > {name})"))
+}
+
+// ---------------- Psiphon ----------------
+
+fn arch() -> String {
+    Command::new("uname").arg("-m").output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+pub fn psiphon_bin(root: &Path) -> PathBuf { bin_dir(root).join("psiphon-tunnel-core") }
+
+/// Download the official ConsoleClient (x86_64) at the pinned
+/// commit and verify our recorded SHA-256. arm64: no official
+/// binary exists — say so, with the build-from-source path.
+pub fn ensure_psiphon_binary(root: &Path) -> Result<PathBuf, String> {
+    let bin = psiphon_bin(root);
+    if bin.exists() { return Ok(bin); }
+    let a = arch();
+    if a != "x86_64" && a != "amd64" {
+        return Err(format!(
+            "no official Psiphon linux/{a} binary exists (upstream publishes x86_64 only). \
+             Build ConsoleClient from source (Go: git clone https://github.com/Psiphon-Labs/psiphon-tunnel-core, \
+             cd ConsoleClient && GOARCH=arm64 go build -o {} .) or place a binary at {} and retry",
+            bin.display(), bin.display()));
+    }
+    let url = format!(
+        "https://raw.githubusercontent.com/Psiphon-Labs/psiphon-tunnel-core-binaries/{PSIPHON_COMMIT}/linux/psiphon-tunnel-core-x86_64");
+    panel_log::info(root, "psiphon", &format!("downloading official binary {url}"));
+    let _ = std::fs::create_dir_all(bin_dir(root));
+    let tmp = bin_dir(root).join(".psiphon-download");
+    let out = Command::new("curl")
+        .args(["-fsSL", "--max-time", "180", "-o"])
+        .arg(&tmp).arg(&url).output()
+        .map_err(|e| format!("curl failed: {e}"))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("psiphon download failed (curl exit {:?}): {}",
+            out.status.code(), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let (hash, _) = crate::crypto::sha256_file_hex(&tmp, None)
+        .map_err(|e| format!("hash downloaded psiphon binary: {e}"))?;
+    if hash != PSIPHON_SHA256 {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "psiphon binary SHA-256 mismatch (got {hash}, pinned {PSIPHON_SHA256} for commit {PSIPHON_COMMIT}) — refusing to run it"));
+    }
+    std::fs::rename(&tmp, &bin).map_err(|e| e.to_string())?;
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755));
+    }
+    panel_log::info(root, "psiphon", "binary downloaded and SHA-256 verified");
+    Ok(bin)
+}
+
+/// Psiphon client config. Bootstrap values are the public-client
+/// defaults every public Psiphon build embeds (same values other
+/// open panels ship); an operator-supplied etc/psiphon.config, when
+/// present, is used as the base and only port/region/data-dir are
+/// overridden. Env overrides: GAK_PSIPHON_PROPAGATION_CHANNEL_ID,
+/// GAK_PSIPHON_SPONSOR_ID.
+pub fn psiphon_config(root: &Path, port: u16, region: &str) -> J {
+    let user_cfg = base(root).join("etc/psiphon.config");
+    let mut cfg = std::fs::read_to_string(&user_cfg).ok()
+        .and_then(|s| crate::helpers::parse_json(&s).ok())
+        .unwrap_or_else(|| {
+            let b64 = |u: &str| crate::crypto::b64(u.as_bytes());
+            let urls = |suffix: &str| J::Arr([
+                "https://s3.amazonaws.com/psiphon/web/mjr4-p23r-puwl/",
+                "https://www.blogsfmcancercitizen.com/web/mjr4-p23r-puwl/",
+                "https://www.herbxdiiincorporated.com/web/mjr4-p23r-puwl/",
+                "https://www.xydiamonddbexpert.com/web/mjr4-p23r-puwl/",
+            ].iter().map(|base| obj(vec![
+                ("URL", J::s(&b64(&format!("{base}{suffix}")))),
+                ("OnlyAfterAttempts", J::Num(0.0)),
+                ("SkipVerify", J::Bool(false)),
+            ])).collect());
+            obj(vec![
+                ("PropagationChannelId", J::s(&std::env::var(
+                    "GAK_PSIPHON_PROPAGATION_CHANNEL_ID")
+                    .unwrap_or_else(|_| "92AACC5BABE0944C".into()))),
+                ("SponsorId", J::s(&std::env::var("GAK_PSIPHON_SPONSOR_ID")
+                    .unwrap_or_else(|_| "1BC527D3D09985CF".into()))),
+                ("RemoteServerListURLs", urls("server_list_compressed")),
+                ("ObfuscatedServerListRootURLs", urls("osl")),
+                ("RemoteServerListSignaturePublicKey", J::s(
+                    "MIICIDANBgkqhkiG9w0BAQEFAAOCAg0AMIICCAKCAgEAt7Ls+/39r+T6zNW7GiVpJfzq/xvL9SBH5rIFnk0RXYEYavax3WS6HOD35eTAqn8AniOwiH+DOkvgSKF2caqk/y1dfq47Pdymtwzp9ikpB1C5OfAysXzBiwVJlCdajBKvBZDerV1cMvRzCKvKwRmvDmHgphQQ7WfXIGbRbmmk6opMBh3roE42KcotLFtqp0RRwLtcBRNtCdsrVsjiI1Lqz/lH+T61sGjSjQ3CHMuZYSQJZo/KrvzgQXpkaCTdbObxHqb6/+i1qaVOfEsvjoiyzTxJADvSytVtcTjijhPEV6XskJVHE1Zgl+7rATr/pDQkw6DPCNBS1+Y6fy7GstZALQXwEDN/qhQI9kWkHijT8ns+i1vGg00Mk/6J75arLhqcodWsdeG/M/moWgqQAnlZAGVtJI1OgeF5fsPpXu4kctOfuZlGjVZXQNW34aOzm8r8S0eVZitPlbhcPiR4gT/aSMz/wd8lZlzZYsje/Jr8u/YtlwjjreZrGRmG8KMOzukV3lLmMppXFMvl4bxv6YFEmIuTsOhbLTwFgh7KYNjodLj/LsqRVfwz31PgWQFTEPICV7GCvgVlPRxnofqKSjgTWI4mxDhBpVcATvaoBl1L/6WLbFvBsoAUBItWwctO2xalKxF5szhGm8lccoc5MZr8kfE0uxMgsxz4er68iCID+rsCAQM=")),
+                ("ServerEntrySignaturePublicKey", J::s(
+                    "sHuUVTWaRyh5pZwy4UguSgkwmBe0EHtJJkoF5WrxmvA=")),
+                ("ExchangeObfuscationKey", J::s(
+                    "DpXzloJk1Hw6aSzmKKky0xcahsEHubch81Mi6K0XMlU=")),
+                ("UseIndistinguishableTLS", J::Bool(true)),
+            ])
+        });
+    cfg.set("LocalSocksProxyPort", J::Num(port as f64));
+    cfg.set("DisableLocalHTTPProxy", J::Bool(true));
+    cfg.set("ListenInterface", J::s("127.0.0.1"));
+    cfg.set("EgressRegion", J::s(region));
+    cfg.set("DataRootDirectory",
+            J::s(&base(root).join("etc/psiphon-data").display().to_string()));
+    cfg.set("EstablishTunnelTimeoutSeconds", J::Num(120.0));
+    cfg
+}
+
+fn ensure_psiphon(root: &Path, outbound: &J) -> Result<String, String> {
+    let port = outbound.get("port").map(|v| v.as_f64() as u16)
+        .filter(|p| *p > 0).unwrap_or(PSIPHON_PORT);
+    let region = outbound.get("region").map(|v| v.as_str()).unwrap_or("");
+    // Already up with a working tunnel? Keep it.
+    if socks_connect_check(port, "example.com", 80).is_ok() {
+        return Ok(format!("psiphon tunnel up (SOCKS 127.0.0.1:{port}, region {})",
+            if region.is_empty() { "any" } else { region }));
+    }
+    let bin = ensure_psiphon_binary(root)?;
+    let cfg = psiphon_config(root, port, region);
+    let cfg_path = base(root).join("etc/psiphon-panel.config");
+    let _ = std::fs::create_dir_all(base(root).join("etc/psiphon-data"));
+    write_secret_file(&cfg_path, &cfg.render())?;
+    panel_log::info(root, "psiphon", &format!(
+        "starting (region {}, socks 127.0.0.1:{port})",
+        if region.is_empty() { "any" } else { region }));
+    spawn_logged(root, "psiphon", &bin,
+        &["-config".into(), cfg_path.display().to_string()])?;
+    wait_socks(root, "psiphon", port, 90)
+}
+
+// ---------------- Tor ----------------
+
+fn tor_bin(root: &Path) -> Option<PathBuf> {
+    let supplied = bin_dir(root).join("tor");
+    if supplied.exists() { return Some(supplied); }
+    for p in ["/usr/bin/tor", "/usr/sbin/tor", "/usr/local/bin/tor"] {
+        if Path::new(p).exists() { return Some(PathBuf::from(p)); }
+    }
+    None
+}
+
+/// Install tor via the system package manager when possible
+/// (root sandbox); otherwise a precise manual instruction.
+pub fn ensure_tor_binary(root: &Path) -> Result<PathBuf, String> {
+    if let Some(b) = tor_bin(root) { return Ok(b); }
+    if std::env::var("GAK_NO_PKG_INSTALL").map(|v| v == "1").unwrap_or(false) {
+        return Err("tor binary not found and GAK_NO_PKG_INSTALL=1; install tor \
+                    (apt-get install -y tor) or place a tor binary at ~/.gak-panel/bin/tor".into());
+    }
+    let (mgr, args): (&str, &[&str]) = if Path::new("/usr/bin/apt-get").exists() {
+        ("apt-get", &["install", "-y", "-qq", "tor"])
+    } else if Path::new("/usr/bin/dnf").exists() {
+        ("dnf", &["install", "-y", "tor"])
+    } else if Path::new("/sbin/apk").exists() {
+        ("apk", &["add", "--no-cache", "tor"])
+    } else {
+        return Err("tor binary not found and no supported package manager; \
+                    install tor manually or place a tor binary at ~/.gak-panel/bin/tor".into());
+    };
+    panel_log::info(root, "tor", &format!("installing tor via {mgr}"));
+    if mgr == "apt-get" {
+        let _ = Command::new("apt-get").arg("update")
+            .env("DEBIAN_FRONTEND", "noninteractive").output();
+    }
+    let out = Command::new(mgr).args(args)
+        .env("DEBIAN_FRONTEND", "noninteractive").output()
+        .map_err(|e| format!("{mgr} failed to run: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("{mgr} install tor failed (exit {:?}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("")));
+    }
+    tor_bin(root).ok_or_else(|| "tor installed but binary not found in PATH".to_string())
+}
+
+fn ensure_tor(root: &Path, outbound: &J) -> Result<String, String> {
+    let port = outbound.get("port").map(|v| v.as_f64() as u16)
+        .filter(|p| *p > 0).unwrap_or(TOR_PORT);
+    let region = outbound.get("region").map(|v| v.as_str()).unwrap_or("");
+    if socks_connect_check(port, "example.com", 80).is_ok() {
+        return Ok(format!("tor circuit up (SOCKS 127.0.0.1:{port})"));
+    }
+    let bin = ensure_tor_binary(root)?;
+    let data = base(root).join("etc/tor-data");
+    let _ = std::fs::create_dir_all(&data);
+    let mut torrc = format!(
+        "SocksPort 127.0.0.1:{port}\nDataDirectory {}\nLog notice file {}\n",
+        data.display(),
+        panel_log::log_dir(root).join("tor.log").display());
+    if region.len() == 2 && region.chars().all(|c| c.is_ascii_alphabetic()) {
+        torrc += &format!("ExitNodes {{{}}}\nStrictNodes 1\n",
+                          region.to_ascii_lowercase());
+    }
+    let cfg_path = base(root).join("etc/torrc-panel");
+    write_secret_file(&cfg_path, &torrc)?;
+    panel_log::info(root, "tor", &format!("starting (socks 127.0.0.1:{port})"));
+    spawn_logged(root, "tor", &bin,
+        &["-f".into(), cfg_path.display().to_string()])?;
+    wait_socks(root, "tor", port, 120)
+}
+
+/// Ensure the service behind a tor/psiphon outbound is running with
+/// a working tunnel. Other types: nothing to ensure.
+pub fn ensure(root: &Path, outbound: &J) -> Result<String, String> {
+    match outbound.get("type").map(|v| v.as_str()) {
+        Some("psiphon") => ensure_psiphon(root, outbound),
+        Some("tor") => ensure_tor(root, outbound),
+        _ => Ok(String::new()),
+    }
+}
+
+pub fn stop_service(root: &Path, name: &str) {
+    stop(root, name);
+    panel_log::info(root, name, "stopped");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn psiphon_config_shape() {
+        let dir = std::env::temp_dir().join(format!("gg-psi-test-{}", std::process::id()));
+        let root = dir.join("ui");
+        std::fs::create_dir_all(&root).unwrap();
+        std::env::set_var("GAK_HOME", &dir);
+        let cfg = psiphon_config(&root, 19081, "DE");
+        assert_eq!(cfg.get("LocalSocksProxyPort").unwrap().as_f64(), 19081.0);
+        assert_eq!(cfg.get("EgressRegion").unwrap().as_str(), "DE");
+        assert_eq!(cfg.get("PropagationChannelId").unwrap().as_str().len(), 16);
+        let urls = cfg.get("RemoteServerListURLs").unwrap().as_arr();
+        assert_eq!(urls.len(), 4);
+        // URLs are base64-encoded per upstream config format.
+        let first = urls[0].get("URL").unwrap().as_str();
+        let decoded = crate::crypto::b64_decode(first).unwrap();
+        assert!(String::from_utf8(decoded).unwrap()
+            .starts_with("https://s3.amazonaws.com/psiphon/"));
+        assert!(cfg.get("DisableLocalHTTPProxy").unwrap().as_bool());
+        std::env::remove_var("GAK_HOME");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn socks_check_refused_is_real_error() {
+        let e = socks_connect_check(9, "example.com", 80).unwrap_err();
+        assert!(e.contains("connect"), "{e}");
+    }
+}

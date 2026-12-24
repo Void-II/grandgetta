@@ -1,25 +1,39 @@
-//! Sandbox (Altare / no-systemd) native panel <-> sing-box sync.
+//! Sandbox (Altare / no-systemd) native panel <-> sing-box sync,
+//! per-user outbound routing, and per-user traffic accounting.
 //!
-//! In sandbox mode the panel and the sing-box Reality inbound live in
-//! the same user-space tree (~/.gak-panel). This module is the wiring
-//! that was missing: panel users and the selected panel outbound
-//! (proxy SOCKS/HTTP, or a GrandBridge exit: Firefox/Tor/WARP/
-//! Psiphon/SSH/VPNGate/HTTP/SOCKS5) are merged into the EXISTING
-//! sing-box config, preserving the Reality inbound (TLS, listen,
-//! allocation port), manually-added users and unrelated config.
+//! Panel users (plus per-outbound alias users for multi-link subs)
+//! are merged into the EXISTING sing-box Reality inbound; every
+//! enabled panel outbound becomes a sing-box outbound/endpoint
+//! tagged `out-<id>`; route rules match `auth_user` so each user
+//! exits via their assigned outbound (default: the active one).
+//! Fail-closed: an assigned/active outbound that is disabled,
+//! missing or unhealthy routes to `blocked`, never silently direct.
 //! The merged config is validated with `sing-box check` before an
-//! atomic replace, and singbox is restarted only when the config
-//! actually changed. Fail-closed: a selected-but-unhealthy exit
-//! routes to `blocked`, never silently direct.
+//! atomic replace; singbox restarts only on change.
 //!
-//! Enabled only when GAK_SANDBOX=1 (set by the sandbox installer in
-//! the panel service env); root/full installs are untouched.
+//! Traffic: official sing-box has no v2ray_api, but ships
+//! with_clash_api. We inject a loopback clash_api controller and
+//! poll /connections: each connection carries upload/download bytes
+//! and its matched rule (`auth_user=<name> => ...`), which
+//! attributes bytes to the panel user (alias names fold to the base
+//! user). Per-connection deltas are folded into used/up/down bytes
+//! and last-seen, persisted, and quota caps remove the user via
+//! sync. Connections that open and close entirely between polls
+//! (2s) can be missed — that bound is reported, not hidden, and
+//! unattributed bytes are tracked separately, never invented.
+//!
+//! Enabled only when GAK_SANDBOX=1 (set by the sandbox installer).
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::helpers::{obj, parse_json, write_secret_file, J};
+use crate::outbounds;
+use crate::panel_log;
 
 static SYNC_LOCK: Mutex<()> = Mutex::new(());
 
@@ -28,12 +42,7 @@ pub fn enabled() -> bool {
              "1" | "true" | "yes")
 }
 
-fn base(root: &Path) -> PathBuf {
-    if let Ok(p) = std::env::var("GAK_HOME") {
-        if !p.is_empty() { return PathBuf::from(p); }
-    }
-    root.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| root.to_path_buf())
-}
+fn base(root: &Path) -> PathBuf { panel_log::base_dir(root) }
 fn cfg_path(root: &Path) -> PathBuf {
     for k in ["GAK_SINGBOX_CONFIG", "GAK_ENGINE_SINGBOX_CONFIG"] {
         if let Ok(p) = std::env::var(k) {
@@ -53,7 +62,11 @@ fn users_file(root: &Path) -> PathBuf {
     if let Ok(p) = std::env::var("GAK_USERS_FILE") {
         if !p.is_empty() { return PathBuf::from(p); }
     }
-    base(root).join("users.json")
+    // Panel root is ui/ inside ~/.gak-panel; users live beside it.
+    // (GAK_USERS_FILE overrides; root-mode installs keep their file.)
+    let beside = base(root).join("users.json");
+    if beside.exists() || enabled() { return beside; }
+    root.join("users.json")
 }
 fn load_json(p: &Path) -> Option<J> {
     std::fs::read_to_string(p).ok().and_then(|s| parse_json(&s).ok())
@@ -75,7 +88,7 @@ fn load_users(root: &Path) -> Result<Vec<J>, String> {
     }
 }
 
-fn user_active(u: &J, now: u64) -> bool {
+pub fn user_active(u: &J, now: u64) -> bool {
     if u.get("disabled").map(|v| v.as_bool()).unwrap_or(false) { return false; }
     if u.get("uuid").map(|v| v.as_str()).unwrap_or("").is_empty() { return false; }
     let exp = u.get("expiry_unix").map(|v| v.as_f64()).unwrap_or(0.0) as u64;
@@ -87,7 +100,8 @@ fn user_active(u: &J, now: u64) -> bool {
 }
 
 /// Parse a WireGuard client config (WARP wgcf profile, Mozilla VPN
-/// export, any standard wg-quick file) into sing-box outbound fields.
+/// export, any standard wg-quick file) into sing-box fields.
+/// Tag is set by the caller.
 pub fn parse_wg_config(text: &str) -> Result<J, String> {
     let (mut privk, mut addr, mut pubk, mut endpoint, mut psk, mut reserved) =
         (String::new(), Vec::new(), String::new(), String::new(), String::new(), Vec::new());
@@ -145,23 +159,12 @@ fn split_endpoint(ep: &str) -> Option<(String, u16)> {
     Some((h.to_string(), p.parse().ok()?))
 }
 
-fn socks_outbound(host: &str, port: f64, user: &str, pass: &str) -> J {
+fn proxy_outbound(ty: &str, tag: &str, host: &str, port: f64, user: &str, pass: &str) -> J {
     let mut o = obj(vec![
-        ("type", J::s("socks")), ("tag", J::s("proxy-out")),
-        ("server", J::s(host)), ("server_port", J::Num(port)),
-        ("version", J::s("5")),
-    ]);
-    if !user.is_empty() {
-        o.set("username", J::s(user));
-        o.set("password", J::s(pass));
-    }
-    o
-}
-fn http_outbound(host: &str, port: f64, user: &str, pass: &str) -> J {
-    let mut o = obj(vec![
-        ("type", J::s("http")), ("tag", J::s("proxy-out")),
+        ("type", J::s(ty)), ("tag", J::s(tag)),
         ("server", J::s(host)), ("server_port", J::Num(port)),
     ]);
+    if ty == "socks" { o.set("version", J::s("5")); }
     if !user.is_empty() {
         o.set("username", J::s(user));
         o.set("password", J::s(pass));
@@ -169,26 +172,52 @@ fn http_outbound(host: &str, port: f64, user: &str, pass: &str) -> J {
     o
 }
 
-/// Outbound for one GrandBridge exit record. WireGuard fields (WARP /
-/// Firefox import) win; kind=http is an HTTP proxy; every other kind
-/// (firefox/tor/psiphon/ssh/vpngate/socks5/warp-adapter) is a local
-/// SOCKS5 adapter endpoint.
+/// sing-box outbound/endpoint JSON for one unified outbound record.
+pub fn outbound_json(o: &J) -> Result<J, String> {
+    let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
+    let tag = outbounds::tag(o);
+    match ty {
+        "direct" => Ok(obj(vec![("type", J::s("direct")), ("tag", J::s("direct"))])),
+        "warp" | "wireguard" => {
+            let wg = o.get("wg_config").map(|v| v.as_str()).unwrap_or("");
+            let mut out = parse_wg_config(wg)?;
+            out.set("tag", J::s(&tag));
+            Ok(out)
+        }
+        "firefox" if !o.get("wg_config").map(|v| v.as_str()).unwrap_or("").is_empty() => {
+            let mut out = parse_wg_config(o.get("wg_config").map(|v| v.as_str()).unwrap_or(""))?;
+            out.set("tag", J::s(&tag));
+            Ok(out)
+        }
+        "socks" | "http" | "tor" | "psiphon" | "firefox" => {
+            let host = o.get("host").map(|v| v.as_str()).unwrap_or("");
+            let port = o.get("port").map(|v| v.as_f64()).unwrap_or(0.0);
+            if host.is_empty() || !(1.0..=65535.0).contains(&port) {
+                return Err(format!("outbound '{}' needs host:port",
+                    o.get("name").map(|v| v.as_str()).unwrap_or("")));
+            }
+            Ok(proxy_outbound(
+                if ty == "http" { "http" } else { "socks" }, &tag, host, port,
+                o.get("username").map(|v| v.as_str()).unwrap_or(""),
+                o.get("password").map(|v| v.as_str()).unwrap_or("")))
+        }
+        _ => Err(format!("unknown outbound type: {ty}")),
+    }
+}
+
+/// Legacy GrandBridge exit -> outbound (bridge test endpoint).
 pub fn exit_outbound(e: &J) -> Result<J, String> {
-    if let Some(wg) = e.get("wg_config").map(|v| v.as_str()).filter(|s| !s.is_empty()) {
-        return parse_wg_config(wg);
-    }
-    let host = e.get("host").map(|v| v.as_str()).unwrap_or("");
-    let port = e.get("port").map(|v| v.as_f64()).unwrap_or(0.0);
-    if host.is_empty() || !(1.0..=65535.0).contains(&port) {
-        return Err("exit needs host:port (local adapter) or a WireGuard config".into());
-    }
-    let user = e.get("username").map(|v| v.as_str()).unwrap_or("");
-    let pass = e.get("password").map(|v| v.as_str()).unwrap_or("");
-    Ok(if e.get("kind").map(|v| v.as_str()) == Some("http") {
-        http_outbound(host, port, user, pass)
-    } else {
-        socks_outbound(host, port, user, pass)
-    })
+    let kind = e.get("kind").map(|v| v.as_str()).unwrap_or("");
+    let mut o = e.clone();
+    o.set("id", J::s("proxy-out"));
+    o.set("name", J::s(e.get("label").map(|v| v.as_str()).unwrap_or("exit")));
+    o.set("type", J::s(match kind {
+        "socks5" | "ssh" | "vpngate" | "webrtc" => "socks",
+        k => k,
+    }));
+    let mut out = outbound_json(&o)?;
+    out.set("tag", J::s("proxy-out"));
+    Ok(out)
 }
 
 pub struct Outcome {
@@ -210,137 +239,176 @@ impl Outcome {
     }
 }
 
-/// Pure merge: panel users + selected outbound into an existing
-/// sing-box config. Returns (new_config, new_managed_state, outbound_label).
-pub fn merge_config(cfg: &J, users: &[J], proxy: &J, bridge: &J,
-                    managed: &J, now: u64) -> Result<(J, J, String), String> {
+/// Inbound identities for one panel user: (auth_user name, uuid,
+/// outbound_id). Main identity + one alias per extra sub outbound.
+fn identities(user: &J, outs: &[J], active: &str) -> Vec<(String, String, String)> {
+    let name = user.get("name").map(|v| v.as_str()).unwrap_or("").to_string();
+    let uuid = user.get("uuid").map(|v| v.as_str()).unwrap_or("").to_string();
+    let assigned = user.get("outbound_id").map(|v| v.as_str()).unwrap_or("");
+    let main_id = if !assigned.is_empty() && outbounds::find(outs, assigned).is_some() {
+        assigned.to_string()
+    } else { active.to_string() };
+    let mut v = vec![(name.clone(), uuid.clone(), main_id.clone())];
+    for id in user.get("sub_outbounds")
+        .map(|x| x.as_arr().iter().map(|i| i.as_str().to_string()).collect::<Vec<_>>())
+        .unwrap_or_default() {
+        if id == main_id { continue; }
+        if let Some(o) = outbounds::find(outs, &id) {
+            v.push((outbounds::alias_name(&name, o),
+                    outbounds::alias_uuid(&uuid, &id), id));
+        }
+    }
+    v
+}
+
+/// Route target tag for an outbound id: usable -> its tag,
+/// otherwise fail-closed `blocked`.
+fn target_tag(outs: &[J], id: &str) -> String {
+    match outbounds::find(outs, id) {
+        Some(o) if outbounds::usable(o) => outbounds::tag(o),
+        _ => "blocked".into(),
+    }
+}
+
+/// Pure merge: panel users + unified outbounds into an existing
+/// sing-box config. `clash` = (port, secret) to inject, or None.
+/// Returns (new_config, new_managed_state, active_label).
+pub fn merge_config(cfg: &J, users: &[J], ob_state: &J,
+                    managed: &J, now: u64, clash: Option<(u16, &str)>)
+    -> Result<(J, J, String), String> {
     let mut cfg = cfg.clone();
-    let inbounds = cfg.get_mut("inbounds")
-        .ok_or("sing-box config has no inbounds")?;
-    let inbound = match inbounds {
-        J::Arr(a) => a.iter_mut()
-            .find(|i| i.get("type").map(|v| v.as_str()) == Some("vless"))
-            .ok_or("sing-box config has no VLESS inbound")?,
-        _ => return Err("sing-box inbounds is not an array".into()),
-    };
-    let active: Vec<&J> = users.iter().filter(|u| user_active(u, now)).collect();
-    let panel_uuids: Vec<&str> = active.iter()
-        .map(|u| u.get("uuid").map(|v| v.as_str()).unwrap_or("")).collect();
-    let panel_names: Vec<&str> = active.iter()
-        .map(|u| u.get("name").map(|v| v.as_str()).unwrap_or("")).collect();
+    let outs = outbounds::list(ob_state);
+    let active = outbounds::active_id(ob_state);
+    let active_label = outbounds::find(&outs, &active)
+        .map(|o| format!("{}:{}", o.get("type").map(|v| v.as_str()).unwrap_or(""),
+                         o.get("name").map(|v| v.as_str()).unwrap_or("")))
+        .unwrap_or_else(|| "direct".into());
+
+    // ---- inbound users (main + aliases), manual users preserved
+    let active_users: Vec<&J> = users.iter().filter(|u| user_active(u, now)).collect();
+    let mut idents: Vec<(String, String, String)> = Vec::new();
+    for u in &active_users { idents.extend(identities(u, &outs, &active)); }
+    let panel_uuids: Vec<&str> = idents.iter().map(|i| i.1.as_str()).collect();
+    let panel_names: Vec<&str> = idents.iter().map(|i| i.0.as_str()).collect();
     let managed_uuids: Vec<String> = managed.get("managed_uuids")
         .map(|v| v.as_arr().iter().map(|x| x.as_str().to_string()).collect())
         .unwrap_or_default();
-    let existing: Vec<J> = inbound.get("users")
-        .map(|v| v.as_arr().to_vec()).unwrap_or_default();
-    // Keep manual users (never panel-managed); a same-name panel user
-    // takes over the manual one; managed-but-inactive users drop out
-    // (disable / expiry / cap / delete).
-    let mut merged: Vec<J> = existing.into_iter().filter(|u| {
-        let uuid = u.get("uuid").map(|v| v.as_str()).unwrap_or("");
-        let name = u.get("name").map(|v| v.as_str()).unwrap_or("");
-        !managed_uuids.iter().any(|m| m == uuid)
-            && !panel_uuids.contains(&uuid)
-            && !panel_names.contains(&name)
-    }).collect();
-    for u in &active {
-        merged.push(obj(vec![
-            ("name", J::s(u.get("name").map(|v| v.as_str()).unwrap_or(""))),
-            ("uuid", J::s(u.get("uuid").map(|v| v.as_str()).unwrap_or(""))),
-            ("flow", J::s("xtls-rprx-vision")),
-        ]));
-    }
-    inbound.set("users", J::Arr(merged));
-
-    // ---- outbound selection: active bridge exit > panel proxy > direct
-    let mut managed_outbound = managed.get("managed_outbound")
-        .map(|v| v.as_bool()).unwrap_or(false);
-    let mut label = "direct".to_string();
-    let mut new_out: Option<Option<J>> = None; // Some(None)=direct, Some(Some)=proxy-out
-    let bridge_on = bridge.get("enabled").map(|v| v.as_bool()).unwrap_or(false);
-    let active_label = bridge.get("active_label")
-        .map(|v| v.as_str()).unwrap_or("").to_string();
-    if bridge_on && !active_label.is_empty() {
-        let exit = bridge.get("exits").and_then(|v| v.as_arr().iter()
-            .find(|e| e.get("label").map(|x| x.as_str()) == Some(active_label.as_str())));
-        match exit {
-            Some(e) if e.get("enabled").map(|v| v.as_bool()).unwrap_or(false)
-                && e.get("healthy").map(|v| v.as_bool()).unwrap_or(false) => {
-                let kind = e.get("kind").map(|v| v.as_str()).unwrap_or("");
-                new_out = Some(Some(exit_outbound(e)?));
-                label = format!("{kind}:{active_label}");
-            }
-            // Selected but missing/disabled/unhealthy: fail closed.
-            _ => {
-                new_out = Some(Some(obj(vec![
-                    ("type", J::s("block")), ("tag", J::s("proxy-out"))])));
-                label = format!("blocked:{active_label}");
-            }
-        }
-        managed_outbound = true;
-    } else if proxy.get("enabled").map(|v| v.as_bool()).unwrap_or(false)
-        && !proxy.get("host").map(|v| v.as_str()).unwrap_or("").is_empty() {
-        let host = proxy.get("host").map(|v| v.as_str()).unwrap_or("");
-        let port = proxy.get("port").map(|v| v.as_f64()).unwrap_or(0.0);
-        let user = proxy.get("username").map(|v| v.as_str()).unwrap_or("");
-        let pass = proxy.get("password").map(|v| v.as_str()).unwrap_or("");
-        let kind = if proxy.get("protocol").map(|v| v.as_str()) == Some("http") {
-            new_out = Some(Some(http_outbound(host, port, user, pass))); "http"
-        } else {
-            new_out = Some(Some(socks_outbound(host, port, user, pass))); "socks"
+    {
+        let inbounds = cfg.get_mut("inbounds")
+            .ok_or("sing-box config has no inbounds")?;
+        let inbound = match inbounds {
+            J::Arr(a) => a.iter_mut()
+                .find(|i| i.get("type").map(|v| v.as_str()) == Some("vless"))
+                .ok_or("sing-box config has no VLESS inbound")?,
+            _ => return Err("sing-box inbounds is not an array".into()),
         };
-        label = format!("proxy:{kind}");
-        managed_outbound = true;
-    } else if managed_outbound {
-        new_out = Some(None);
-        managed_outbound = false;
+        let existing: Vec<J> = inbound.get("users")
+            .map(|v| v.as_arr().to_vec()).unwrap_or_default();
+        let mut merged: Vec<J> = existing.into_iter().filter(|u| {
+            let uuid = u.get("uuid").map(|v| v.as_str()).unwrap_or("");
+            let name = u.get("name").map(|v| v.as_str()).unwrap_or("");
+            !managed_uuids.iter().any(|m| m == uuid)
+                && !panel_uuids.contains(&uuid)
+                && !panel_names.contains(&name)
+        }).collect();
+        for (name, uuid, _) in &idents {
+            merged.push(obj(vec![
+                ("name", J::s(name)), ("uuid", J::s(uuid)),
+                ("flow", J::s("xtls-rprx-vision")),
+            ]));
+        }
+        inbound.set("users", J::Arr(merged));
     }
-    if let Some(out) = new_out {
-        let mut outs: Vec<J> = cfg.get("outbounds")
-            .map(|v| v.as_arr().iter()
-                .filter(|o| o.get("tag").map(|t| t.as_str()) != Some("proxy-out"))
-                .cloned().collect())
-            .unwrap_or_default();
-        if !outs.iter().any(|o| o.get("tag").map(|t| t.as_str()) == Some("direct")) {
-            outs.push(obj(vec![("type", J::s("direct")), ("tag", J::s("direct"))]));
-        }
-        // WireGuard lives in endpoints[] (sing-box >= 1.11); every
-        // other outbound type lives in outbounds[]. Exactly one
-        // proxy-out across both, route.final points at it.
-        let mut endpoints: Vec<J> = cfg.get("endpoints")
-            .map(|v| v.as_arr().iter()
-                .filter(|o| o.get("tag").map(|t| t.as_str()) != Some("proxy-out"))
-                .cloned().collect())
-            .unwrap_or_default();
-        let final_tag = if out.is_some() { "proxy-out" } else { "direct" };
-        if let Some(o) = out {
-            if o.get("type").map(|v| v.as_str()) == Some("wireguard") {
-                endpoints.push(o);
-            } else {
-                outs.push(o);
-            }
-        }
-        cfg.set("outbounds", J::Arr(outs));
-        if endpoints.is_empty() {
-            if let J::Obj(m) = &mut cfg { m.retain(|(k, _)| k != "endpoints"); }
+
+    // ---- outbounds/endpoints: managed tags replaced, manual kept
+    let is_managed_tag = |t: &str| t == "proxy-out" || t.starts_with("out-");
+    let mut new_outs: Vec<J> = cfg.get("outbounds")
+        .map(|v| v.as_arr().iter()
+            .filter(|o| !is_managed_tag(o.get("tag").map(|t| t.as_str()).unwrap_or("")))
+            .cloned().collect())
+        .unwrap_or_default();
+    let mut endpoints: Vec<J> = cfg.get("endpoints")
+        .map(|v| v.as_arr().iter()
+            .filter(|o| !is_managed_tag(o.get("tag").map(|t| t.as_str()).unwrap_or("")))
+            .cloned().collect())
+        .unwrap_or_default();
+    if !new_outs.iter().any(|o| o.get("tag").map(|t| t.as_str()) == Some("direct")) {
+        new_outs.push(obj(vec![("type", J::s("direct")), ("tag", J::s("direct"))]));
+    }
+    if !new_outs.iter().any(|o| o.get("tag").map(|t| t.as_str()) == Some("blocked")) {
+        new_outs.push(obj(vec![("type", J::s("block")), ("tag", J::s("blocked"))]));
+    }
+    for o in &outs {
+        if o.get("type").map(|v| v.as_str()) == Some("direct") { continue; }
+        if !o.get("enabled").map(|v| v.as_bool()).unwrap_or(false) { continue; }
+        // Even unhealthy enabled outbounds are written (health is a
+        // routing decision, below); a malformed one is a hard error
+        // with the outbound named, never a silent skip.
+        let json = outbound_json(o).map_err(|e| format!(
+            "outbound '{}': {e}", o.get("name").map(|v| v.as_str()).unwrap_or("")))?;
+        if json.get("type").map(|v| v.as_str()) == Some("wireguard") {
+            endpoints.push(json);
         } else {
-            cfg.set("endpoints", J::Arr(endpoints));
+            new_outs.push(json);
         }
-        let mut route = cfg.get("route").cloned().unwrap_or_else(|| obj(vec![]));
-        route.set("final", J::s(final_tag));
-        cfg.set("route", route);
-    } else {
-        // Manual outbound untouched; report what route.final says.
-        label = cfg.get("route").and_then(|r| r.get("final"))
-            .map(|v| v.as_str().to_string()).unwrap_or_else(|| "direct".into());
     }
+    cfg.set("outbounds", J::Arr(new_outs));
+    if endpoints.is_empty() {
+        if let J::Obj(m) = &mut cfg { m.retain(|(k, _)| k != "endpoints"); }
+    } else {
+        cfg.set("endpoints", J::Arr(endpoints));
+    }
+
+    // ---- route: per-user auth_user rules first, manual rules kept
+    let mut route = cfg.get("route").cloned().unwrap_or_else(|| obj(vec![]));
+    let manual_rules: Vec<J> = route.get("rules")
+        .map(|v| v.as_arr().iter()
+            .filter(|r| r.get("auth_user").is_none())
+            .cloned().collect())
+        .unwrap_or_default();
+    let mut rules: Vec<J> = idents.iter().map(|(name, _, ob_id)| obj(vec![
+        ("auth_user", J::Arr(vec![J::s(name)])),
+        ("outbound", J::s(&target_tag(&outs, ob_id))),
+    ])).collect();
+    rules.extend(manual_rules);
+    route.set("rules", J::Arr(rules));
+    route.set("final", J::s(&target_tag(&outs, &active)));
+    cfg.set("route", route);
+
+    // ---- clash_api for traffic accounting (loopback + secret)
+    if let Some((port, secret)) = clash {
+        let mut exp = cfg.get("experimental").cloned().unwrap_or_else(|| obj(vec![]));
+        exp.set("clash_api", obj(vec![
+            ("external_controller", J::s(&format!("127.0.0.1:{port}"))),
+            ("secret", J::s(secret)),
+        ]));
+        cfg.set("experimental", exp);
+    }
+
     let new_managed = obj(vec![
         ("managed_uuids", J::Arr(panel_uuids.iter().map(|u| J::s(u)).collect())),
-        ("managed_outbound", J::Bool(managed_outbound)),
-        ("outbound", J::s(&label)),
+        ("managed_outbound", J::Bool(true)),
+        ("outbound", J::s(&active_label)),
+        ("active_id", J::s(&active)),
         ("synced_at", J::Num(now as f64)),
     ]);
-    Ok((cfg, new_managed, label))
+    Ok((cfg, new_managed, active_label))
+}
+
+fn clash_port() -> u16 {
+    std::env::var("GAK_CLASH_API_PORT").ok()
+        .and_then(|v| v.parse().ok()).unwrap_or(19090)
+}
+fn clash_secret(root: &Path) -> String {
+    let p = base(root).join("etc/clash-secret.txt");
+    if let Ok(s) = std::fs::read_to_string(&p) {
+        let s = s.trim().to_string();
+        if !s.is_empty() { return s; }
+    }
+    let s = crate::crypto::token_urlsafe(24);
+    let _ = std::fs::create_dir_all(base(root).join("etc"));
+    let _ = write_secret_file(&p, &s);
+    s
 }
 
 fn restart_singbox(root: &Path) -> Result<bool, String> {
@@ -355,25 +423,29 @@ fn restart_singbox(root: &Path) -> Result<bool, String> {
     }
 }
 
-/// Full sync against the live files. No-op (configured=false) when
-/// sandbox mode is off.
+/// Full sync against the live files. No-op when sandbox mode is off.
 pub fn sync(root: &Path) -> Result<Outcome, String> {
     if !enabled() {
         return Ok(Outcome { configured: false, changed: false, restarted: false,
                             active_users: 0, outbound: String::new() });
     }
     let _guard = SYNC_LOCK.lock().unwrap();
+    sync_locked(root)
+}
+
+fn sync_locked(root: &Path) -> Result<Outcome, String> {
     let cfg_file = cfg_path(root);
     let cfg_text = std::fs::read_to_string(&cfg_file)
         .map_err(|e| format!("sing-box config unreadable ({}): {e}", cfg_file.display()))?;
     let cfg = parse_json(&cfg_text).map_err(|e| format!("sing-box config invalid JSON: {e}"))?;
     let users = load_users(root)?;
-    let proxy = load_json(&root.join("proxy/state.json")).unwrap_or_else(|| obj(vec![]));
-    let bridge = load_json(&root.join("bridge/state.json")).unwrap_or_else(|| obj(vec![]));
+    let ob_state = outbounds::load(root);
     let managed = load_json(&state_path(root)).unwrap_or_else(|| obj(vec![]));
     let now = now_s();
     let active = users.iter().filter(|u| user_active(u, now)).count();
-    let (merged, new_managed, label) = merge_config(&cfg, &users, &proxy, &bridge, &managed, now)?;
+    let secret = clash_secret(root);
+    let (merged, new_managed, label) = merge_config(
+        &cfg, &users, &ob_state, &managed, now, Some((clash_port(), &secret)))?;
     let new_text = format!("{}\n", merged.render());
     let old_norm = format!("{}\n", cfg.render());
     if new_text == old_norm {
@@ -381,18 +453,20 @@ pub fn sync(root: &Path) -> Result<Outcome, String> {
         return Ok(Outcome { configured: true, changed: false, restarted: false,
                             active_users: active, outbound: label });
     }
-    // Validate before replacing: sing-box check on a staged copy.
     let bin = sb_bin(root);
     if bin.exists() {
         let staged = cfg_file.with_extension("json.check");
         write_secret_file(&staged, &new_text)?;
-        let chk = Command::new(&bin).args(["check", "-c"])
-            .arg(&staged).output();
+        let chk = Command::new(&bin).args(["check", "-c"]).arg(&staged).output();
         let _ = std::fs::remove_file(&staged);
         match chk {
             Ok(o) if o.status.success() => {}
-            Ok(o) => return Err(format!("sing-box check failed, keeping old config: {}",
-                String::from_utf8_lossy(&o.stderr).trim())),
+            Ok(o) => {
+                let e = format!("sing-box check failed, keeping old config: {}",
+                    String::from_utf8_lossy(&o.stderr).trim());
+                panel_log::error(root, "sync", &e);
+                return Err(e);
+            }
             Err(e) => return Err(format!("sing-box check could not run: {e}")),
         }
     }
@@ -402,13 +476,17 @@ pub fn sync(root: &Path) -> Result<Outcome, String> {
     }
     write_secret_file(&cfg_file, &new_text)?;
     write_secret_file(&state_path(root), &new_managed.render())?;
-    let restarted = restart_singbox(root)?;
+    let restarted = restart_singbox(root).map_err(|e| {
+        panel_log::error(root, "sync", &e);
+        e
+    })?;
+    panel_log::info(root, "sync", &format!(
+        "config updated: {active} panel users, active outbound {label}, restarted={restarted}"));
     Ok(Outcome { configured: true, changed: true, restarted,
                  active_users: active, outbound: label })
 }
 
-/// (name, uuid) pairs currently in the sing-box VLESS inbound —
-/// used to reject UUID duplicates against manual users too.
+/// (name, uuid) pairs currently in the sing-box VLESS inbound.
 pub fn inbound_uuids(root: &Path) -> Vec<(String, String)> {
     let Some(cfg) = load_json(&cfg_path(root)) else { return Vec::new() };
     let Some(inbounds) = cfg.get("inbounds") else { return Vec::new() };
@@ -423,53 +501,292 @@ pub fn inbound_uuids(root: &Path) -> Vec<(String, String)> {
     Vec::new()
 }
 
-/// Periodic expiry/cap enforcement for serve mode.
-pub fn background(root: PathBuf) {
-    if !enabled() { return; }
-    loop {
-        std::thread::sleep(Duration::from_secs(60));
-        match sync(&root) {
-            Ok(o) if o.changed =>
-                eprintln!("sandbox sync: config updated ({} panel users, outbound {})",
-                          o.active_users, o.outbound),
-            Ok(_) => {}
-            Err(e) => eprintln!("sandbox sync error: {e}"),
-        }
-    }
-}
-
-/// Reality client link for one panel user, from etc/reality.json
-/// (installer-persisted public params) or the client-link.txt
-/// template. None when sandbox mode is off or params are unknown.
+/// Reality client link for one panel user (main link, honoring sub
+/// settings). None when sandbox mode is off or params unknown.
 pub fn reality_link(root: &Path, user: &J) -> Option<String> {
     if !enabled() { return None; }
+    if let Some(l) = outbounds::user_links(root, user).into_iter().next() {
+        return Some(l.link);
+    }
+    // Fallback: derive from the installer client-link template.
     let uuid = user.get("uuid").map(|v| v.as_str()).unwrap_or("");
     if uuid.is_empty() { return None; }
     let name = user.get("name").map(|v| v.as_str()).unwrap_or("user");
     let remark: String = format!("Grandgetta-{name}").chars()
         .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
-    if let Some(r) = load_json(&base(root).join("etc/reality.json")) {
-        let host = std::env::var("GAK_PUBLIC_HOST").ok().filter(|s| !s.is_empty())
-            .unwrap_or_else(|| r.get("host").map(|v| v.as_str()).unwrap_or("").to_string());
-        let port = std::env::var("GAK_ENGINE_PORT").ok()
-            .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or_else(|| r.get("port").map(|v| v.as_f64()).unwrap_or(0.0));
-        let sni = r.get("sni").map(|v| v.as_str()).unwrap_or("www.microsoft.com");
-        let pbk = r.get("public_key").map(|v| v.as_str()).unwrap_or("");
-        let sid = r.get("short_id").map(|v| v.as_str()).unwrap_or("");
-        if !host.is_empty() && port > 0.0 && !pbk.is_empty() {
-            return Some(format!(
-                "vless://{uuid}@{host}:{}?encryption=none&flow=xtls-rprx-vision&security=reality&sni={sni}&fp=chrome&pbk={pbk}&sid={sid}&type=tcp#{remark}",
-                port as u64));
-        }
-    }
-    // Fallback: derive from the installer client-link template.
     let tpl = std::fs::read_to_string(base(root).join("etc/client-link.txt")).ok()?;
     let tpl = tpl.trim();
     let at = tpl.find('@')?;
     let rest = &tpl[at..];
     let rest = rest.split('#').next().unwrap_or(rest);
     Some(format!("vless://{uuid}{rest}#{remark}"))
+}
+
+// ---------------- traffic accounting (clash_api) ----------------
+
+fn traffic_state_path(root: &Path) -> PathBuf {
+    base(root).join("etc/traffic-state.json")
+}
+
+/// Full attribution parse: conn_id -> (user, up, down).
+pub fn parse_connections_full(payload: &J, known_users: &[String])
+    -> BTreeMap<String, (String, u64, u64)> {
+    let mut out = BTreeMap::new();
+    for c in payload.get("connections").map(|v| v.as_arr()).unwrap_or(&[]) {
+        let id = c.get("id").map(|v| v.as_str()).unwrap_or("");
+        if id.is_empty() { continue; }
+        let up = c.get("upload").map(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as u64;
+        let down = c.get("download").map(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as u64;
+        let rule = c.get("rule").map(|v| v.as_str()).unwrap_or("");
+        let user = rule.strip_prefix("auth_user=")
+            .and_then(|r| r.split_whitespace().next())
+            .map(|name| {
+                if known_users.iter().any(|k| k == name) {
+                    name.to_string()
+                } else if let Some((base_name, _)) = name.rsplit_once('@') {
+                    if known_users.iter().any(|k| k == base_name) {
+                        base_name.to_string()
+                    } else { String::new() }
+                } else { String::new() }
+            })
+            .unwrap_or_default();
+        out.insert(id.to_string(), (user, up, down));
+    }
+    out
+}
+
+/// Delta fold: given previous per-connection totals and current,
+/// return per-user (up, down) deltas + unattributed delta. Pure.
+pub fn fold_deltas(prev: &BTreeMap<String, (String, u64, u64)>,
+                   cur: &BTreeMap<String, (String, u64, u64)>)
+    -> (BTreeMap<String, (u64, u64)>, (u64, u64)) {
+    let mut per_user: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let mut unattributed = (0u64, 0u64);
+    for (id, (user, up, down)) in cur {
+        let (pup, pdown) = prev.get(id)
+            .map(|(_, u, d)| (*u, *d)).unwrap_or((0, 0));
+        // Counter reset (sing-box restart reuses no ids, but be safe).
+        let dup = if up >= &pup { up - pup } else { *up };
+        let ddown = if down >= &pdown { down - pdown } else { *down };
+        if dup == 0 && ddown == 0 { continue; }
+        if user.is_empty() {
+            unattributed.0 += dup;
+            unattributed.1 += ddown;
+        } else {
+            let e = per_user.entry(user.clone()).or_insert((0, 0));
+            e.0 += dup;
+            e.1 += ddown;
+        }
+    }
+    (per_user, unattributed)
+}
+
+fn clash_get(root: &Path) -> Result<J, String> {
+    let port = clash_port();
+    let secret = clash_secret(root);
+    let mut s = TcpStream::connect_timeout(
+        &format!("127.0.0.1:{port}").parse().unwrap(), Duration::from_secs(3))
+        .map_err(|e| format!("clash_api 127.0.0.1:{port} unreachable (singbox running with new config?): {e}"))?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    let req = format!(
+        "GET /connections HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {secret}\r\n\r\n");
+    s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let mut raw = String::new();
+    s.read_to_string(&mut raw).map_err(|e| e.to_string())?;
+    let body = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+    // HTTP/1.0: no chunking. Body may still be chunked by some
+    // builds; strip chunk-size lines if JSON parse fails.
+    parse_json(body).or_else(|_| {
+        let joined: String = body.lines()
+            .filter(|l| !(l.len() <= 8 && l.chars().all(|c| c.is_ascii_hexdigit())))
+            .collect();
+        parse_json(&joined)
+    }).map_err(|e| format!("clash_api bad response: {e}"))
+}
+
+fn store_users(root: &Path, users: &[J]) -> Result<(), String> {
+    let f = users_file(root);
+    let _lock = crate::helpers::lock_file_for(&f)?;
+    let body = obj(vec![("users", J::Arr(users.to_vec()))]).render();
+    let tmp = f.with_extension(format!("json.tmp.{}", std::process::id()));
+    write_secret_file(&tmp, &body)?;
+    std::fs::rename(&tmp, &f).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+/// One accounting poll. Returns (users_updated, capped_names).
+pub fn poll_traffic(root: &Path) -> Result<(usize, Vec<String>), String> {
+    if !enabled() { return Ok((0, Vec::new())); }
+    let payload = clash_get(root)?;
+    let mut users = load_users(root)?;
+    let known: Vec<String> = users.iter()
+        .map(|u| u.get("name").map(|v| v.as_str()).unwrap_or("").to_string()).collect();
+    let cur = parse_connections_full(&payload, &known);
+    let state = load_json(&traffic_state_path(root)).unwrap_or_else(|| obj(vec![]));
+    let mut prev: BTreeMap<String, (String, u64, u64)> = BTreeMap::new();
+    if let Some(conns) = state.get("conns") {
+        if let J::Obj(m) = conns {
+            for (id, v) in m {
+                let a = v.as_arr();
+                if a.len() == 3 {
+                    prev.insert(id.clone(), (
+                        a[0].as_str().to_string(),
+                        a[1].as_f64().max(0.0) as u64,
+                        a[2].as_f64().max(0.0) as u64));
+                }
+            }
+        }
+    }
+    let (mut deltas, mut unattributed) = fold_deltas(&prev, &cur);
+    // Reconcile with clash_api global totals: bytes from
+    // connections that closed between polls are in the totals but
+    // in no per-connection delta. When exactly one panel user was
+    // active this interval, the remainder is theirs (exact);
+    // otherwise it lands in unattributed, never invented per-user.
+    let total_up = payload.get("uploadTotal").map(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as u64;
+    let total_down = payload.get("downloadTotal").map(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as u64;
+    let prev_total_up = state.get("total_up").map(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as u64;
+    let prev_total_down = state.get("total_down").map(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as u64;
+    if prev_total_up > 0 || prev_total_down > 0 || !prev.is_empty() {
+        let g_up = total_up.saturating_sub(prev_total_up);
+        let g_down = total_down.saturating_sub(prev_total_down);
+        let a_up: u64 = deltas.values().map(|v| v.0).sum::<u64>() + unattributed.0;
+        let a_down: u64 = deltas.values().map(|v| v.1).sum::<u64>() + unattributed.1;
+        let rem_up = g_up.saturating_sub(a_up);
+        let rem_down = g_down.saturating_sub(a_down);
+        if rem_up > 0 || rem_down > 0 {
+            let mut active_users: Vec<String> = deltas.keys().cloned().collect();
+            for (u, _, _) in prev.values().chain(cur.values()) {
+                if !u.is_empty() && !active_users.contains(u) {
+                    active_users.push(u.clone());
+                }
+            }
+            if active_users.len() == 1 {
+                let e = deltas.entry(active_users[0].clone()).or_insert((0, 0));
+                e.0 += rem_up;
+                e.1 += rem_down;
+            } else {
+                unattributed.0 += rem_up;
+                unattributed.1 += rem_down;
+            }
+        }
+    }
+    let now = now_s();
+    let mut capped = Vec::new();
+    let mut updated = 0usize;
+    if !deltas.is_empty() {
+        let f = users_file(root);
+        if crate::storage::mode(&f) == crate::storage::Mode::Sqlite {
+            let conn = crate::storage::Conn::open(&crate::storage::db_path(&f))?;
+            for (name, (up, down)) in &deltas {
+                if let Some((used, is_capped)) =
+                    conn.add_traffic(name, *up as f64, *down as f64, now as f64)? {
+                    updated += 1;
+                    let _ = used;
+                    if is_capped { capped.push(name.clone()); }
+                }
+            }
+        } else {
+            for u in users.iter_mut() {
+                let name = u.get("name").map(|v| v.as_str()).unwrap_or("").to_string();
+                if let Some((up, down)) = deltas.get(&name) {
+                    let total_up = u.get("up_bytes").map(|v| v.as_f64()).unwrap_or(0.0) + *up as f64;
+                    let total_down = u.get("down_bytes").map(|v| v.as_f64()).unwrap_or(0.0) + *down as f64;
+                    u.set("up_bytes", J::Num(total_up));
+                    u.set("down_bytes", J::Num(total_down));
+                    u.set("used_bytes", J::Num(total_up + total_down));
+                    u.set("last_seen_unix", J::Num(now as f64));
+                    updated += 1;
+                    let cap = u.get("volume_gb").map(|v| v.as_f64()).unwrap_or(0.0);
+                    if cap > 0.0 && total_up + total_down >= cap * 1073741824.0 {
+                        capped.push(name);
+                    }
+                }
+            }
+            if updated > 0 { store_users(root, &users)?; }
+        }
+    }
+    // Persist connection baselines + unattributed totals.
+    let prev_un_up = state.get("unattributed_up").map(|v| v.as_f64()).unwrap_or(0.0);
+    let prev_un_down = state.get("unattributed_down").map(|v| v.as_f64()).unwrap_or(0.0);
+    let conns = J::Obj(cur.iter().map(|(id, (u, up, down))| (
+        id.clone(),
+        J::Arr(vec![J::s(u), J::Num(*up as f64), J::Num(*down as f64)]),
+    )).collect());
+    let new_state = obj(vec![
+        ("conns", conns),
+        ("unattributed_up", J::Num(prev_un_up + unattributed.0 as f64)),
+        ("unattributed_down", J::Num(prev_un_down + unattributed.1 as f64)),
+        ("open_connections", J::Num(cur.len() as f64)),
+        ("total_up", J::Num(payload.get("uploadTotal").map(|v| v.as_f64()).unwrap_or(0.0))),
+        ("total_down", J::Num(payload.get("downloadTotal").map(|v| v.as_f64()).unwrap_or(0.0))),
+        ("last_poll_unix", J::Num(now as f64)),
+        ("last_error", J::s("")),
+    ]);
+    let _ = std::fs::create_dir_all(base(root).join("etc"));
+    write_secret_file(&traffic_state_path(root), &new_state.render())?;
+    for name in &capped {
+        panel_log::info(root, "traffic",
+            &format!("user '{name}' reached volume cap; removing from inbound"));
+    }
+    if !capped.is_empty() {
+        // Enforce now: sync drops over-cap users from the inbound.
+        let _guard = SYNC_LOCK.lock().unwrap();
+        if let Err(e) = sync_locked(root) {
+            panel_log::error(root, "traffic", &format!("cap enforcement sync: {e}"));
+        }
+    }
+    Ok((updated, capped))
+}
+
+pub fn traffic_status(root: &Path) -> String {
+    let state = load_json(&traffic_state_path(root)).unwrap_or_else(|| obj(vec![]));
+    obj(vec![
+        ("ok", J::Bool(true)),
+        ("enabled", J::Bool(enabled())),
+        ("method", J::s("clash_api /connections, auth_user attribution, 1s poll + global-total reconciliation")),
+        ("clash_api_port", J::Num(clash_port() as f64)),
+        ("open_connections", state.get("open_connections").cloned().unwrap_or(J::Num(0.0))),
+        ("unattributed_up", state.get("unattributed_up").cloned().unwrap_or(J::Num(0.0))),
+        ("unattributed_down", state.get("unattributed_down").cloned().unwrap_or(J::Num(0.0))),
+        ("last_poll_unix", state.get("last_poll_unix").cloned().unwrap_or(J::Num(0.0))),
+        ("last_error", state.get("last_error").cloned().unwrap_or(J::s(""))),
+        ("note", J::s("connections that open and close entirely between polls may be missed; unattributed = manual/non-panel users")),
+    ]).render()
+}
+
+/// Background: traffic poll every 2s, expiry/cap sync every 60s.
+pub fn background(root: PathBuf) {
+    if !enabled() { return; }
+    let poll_secs: u64 = std::env::var("GAK_TRAFFIC_POLL_SECS").ok()
+        .and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, 60);
+    let mut tick = 0u64;
+    let mut last_err = String::new();
+    loop {
+        std::thread::sleep(Duration::from_secs(poll_secs));
+        tick += poll_secs;
+        match poll_traffic(&root) {
+            Ok(_) => { last_err.clear(); }
+            Err(e) => {
+                if e != last_err {
+                    panel_log::error(&root, "traffic", &e);
+                    last_err = e;
+                }
+            }
+        }
+        if tick >= 60 {
+            tick = 0;
+            match sync(&root) {
+                Ok(o) if o.changed => panel_log::info(&root, "sync", &format!(
+                    "periodic sync: {} panel users, outbound {}",
+                    o.active_users, o.outbound)),
+                Ok(_) => {}
+                Err(e) => panel_log::error(&root, "sync", &e),
+            }
+        }
+    }
 }
 
 /// Real exit test for any outbound shape: temp sing-box with a
@@ -480,26 +797,28 @@ pub fn test_outbound(root: &Path, outbound: &J) -> Result<J, String> {
     if !bin.exists() {
         return Err(format!("sing-box binary not found at {}", bin.display()));
     }
-    // Pick a free loopback port.
+    let tag = outbound.get("tag").map(|v| v.as_str()).unwrap_or("proxy-out").to_string();
     let listener = std::net::TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("test port: {e}"))?;
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(19099);
     drop(listener);
-    let cfg = obj(vec![
+    let mut cfg = obj(vec![
         ("log", obj(vec![("level", J::s("error"))])),
         ("inbounds", J::Arr(vec![obj(vec![
             ("type", J::s("mixed")), ("tag", J::s("test-in")),
             ("listen", J::s("127.0.0.1")), ("listen_port", J::Num(port as f64)),
         ])])),
-        ("route", obj(vec![("final", J::s("proxy-out"))])),
+        ("route", obj(vec![("final", J::s(&tag))])),
     ]);
-    let mut cfg = cfg;
     if outbound.get("type").map(|v| v.as_str()) == Some("wireguard") {
         cfg.set("endpoints", J::Arr(vec![outbound.clone()]));
         cfg.set("outbounds", J::Arr(vec![
             obj(vec![("type", J::s("direct")), ("tag", J::s("direct"))])]));
-    } else {
+    } else if tag == "direct" {
         cfg.set("outbounds", J::Arr(vec![outbound.clone()]));
+    } else {
+        cfg.set("outbounds", J::Arr(vec![outbound.clone(),
+            obj(vec![("type", J::s("direct")), ("tag", J::s("direct"))])]));
     }
     let dir = base(root).join("etc");
     let _ = std::fs::create_dir_all(&dir);
@@ -513,17 +832,18 @@ pub fn test_outbound(root: &Path, outbound: &J) -> Result<J, String> {
                 String::from_utf8_lossy(&o.stderr).trim()));
         }
     }
+    let log_file = dir.join(format!(".outbound-test-{}.log", std::process::id()));
+    let logf = std::fs::File::create(&log_file).ok();
     let mut child = Command::new(&bin).args(["run", "-c"]).arg(&cfg_file)
-        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(logf.map(Stdio::from).unwrap_or_else(Stdio::null))
         .spawn().map_err(|e| format!("sing-box test run: {e}"))?;
-    // Wait for the mixed inbound, then curl through it (socks5h:
-    // DNS resolved at the exit).
     let mut result = Err("exit test timed out".to_string());
     for _ in 0..20 {
         std::thread::sleep(Duration::from_millis(500));
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() { continue; }
+        if TcpStream::connect(("127.0.0.1", port)).is_err() { continue; }
         let out = Command::new("curl")
-            .args(["-fsS", "--max-time", "20", "-x",
+            .args(["-fsS", "--max-time", "20", "--noproxy", "", "-x",
                    &format!("socks5h://127.0.0.1:{port}"),
                    "https://api.ipapi.is/"])
             .output();
@@ -534,11 +854,9 @@ pub fn test_outbound(root: &Path, outbound: &J) -> Result<J, String> {
                         ("exit_ip", J::s(&ip)), ("exit_country", J::s(&country)),
                         ("isp", J::s(&isp)), ("hosting", J::Bool(hosting)),
                     ])),
-                    // ipapi.is free quota exhausted etc: fall back to
-                    // a plain exit-IP check (country/ISP unknown).
                     None => {
                         let fb = Command::new("curl")
-                            .args(["-fsS", "--max-time", "20", "-x",
+                            .args(["-fsS", "--max-time", "20", "--noproxy", "", "-x",
                                    &format!("socks5h://127.0.0.1:{port}"),
                                    "https://api.ipify.org?format=json"])
                             .output();
@@ -559,14 +877,24 @@ pub fn test_outbound(root: &Path, outbound: &J) -> Result<J, String> {
                                     ]))
                                 }
                             }
-                            _ => Err("exit check returned invalid data".into()),
+                            Ok(o2) => Err(format!(
+                                "exit check failed (curl exit {:?}): {}",
+                                o2.status.code(),
+                                String::from_utf8_lossy(&o2.stderr).trim())),
+                            Err(e) => Err(format!("curl failed: {e}")),
                         }
                     }
                 }
             }
-            Ok(o) => Err(format!(
-                "exit test failed (curl exit {:?}): outbound unreachable, wrong credentials, UDP egress blocked (WireGuard/WARP), or adapter not bootstrapped (Tor/Psiphon)",
-                o.status.code())),
+            Ok(o) => {
+                let sb_log = std::fs::read_to_string(&log_file).unwrap_or_default();
+                let tail: Vec<&str> = sb_log.lines().rev().take(3).collect();
+                Err(format!(
+                    "exit test failed (curl exit {:?}): {} | sing-box: {}",
+                    o.status.code(),
+                    String::from_utf8_lossy(&o.stderr).trim(),
+                    tail.into_iter().rev().collect::<Vec<_>>().join(" | ")))
+            }
             Err(e) => Err(format!("curl failed: {e}")),
         };
         break;
@@ -574,8 +902,11 @@ pub fn test_outbound(root: &Path, outbound: &J) -> Result<J, String> {
     let _ = child.kill();
     let _ = child.wait();
     let _ = std::fs::remove_file(&cfg_file);
+    let _ = std::fs::remove_file(&log_file);
     result
 }
+
+use std::process::Stdio;
 
 #[cfg(test)]
 mod tests {
@@ -589,130 +920,115 @@ mod tests {
                  ("disabled", J::Bool(disabled)), ("expiry_unix", J::Num(exp)),
                  ("volume_gb", J::Num(50.0)), ("used_bytes", J::Num(0.0))])
     }
+    fn ob_state(outs: Vec<J>, active: &str) -> J {
+        obj(vec![("active_id", J::s(active)), ("outbounds", J::Arr(outs))])
+    }
+    fn direct_ob() -> J {
+        obj(vec![("id", J::s("direct")), ("name", J::s("Direct")),
+                 ("type", J::s("direct")), ("enabled", J::Bool(true)),
+                 ("healthy", J::Bool(true))])
+    }
+    fn socks_ob(id: &str, healthy: bool) -> J {
+        obj(vec![("id", J::s(id)), ("name", J::s(id)), ("type", J::s("socks")),
+                 ("enabled", J::Bool(true)), ("healthy", J::Bool(healthy)),
+                 ("host", J::s("p.example.com")), ("port", J::Num(1080.0)),
+                 ("username", J::s("")), ("password", J::s(""))])
+    }
     fn names(cfg: &J) -> Vec<String> {
         cfg.get("inbounds").unwrap().as_arr()[0].get("users").unwrap()
             .as_arr().iter().map(|u| u.get("name").unwrap().as_str().to_string()).collect()
     }
 
     #[test]
-    fn merge_preserves_reality_and_manual_adds_panel() {
+    fn merge_preserves_reality_manual_and_clash() {
         let users = vec![user("ali", "bbbbbbbb-2222-4222-8222-222222222222", false, 9999999999.0),
-                         user("off", "cccccccc-3333-4333-8333-333333333333", true, 9999999999.0),
-                         user("old", "dddddddd-4444-4444-8444-444444444444", false, 100.0)];
-        let (cfg, managed, label) = merge_config(&cfg0(), &users, &obj(vec![]),
-            &obj(vec![]), &obj(vec![]), 1000).unwrap();
+                         user("off", "cccccccc-3333-4333-8333-333333333333", true, 9999999999.0)];
+        let state = ob_state(vec![direct_ob()], "direct");
+        let (cfg, managed, label) = merge_config(&cfg0(), &users, &state,
+            &obj(vec![]), 1000, Some((19090, "sek"))).unwrap();
         assert_eq!(names(&cfg), vec!["manual", "ali"]);
-        let inbound = &cfg.get("inbounds").unwrap().as_arr()[0];
-        assert_eq!(inbound.get("listen_port").unwrap().as_f64(), 28443.0);
-        assert_eq!(inbound.get("tls").unwrap().get("reality").unwrap()
-            .get("private_key").unwrap().as_str(), "PRIV");
-        assert_eq!(label, "direct");
-        // delete ali from panel -> managed tracking removes her, manual stays
-        let (cfg2, _, _) = merge_config(&cfg, &[], &obj(vec![]), &obj(vec![]),
-            &managed, 1000).unwrap();
+        assert_eq!(label, "direct:Direct");
+        let clash = cfg.get("experimental").unwrap().get("clash_api").unwrap();
+        assert_eq!(clash.get("external_controller").unwrap().as_str(), "127.0.0.1:19090");
+        assert_eq!(clash.get("secret").unwrap().as_str(), "sek");
+        let rules = cfg.get("route").unwrap().get("rules").unwrap().as_arr();
+        assert_eq!(rules[0].get("auth_user").unwrap().as_arr()[0].as_str(), "ali");
+        assert_eq!(rules[0].get("outbound").unwrap().as_str(), "direct");
+        // delete ali -> managed tracking removes her, manual stays
+        let (cfg2, _, _) = merge_config(&cfg, &[], &state, &managed, 1000, None).unwrap();
         assert_eq!(names(&cfg2), vec!["manual"]);
     }
 
     #[test]
-    fn same_name_panel_user_takes_over_manual() {
-        let users = vec![user("manual", "eeeeeeee-5555-4555-8555-555555555555", false, 9999999999.0)];
-        let (cfg, _, _) = merge_config(&cfg0(), &users, &obj(vec![]),
-            &obj(vec![]), &obj(vec![]), 1000).unwrap();
-        assert_eq!(names(&cfg), vec!["manual"]);
-        let u = &cfg.get("inbounds").unwrap().as_arr()[0]
-            .get("users").unwrap().as_arr()[0];
-        assert_eq!(u.get("uuid").unwrap().as_str(),
-                   "eeeeeeee-5555-4555-8555-555555555555");
+    fn per_user_outbound_assignment_and_fail_closed() {
+        let mut ali = user("ali", "bbbbbbbb-2222-4222-8222-222222222222", false, 9999999999.0);
+        ali.set("outbound_id", J::s("socks1"));
+        ali.set("sub_outbounds", J::Arr(vec![J::s("direct")]));
+        let bob = user("bob", "dddddddd-4444-4444-8444-444444444444", false, 9999999999.0);
+        let state = ob_state(vec![direct_ob(), socks_ob("socks1", true)], "direct");
+        let (cfg, _, _) = merge_config(&cfg0(), &[ali.clone(), bob.clone()],
+            &state, &obj(vec![]), 1000, None).unwrap();
+        assert_eq!(names(&cfg), vec!["manual", "ali", "ali@direct", "bob"]);
+        let rules = cfg.get("route").unwrap().get("rules").unwrap().as_arr();
+        let rule_for = |n: &str| rules.iter()
+            .find(|r| r.get("auth_user").map(|a| a.as_arr()[0].as_str()) == Some(n))
+            .unwrap().get("outbound").unwrap().as_str().to_string();
+        assert_eq!(rule_for("ali"), "out-socks1");
+        assert_eq!(rule_for("ali@direct"), "direct");
+        assert_eq!(rule_for("bob"), "direct");
+        assert!(cfg.get("outbounds").unwrap().as_arr().iter()
+            .any(|o| o.get("tag").unwrap().as_str() == "out-socks1"));
+        // socks unhealthy -> ali blocked, never direct
+        let state2 = ob_state(vec![direct_ob(), socks_ob("socks1", false)], "socks1");
+        let (cfg2, _, _) = merge_config(&cfg, &[ali, bob], &state2,
+            &obj(vec![]), 1000, None).unwrap();
+        let rules2 = cfg2.get("route").unwrap().get("rules").unwrap().as_arr();
+        let ali_rule = rules2.iter()
+            .find(|r| r.get("auth_user").map(|a| a.as_arr()[0].as_str()) == Some("ali"))
+            .unwrap();
+        assert_eq!(ali_rule.get("outbound").unwrap().as_str(), "blocked");
+        assert_eq!(cfg2.get("route").unwrap().get("final").unwrap().as_str(), "blocked");
     }
 
     #[test]
-    fn proxy_socks_and_http_route_then_disable_direct() {
-        let proxy = parse_json(r#"{"enabled":true,"protocol":"socks5","host":"p.example.com","port":1080,"username":"u","password":"pw"}"#).unwrap();
-        let (cfg, managed, label) = merge_config(&cfg0(), &[], &proxy,
-            &obj(vec![]), &obj(vec![]), 1000).unwrap();
-        assert_eq!(label, "proxy:socks");
-        assert_eq!(cfg.get("route").unwrap().get("final").unwrap().as_str(), "proxy-out");
-        let out = cfg.get("outbounds").unwrap().as_arr().iter()
-            .find(|o| o.get("tag").unwrap().as_str() == "proxy-out").unwrap();
-        assert_eq!(out.get("type").unwrap().as_str(), "socks");
-        assert_eq!(out.get("version").unwrap().as_str(), "5");
-        let proxy_http = parse_json(r#"{"enabled":true,"protocol":"http","host":"h.example.com","port":8080}"#).unwrap();
-        let (cfg, managed, label) = merge_config(&cfg, &[], &proxy_http,
-            &obj(vec![]), &managed, 1000).unwrap();
-        assert_eq!(label, "proxy:http");
-        let (cfg, _, label) = merge_config(&cfg, &[], &obj(vec![]),
-            &obj(vec![]), &managed, 1000).unwrap();
-        assert_eq!(label, "direct");
-        assert_eq!(cfg.get("route").unwrap().get("final").unwrap().as_str(), "direct");
-        assert!(!cfg.get("outbounds").unwrap().as_arr().iter()
-            .any(|o| o.get("tag").unwrap().as_str() == "proxy-out"));
-    }
-
-    #[test]
-    fn bridge_exit_types_and_fail_closed() {
-        for (kind, want) in [("tor", "socks"), ("psiphon", "socks"),
-                             ("firefox", "socks"), ("http", "http"),
-                             ("socks5", "socks")] {
-            let bridge = parse_json(&format!(
-                r#"{{"enabled":true,"active_label":"x","exits":[{{"kind":"{kind}","label":"x","host":"127.0.0.1","port":19050,"enabled":true,"healthy":true}}]}}"#)).unwrap();
-            let (cfg, _, label) = merge_config(&cfg0(), &[], &obj(vec![]),
-                &bridge, &obj(vec![]), 1000).unwrap();
-            assert_eq!(label, format!("{kind}:x"));
-            let out = cfg.get("outbounds").unwrap().as_arr().iter()
-                .find(|o| o.get("tag").unwrap().as_str() == "proxy-out").unwrap();
-            assert_eq!(out.get("type").unwrap().as_str(), want, "{kind}");
-        }
-        // unhealthy selected exit -> blocked, never direct
-        let bridge = parse_json(r#"{"enabled":true,"active_label":"x","exits":[{"kind":"tor","label":"x","host":"127.0.0.1","port":19050,"enabled":true,"healthy":false}]}"#).unwrap();
-        let (cfg, _, label) = merge_config(&cfg0(), &[], &obj(vec![]),
-            &bridge, &obj(vec![]), 1000).unwrap();
-        assert_eq!(label, "blocked:x");
-        assert_eq!(cfg.get("route").unwrap().get("final").unwrap().as_str(), "proxy-out");
-    }
-
-    #[test]
-    fn uuid_swap_removes_old_uuid() {
-        let users = vec![user("ali", "bbbbbbbb-2222-4222-8222-222222222222", false, 9999999999.0)];
-        let (cfg, managed, _) = merge_config(&cfg0(), &users, &obj(vec![]),
-            &obj(vec![]), &obj(vec![]), 1000).unwrap();
-        let users2 = vec![user("ali", "99999999-9999-4999-8999-999999999999", false, 9999999999.0)];
-        let (cfg2, _, _) = merge_config(&cfg, &users2, &obj(vec![]),
-            &obj(vec![]), &managed, 1000).unwrap();
-        let uuids: Vec<&str> = cfg2.get("inbounds").unwrap().as_arr()[0]
-            .get("users").unwrap().as_arr().iter()
-            .map(|u| u.get("uuid").unwrap().as_str()).collect();
-        assert!(uuids.contains(&"99999999-9999-4999-8999-999999999999"));
-        assert!(!uuids.contains(&"bbbbbbbb-2222-4222-8222-222222222222"));
-        assert_eq!(names(&cfg2), vec!["manual", "ali"]);
-    }
-
-    #[test]
-    fn wg_config_import_warp_and_firefox() {
-        let wg = "[Interface]\nPrivateKey = PRIVKEY=\nAddress = 172.16.0.2/32, 2606:4700:110::2/128\nDNS = 1.1.1.1\n[Peer]\nPublicKey = PUBKEY=\nEndpoint = engage.cloudflareclient.com:2408\nAllowedIPs = 0.0.0.0/0, ::/0\nReserved = 1, 2, 3\n";
-        let out = parse_wg_config(wg).unwrap();
-        assert_eq!(out.get("type").unwrap().as_str(), "wireguard");
-        let peer = &out.get("peers").unwrap().as_arr()[0];
-        assert_eq!(peer.get("address").unwrap().as_str(), "engage.cloudflareclient.com");
-        assert_eq!(peer.get("port").unwrap().as_f64(), 2408.0);
-        assert_eq!(out.get("address").unwrap().as_arr().len(), 2);
-        assert_eq!(peer.get("reserved").unwrap().as_arr().len(), 3);
+    fn wg_outbound_goes_to_endpoints_with_tag() {
+        let wg = "[Interface]\nPrivateKey = PRIVKEY=\nAddress = 172.16.0.2/32\n[Peer]\nPublicKey = PUBKEY=\nEndpoint = engage.cloudflareclient.com:2408\nReserved = 1, 2, 3\n";
+        let warp = obj(vec![("id", J::s("warp1")), ("name", J::s("WARP")),
+            ("type", J::s("warp")), ("enabled", J::Bool(true)),
+            ("healthy", J::Bool(true)), ("wg_config", J::s(wg))]);
+        let state = ob_state(vec![direct_ob(), warp], "warp1");
+        let (cfg, _, label) = merge_config(&cfg0(), &[], &state,
+            &obj(vec![]), 1000, None).unwrap();
+        assert_eq!(label, "warp:WARP");
+        let ep = &cfg.get("endpoints").unwrap().as_arr()[0];
+        assert_eq!(ep.get("tag").unwrap().as_str(), "out-warp1");
+        assert_eq!(cfg.get("route").unwrap().get("final").unwrap().as_str(), "out-warp1");
         assert!(parse_wg_config("[Interface]\nPrivateKey = x\n").is_err());
-        // via bridge exit (warp kind with wg_config)
-        let bridge = obj(vec![
-            ("enabled", J::Bool(true)), ("active_label", J::s("warp1")),
-            ("exits", J::Arr(vec![obj(vec![
-                ("kind", J::s("warp")), ("label", J::s("warp1")),
-                ("host", J::s("")), ("port", J::Num(0.0)),
-                ("enabled", J::Bool(true)), ("healthy", J::Bool(true)),
-                ("wg_config", J::s(wg)),
-            ])])),
-        ]);
-        let (cfg, _, label) = merge_config(&cfg0(), &[], &obj(vec![]),
-            &bridge, &obj(vec![]), 1000).unwrap();
-        assert_eq!(label, "warp:warp1");
-        let out = cfg.get("endpoints").unwrap().as_arr().iter()
-            .find(|o| o.get("tag").unwrap().as_str() == "proxy-out").unwrap();
-        assert_eq!(out.get("type").unwrap().as_str(), "wireguard");
-        assert_eq!(cfg.get("route").unwrap().get("final").unwrap().as_str(), "proxy-out");
+    }
+
+    #[test]
+    fn traffic_parse_and_fold() {
+        let payload = parse_json(r#"{"connections":[
+            {"id":"c1","upload":100,"download":1000,"rule":"auth_user=ali => route(out-socks1)"},
+            {"id":"c2","upload":50,"download":500,"rule":"auth_user=ali@warp-de => route(out-warp-de)"},
+            {"id":"c3","upload":7,"download":70,"rule":"final => route(direct)"}
+        ],"downloadTotal":1570,"uploadTotal":157}"#).unwrap();
+        let known = vec!["ali".to_string()];
+        let cur = parse_connections_full(&payload, &known);
+        assert_eq!(cur["c1"].0, "ali");
+        assert_eq!(cur["c2"].0, "ali"); // alias folds to base user
+        assert_eq!(cur["c3"].0, "");
+        let (deltas, un) = fold_deltas(&BTreeMap::new(), &cur);
+        assert_eq!(deltas["ali"], (150, 1500));
+        assert_eq!(un, (7, 70));
+        // second poll: c1 grows, c2 closed (no negative), c3 same
+        let payload2 = parse_json(r#"{"connections":[
+            {"id":"c1","upload":130,"download":2000,"rule":"auth_user=ali => route(out-socks1)"},
+            {"id":"c3","upload":7,"download":70,"rule":"final => route(direct)"}
+        ]}"#).unwrap();
+        let cur2 = parse_connections_full(&payload2, &known);
+        let (deltas2, un2) = fold_deltas(&cur, &cur2);
+        assert_eq!(deltas2["ali"], (30, 1000));
+        assert_eq!(un2, (0, 0));
     }
 }

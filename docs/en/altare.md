@@ -270,3 +270,45 @@ config editing:
   never silently direct. Use the panel exit test to verify the real
   exit IP; WireGuard/WARP additionally needs outbound UDP from the
   sandbox — if the test fails, UDP egress is the likely blocker.
+
+## v1.1.0: traffic counting, outbound manager, sub control, logs
+
+- **English UI by default** (EN/FA toggle in the header, persisted).
+- **Per-user traffic counting**: the panel polls sing-box's loopback
+  clash_api every second and attributes connection bytes to panel
+  users via `auth_user` route rules, reconciled against global
+  totals. Users list shows upload/download/total/last-seen; volume
+  cap removes the user from the inbound automatically. Bytes from
+  manual (non-panel) users are tracked as unattributed. Connections
+  that open and close between polls with several users active can
+  leave a remainder in unattributed — counting is exact for a
+  single active user and near-exact otherwise, never invented.
+- **Outbounds page**: add/edit/delete/enable/disable/activate/test
+  multiple named outbounds — Direct, SOCKS5, HTTP, WARP
+  (auto-register or WireGuard import), Tor, Psiphon, Firefox VPN /
+  generic WireGuard. Each shows status, exit IP/country after a
+  test, and the last real error. Legacy bridge exits and the panel
+  proxy migrate automatically. Fail-closed: an active/assigned
+  outbound that is unhealthy routes to `blocked`, never direct.
+- **Per-user outbound + subscription control**: assign an outbound
+  per user; subscription settings control public host, port, SNI,
+  fingerprint, flow, remark template (`{user}`, `{outbound}`) and
+  format (base64 / plain / sing-box JSON / Clash YAML, also via
+  `?format=` on the sub URL). A sub can carry extra per-outbound
+  links (alias UUIDs routed server-side by `auth_user`), can be
+  disabled per user, and its token can be regenerated.
+- **Logs page**: persistent panel event log
+  (`~/.gak-panel/logs/panel-events.log`, rotated) plus singbox /
+  psiphon / tor service logs, with timestamps and real error text
+  for outbound activate/test/sync failures, user changes and
+  traffic/quota events.
+- **Psiphon**: the official x86_64 ConsoleClient binary is
+  downloaded automatically (pinned commit, SHA-256 verified; no
+  official linux/arm64 binary exists upstream), config generated
+  with selectable egress region, process managed by the panel,
+  health = real SOCKS CONNECT through the tunnel. An operator
+  `etc/psiphon.config`, if present, is used as the base config.
+- **Tor**: auto-installed via apt/dnf/apk in sandbox installs when
+  missing (`GAK_NO_TOR=1` / `GAK_NO_PKG_INSTALL=1` opt out), or
+  place a binary at `~/.gak-panel/bin/tor`; exit country selectable
+  via the outbound region field.

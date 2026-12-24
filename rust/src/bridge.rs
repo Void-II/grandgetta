@@ -713,13 +713,7 @@ pub fn warp_profile_from_reg(reg: &J, private_key: &str) -> Result<String, Strin
 /// One-click free WARP: register a fresh WireGuard key with
 /// Cloudflare (same anonymous registration wgcf performs) and store
 /// it as a warp exit. No account, no bundled binary.
-fn warp_register_api(root: &Path, body: &str) -> Result<String, (u16, String)> {
-    let j = if body.trim().is_empty() { obj(vec![]) }
-        else { parse_json(body).map_err(|e| (400u16, e))? };
-    let label = j.get("label").map(|v| v.as_str().trim()).unwrap_or("warp");
-    if !valid_label(label) {
-        return Err((400, "label is required (max 48 chars)".into()));
-    }
+pub fn warp_register_profile() -> Result<String, String> {
     let (privk, pubk) = crate::crypto::wg_keypair();
     let tos = {
         let s = crate::crypto::now_s();
@@ -746,16 +740,27 @@ fn warp_register_api(root: &Path, body: &str) -> Result<String, (u16, String)> {
                "-H", "User-Agent: okhttp/3.12.1",
                "--data", &req,
                "https://api.cloudflareclient.com/v0a2158/reg"])
-        .output().map_err(|e| (502u16, format!("curl failed: {e}")))?;
+        .output().map_err(|e| format!("curl failed: {e}"))?;
     if !out.status.success() {
-        return Err((502, format!("WARP registration failed (curl exit {:?})",
-                                  out.status.code())));
+        return Err(format!("WARP registration failed (curl exit {:?}): {}",
+                                  out.status.code(), String::from_utf8_lossy(&out.stderr).trim()));
     }
     let reg = parse_json(&String::from_utf8_lossy(&out.stdout))
-        .map_err(|e| (502u16, format!("WARP registration bad response: {e}")))?;
+        .map_err(|e| format!("WARP registration bad response: {e}"))?;
     let profile = warp_profile_from_reg(&reg, &privk)
-        .map_err(|e| (502u16, e))?;
-    crate::sandbox::parse_wg_config(&profile).map_err(|e| (502u16, e))?;
+        .map_err(|e| e)?;
+    crate::sandbox::parse_wg_config(&profile).map_err(|e| e)?;
+    Ok(profile)
+}
+
+fn warp_register_api(root: &Path, body: &str) -> Result<String, (u16, String)> {
+    let j = if body.trim().is_empty() { obj(vec![]) }
+        else { parse_json(body).map_err(|e| (400u16, e))? };
+    let label = j.get("label").map(|v| v.as_str().trim()).unwrap_or("warp");
+    if !valid_label(label) {
+        return Err((400, "label is required (max 48 chars)".into()));
+    }
+    let profile = warp_register_profile().map_err(|e| (502u16, e))?;
     let mut state = load_state(root);
     let mut exits: Vec<J> = state.get("exits")
         .map(|v| v.as_arr().to_vec()).unwrap_or_default();

@@ -1,8 +1,12 @@
-<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<!doctype html><html lang="en" dir="ltr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Grandgetta | پنل مدیریت</title>
+<title>Grandgetta | Admin panel</title>
 <link rel="stylesheet" href="/panel.css">
 <link rel="stylesheet" href="/panel-v27.css">
+<style>/* LTR (English default): mirror the few right-aligned rules in panel-v27.css */
+html[dir="ltr"] .nav-item,html[dir="ltr"] .action-card,html[dir="ltr"] th,
+html[dir="ltr"] .goal-card,html[dir="ltr"] .goal-pick,html[dir="ltr"] .brand-tag{text-align:left}
+html[dir="ltr"] .bar-val{text-align:right}</style>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 48 48%27%3E%3Crect width=%2748%27 height=%2748%27 rx=%2710%27 fill=%27%23173F3B%27/%3E%3Cpolygon points=%2724 7 39 15.6 24 24.2 9 15.6%27 fill=%27%23789A87%27/%3E%3Cpolygon points=%279 15.6 24 24.2 24 41 9 32.4%27 fill=%27%232E5B54%27/%3E%3Cpolygon points=%2739 15.6 24 24.2 24 41 39 32.4%27 fill=%27%23173F3B%27/%3E%3Ccircle cx=%2731.5%27 cy=%2726.5%27 r=%272.2%27 fill=%27%23D6E66A%27/%3E%3C/svg%3E">
 </head><body data-dashboard>
 <svg class="svg-sprite" aria-hidden="true" focusable="false" style="display:none"><symbol id="gg-mark" viewBox="0 0 48 48"><defs><mask id="gg-hole"><rect width="48" height="48" fill="#fff"/><circle cx="24" cy="26.4" r="6" fill="#000"/></mask></defs><g mask="url(#gg-hole)" stroke="none"><polygon points="24 3.8 42.4 14.3 24 24.9 5.6 14.3" style="fill:var(--logo-top,#789A87)"/><polygon points="5.6 14.3 24 24.9 24 44.3 5.6 33.7" style="fill:var(--logo-left,#2E5B54)"/><polygon points="42.4 14.3 24 24.9 24 44.3 42.4 33.7" style="fill:var(--logo-right,#173F3B)"/></g><path d="M24 20.4a6 6 0 1 0 6 6" fill="none" style="stroke:var(--logo-arc,#789A87)" stroke-width="2.8"/><circle cx="32.1" cy="26.4" r="2.1" stroke="none" style="fill:var(--logo-dot,#D6E66A)"/></symbol><symbol id="i-dashboard" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></symbol><symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c.7-3.2 3-5 6-5s5.3 1.8 6 5"/><path d="M16 4.9a3.5 3.5 0 0 1 0 6.2M17.8 15.4c1.7.7 2.8 2.2 3.2 4.6"/></symbol><symbol id="i-route" viewBox="0 0 24 24"><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="5" r="2.5"/><path d="M7.5 19H15a3.5 3.5 0 0 0 0-7H9a3.5 3.5 0 0 1 0-7h.5"/><circle cx="19" cy="5" r="1" fill="currentColor" stroke="none"/></symbol><symbol id="i-home" viewBox="0 0 24 24"><path d="m4 11 8-7 8 7"/><path d="M6.5 9.5V20h11V9.5"/><path d="M10 20v-5h4v5"/><circle cx="17.8" cy="6.2" r="1.4" fill="currentColor" stroke="none"/></symbol><symbol id="i-waypoints" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 6H15M18 8.5v7M8 7.8l7.8 8"/></symbol><symbol id="i-megaphone" viewBox="0 0 24 24"><path d="m3.5 11 13-5v12l-13-2Z"/><path d="M7 13.8V18a2 2 0 0 0 4 0v-3.1M20 9.5a4 4 0 0 1 0 5"/></symbol><symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 15.5A8.5 8.5 0 1 1 8.5 4a7 7 0 0 0 11.5 11.5Z"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3.5V8h-4.5"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-user-plus" viewBox="0 0 24 24"><circle cx="10" cy="8" r="3.5"/><path d="M3.5 20c.7-3.2 3-5 6.5-5 1.5 0 2.9.4 4 1.1M18 14v6M15 17h6"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2.5 4.8 13.2H11L9.7 21.5l8.5-11H12Z"/></symbol><symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4.5M16 20v-8M21 20H3"/></symbol><symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2.5 12h4.2l2.5-6 4 12 2.6-6h5.7"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20.5 20.5-4.8-4.8"/></symbol></svg>
@@ -16,76 +20,85 @@
 </div>
 </div>
 <nav class="nav" id="side-nav">
-<div class="nav-group">اصلی</div>
+<div class="nav-group" data-i18n="Main">Main</div>
 <button class="nav-item active" data-page="dash">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-dashboard"/></svg>
-داشبورد
+<span data-i18n="Dashboard">Dashboard</span>
 </button>
 <button class="nav-item" data-page="users">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-users"/></svg>
-کاربران<span class="badge num" id="badge-users"></span>
+<span data-i18n="Users">Users</span><span class="badge num" id="badge-users"></span>
 </button>
-<div class="nav-group">خروجی</div>
+<div class="nav-group" data-i18n="Exit">Exit</div>
 <button class="nav-item" data-page="routes">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-route"/></svg>
-مسیرها<span class="badge num" id="badge-routes"></span>
+<span data-i18n="Routes">Routes</span><span class="badge num" id="badge-routes"></span>
 </button>
 <button class="nav-item" data-page="vpngate">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-home"/></svg>
-آی‌پی خانگی
+<span data-i18n="Residential IP">Residential IP</span>
+</button>
+<button class="nav-item" data-page="outbounds">
+<svg class="ic" aria-hidden="true" focusable="false"><use href="#i-waypoints"/></svg>
+<span data-i18n="Outbounds">Outbounds</span>
 </button>
 <button class="nav-item" data-page="proxy">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-waypoints"/></svg>
-پروکسی
+<span data-i18n="Proxy">Proxy</span>
 </button>
-<div class="nav-group" data-commercial>درآمد</div>
+<div class="nav-group" data-commercial data-i18n="Revenue">Revenue</div>
 <button class="nav-item" data-page="ads" data-commercial>
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-megaphone"/></svg>
-تبلیغات
+<span data-i18n="Ads">Ads</span>
 </button>
-<div class="nav-group">سیستم</div>
-<button class="nav-item" data-page="rescue"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="4"/><path d="m5.6 5.6 2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>نجات اشتراک</button>
+<div class="nav-group" data-i18n="System">System</div>
+<button class="nav-item" data-page="rescue"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="4"/><path d="m5.6 5.6 2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg><span data-i18n="Subscription rescue">Subscription rescue</span></button>
+<button class="nav-item" data-page="logs">
+<svg class="ic" aria-hidden="true" focusable="false"><use href="#i-pulse"/></svg>
+<span data-i18n="Logs">Logs</span>
+</button>
 <button class="nav-item" data-page="settings">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-sliders"/></svg>
-تنظیمات
+<span data-i18n="Settings">Settings</span>
 </button>
 </nav>
 <div class="side-foot">
 <span class="dot" id="side-dot"></span>
-<span id="side-health">در حال بررسی سلامت سرویس…</span>
+<span id="side-health">Checking service health…</span>
 </div>
 </aside>
 <main>
 <div class="wrap">
 <header class="topbar">
 <div>
-<h2 id="top-title">داشبورد</h2>
-<div class="crumb" id="top-crumb">نمای کلی سرویس</div>
+<h2 id="top-title">Dashboard</h2>
+<div class="crumb" id="top-crumb">Service overview</div>
 </div>
 <div class="topbar-spacer"></div>
-<span class="chip runtime-chip" id="runtime-label" title="حالت اجرا خودکار از سرور تشخیص داده می‌شود؛ انتخاب دستی ندارد">در حال تشخیص حالت اجرا…</span>
-<button class="icon-btn" id="theme-btn" title="تم روشن/تیره" aria-label="تم روشن/تیره">
+<span class="chip runtime-chip" id="runtime-label" data-i18n-title="Runtime mode is detected automatically from the server; there is no manual choice" title="Runtime mode is detected automatically from the server; there is no manual choice">Detecting runtime mode…</span>
+<div class="seg" id="lang-toggle" role="group" data-i18n-aria-label="Language" aria-label="Language"><button type="button" data-lang="en" class="active" aria-pressed="true">EN</button><button type="button" data-lang="fa" aria-pressed="false">FA</button></div>
+<button class="icon-btn" id="theme-btn" data-i18n-title="Light/dark theme" data-i18n-aria-label="Light/dark theme" title="Light/dark theme" aria-label="Light/dark theme">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-moon"/></svg>
 </button>
-<button class="icon-btn" id="refresh-btn" title="بازخوانی" aria-label="بازخوانی">
+<button class="icon-btn" id="refresh-btn" data-i18n-title="Refresh" data-i18n-aria-label="Refresh" title="Refresh" aria-label="Refresh">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg>
 </button>
 </header>
 <section class="page active" id="page-dash"><div data-gg-slot="login"></div><div data-gg-slot="panel"></div>
 <div class="card hero">
 <div class="hero-main">
-<h1><span class="dot ok" id="hero-dot"></span><span id="hero-title">همه‌چیز مرتب است</span></h1>
-<p class="hero-sub" id="hero-sub">در حال دریافت وضعیت سرویس…</p>
+<h1><span class="dot ok" id="hero-dot"></span><span id="hero-title">Everything is fine</span></h1>
+<p class="hero-sub" id="hero-sub">Loading service status…</p>
 <div class="hero-chips" id="hero-chips"></div>
 <div class="hero-actions">
 <button class="btn btn-primary" data-goto="users">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg>
-افزودن کاربر
+<span data-i18n="Add user">Add user</span>
 </button>
-<button class="btn btn-ghost" data-goto="routes">مشاهده مسیرها</button>
+<button class="btn btn-ghost" data-goto="routes" data-i18n="View routes">View routes</button>
 </div>
 </div>
-<div class="ring" aria-label="مصرف کلی">
+<div class="ring" data-i18n-aria-label="Total usage" aria-label="Total usage">
 <svg width="132" height="132" viewBox="0 0 132 132">
 <circle class="track" cx="66" cy="66" r="56" fill="none" stroke-width="11"/>
 <circle class="arc" id="usage-arc" cx="66" cy="66" r="56" fill="none" stroke-width="11"
@@ -93,218 +106,233 @@ stroke-dasharray="351.86" stroke-dashoffset="351.86"/>
 </svg>
 <div class="ring-center">
 <div class="ring-pct num" id="usage-pct">—</div>
-<div class="ring-label">مصرف از سقف کلی</div>
+<div class="ring-label" data-i18n="of total quota">of total quota</div>
 </div>
 </div>
 </div>
 <div class="actions">
 <button class="card action-card" data-goto="users">
 <span class="action-ic"><svg class="ic" viewBox="0 0 24 24"><circle cx="10" cy="8" r="3.5"/><path d="M3.5 20c.8-3.4 3.4-5 6.5-5 1.5 0 2.9.4 4 1.1M18 14v6M15 17h6"/></svg></span>
-<span class="action-title">افزودن کاربر</span>
-<span class="action-desc">ساخت اشتراک جدید با سقف حجم و زمان</span>
+<span class="action-title" data-i18n="Add user">Add user</span>
+<span class="action-desc" data-i18n="Create a new subscription with volume and time limits">Create a new subscription with volume and time limits</span>
 </button>
 <button class="card action-card" data-goto="routes">
 <span class="action-ic"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-route"/></svg></span>
-<span class="action-title">مسیرها</span>
-<span class="action-desc">۱۵ کانفیگ آماده روی پروتکل‌های مختلف</span>
+<span class="action-title" data-i18n="Routes">Routes</span>
+<span class="action-desc" data-i18n="15 ready-made configs across different protocols">15 ready-made configs across different protocols</span>
 </button>
 <button class="card action-card" data-goto="vpngate">
 <span class="action-ic"><svg class="ic" viewBox="0 0 24 24"><path d="m4 11 8-7 8 7"/><path d="M6 9.5V20h12V9.5M10 20v-5h4v5"/></svg></span>
-<span class="action-title">آی‌پی خانگی</span>
-<span class="action-desc">خروجی مسکونی از داوطلب‌های VPNGate</span>
+<span class="action-title" data-i18n="Residential IP">Residential IP</span>
+<span class="action-desc" data-i18n="Residential exit from VPNGate volunteers">Residential exit from VPNGate volunteers</span>
 </button>
 <button class="card action-card" data-goto="settings">
 <span class="action-ic"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-sliders"/></svg></span>
-<span class="action-title">تنظیمات</span>
-<span class="action-desc">ماژول‌ها، مشخصات سرور و حالت اجرا</span>
+<span class="action-title" data-i18n="Settings">Settings</span>
+<span class="action-desc" data-i18n="Modules, server specs and runtime mode">Modules, server specs and runtime mode</span>
 </button>
 </div>
 <div class="stats">
 <div class="card">
-<div class="stat-label"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-users"/></svg>کاربران</div>
+<div class="stat-label"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-users"/></svg><span data-i18n="Users">Users</span></div>
 <div class="stat-value num" id="stat-users">—</div>
 <div class="stat-hint" id="stat-users-hint"></div>
 </div>
 <div class="card">
-<div class="stat-label"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-zap"/></svg>کاربران فعال</div>
+<div class="stat-label"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-zap"/></svg><span data-i18n="Active users">Active users</span></div>
 <div class="stat-value num" id="stat-active">—</div>
 <div class="stat-hint" id="stat-active-hint"></div>
 </div>
 <div class="card">
-<div class="stat-label"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-chart"/></svg>مصرف کل</div>
+<div class="stat-label"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-chart"/></svg><span data-i18n="Total usage">Total usage</span></div>
 <div class="stat-value num" id="stat-traffic">—</div>
 <div class="stat-hint" id="stat-traffic-hint"></div>
 </div>
 <div class="card">
-<div class="stat-label"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-pulse"/></svg>سلامت سیستم</div>
+<div class="stat-label"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-pulse"/></svg><span data-i18n="System health">System health</span></div>
 <div class="stat-value" id="stat-health">—</div>
 <div class="stat-hint" id="stat-health-hint"></div>
 </div>
 </div>
 <div class="grid-2">
 <div class="card">
-<h3>مصرف و پروتکل‌ها</h3>
-<p class="card-sub">بر اساس دادهٔ زندهٔ کاربران و مسیرها</p>
+<h3 data-i18n="Usage and protocols">Usage and protocols</h3>
+<p class="card-sub" data-i18n="Based on live user and route data">Based on live user and route data</p>
 <div class="chart-block">
-<div class="chart-title">پرمصرف‌ترین کاربران</div>
-<div id="user-bars"><div class="empty">در حال بارگذاری…</div></div>
+<div class="chart-title" data-i18n="Top users by usage">Top users by usage</div>
+<div id="user-bars"><div class="empty" data-i18n="Loading…">Loading…</div></div>
 </div>
 <div class="chart-block">
-<div class="chart-title">مسیرها به تفکیک پروتکل</div>
-<div id="proto-bars"><div class="empty">در حال بارگذاری…</div></div>
+<div class="chart-title" data-i18n="Routes by protocol">Routes by protocol</div>
+<div id="proto-bars"><div class="empty" data-i18n="Loading…">Loading…</div></div>
 </div>
 </div>
 <div class="card">
-<h3>نیازمند اقدام</h3>
-<p class="card-sub">مواردی که همین حالا به توجه شما نیاز دارند</p>
-<div id="decisions"><div class="empty">در حال بررسی…</div></div>
+<h3 data-i18n="Needs attention">Needs attention</h3>
+<p class="card-sub" data-i18n="Things that need your attention right now">Things that need your attention right now</p>
+<div id="decisions"><div class="empty" data-i18n="Checking…">Checking…</div></div>
 </div>
 </div>
 </section>
 <section class="page" id="page-users">
 <div class="page-head">
-<h1>کاربران</h1>
-<p>ساخت، غیرفعال‌سازی و حذف اشتراک‌ها؛ مصرف هر کاربر از ترافیک واقعی Xray خوانده می‌شود.</p>
+<h1 data-i18n="Users">Users</h1>
+<p data-i18n="Create, disable and delete subscriptions; each user's usage is read from real Xray traffic.">Create, disable and delete subscriptions; each user's usage is read from real Xray traffic.</p>
 </div>
 <div class="stack">
 <form class="card" id="create-form">
-<h3>کاربر جدید</h3>
-<p class="card-sub">نام، سقف حجم و مدت اشتراک را مشخص کنید.</p>
+<h3 data-i18n="New user">New user</h3>
+<p class="card-sub" data-i18n="Set the name, volume cap and subscription duration.">Set the name, volume cap and subscription duration.</p>
 <div class="form-grid">
 <div class="field">
-<label for="f-name">نام کاربر</label>
-<input id="f-name" required maxlength="64" placeholder="مثلاً ali" autocomplete="off">
+<label for="f-name" data-i18n="Username">Username</label>
+<input id="f-name" required maxlength="64" data-i18n-placeholder="e.g. ali" placeholder="e.g. ali" autocomplete="off">
 </div>
 <div class="field">
-<label for="f-quota">سقف حجم (گیگابایت)</label>
+<label for="f-quota" data-i18n="Volume cap (GB)">Volume cap (GB)</label>
 <input id="f-quota" type="number" min="0" step="any" value="50" required>
 </div>
 <div class="field">
-<label for="f-uuid">UUID دلخواه (اختیاری)</label>
-<input id="f-uuid" maxlength="36" placeholder="خالی = تصادفی" autocomplete="off" dir="ltr">
+<label for="f-uuid" data-i18n="Custom UUID (optional)">Custom UUID (optional)</label>
+<input id="f-uuid" maxlength="36" data-i18n-placeholder="Empty = random" placeholder="Empty = random" autocomplete="off" dir="ltr">
 </div>
 <div class="field">
-<label for="f-days">مدت (روز)</label>
+<label for="f-days" data-i18n="Duration (days)">Duration (days)</label>
 <input id="f-days" type="number" min="1" step="1" value="30" required>
 </div>
 <button class="btn btn-primary" type="submit" id="create-btn">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg>
-ساخت کاربر
+<span data-i18n="Create user">Create user</span>
 </button>
 </div>
 </form>
 <div class="card">
-<h3>فهرست کاربران</h3>
-<p class="card-sub" id="users-sub">در حال بارگذاری…</p>
+<h3 data-i18n="User list">User list</h3>
+<p class="card-sub" id="users-sub">Loading…</p>
 <div class="table-wrap">
 <table>
 <thead><tr>
-<th>نام</th><th>مصرف</th><th>سقف</th><th>وضعیت</th><th>انقضا</th><th>عملیات</th>
+<th data-i18n="Name">Name</th><th data-i18n="Usage">Usage</th><th data-i18n="Cap">Cap</th><th data-i18n="Status">Status</th><th data-i18n="Expiry">Expiry</th><th data-i18n="Actions">Actions</th>
 </tr></thead>
 <tbody id="users-body"></tbody>
 </table>
 </div>
-<div class="empty" id="users-empty" hidden>هنوز کاربری ساخته نشده است.</div>
+<div class="empty" id="users-empty" hidden data-i18n="No users created yet.">No users created yet.</div>
 </div>
 </div>
 </section>
 <section class="page" id="page-routes">
 <div class="page-head">
-<h1>مسیرها</h1>
-<p>۱۵ کانفیگ آمادهٔ اشتراک؛ اگر یکی روی شبکه‌ای کار نکرد، دیگری را امتحان کنید.</p>
+<h1 data-i18n="Routes">Routes</h1>
+<p data-i18n="15 ready-made subscription configs; if one doesn't work on a network, try another.">15 ready-made subscription configs; if one doesn't work on a network, try another.</p>
 </div>
 <div class="card">
 <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
 <div class="search">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-search"/></svg>
-<input id="route-search" type="search" placeholder="جست‌وجو در مسیرها و پروتکل‌ها…">
+<input id="route-search" type="search" data-i18n-placeholder="Search routes and protocols…" placeholder="Search routes and protocols…">
 </div>
 <span class="chip" id="routes-count"></span>
 </div>
 <div class="table-wrap">
 <table>
-<thead><tr><th>مسیر</th><th>پروتکل</th><th>پورت</th><th>انتقال</th><th>وضعیت</th></tr></thead>
+<thead><tr><th data-i18n="Route">Route</th><th data-i18n="Protocol">Protocol</th><th data-i18n="Port">Port</th><th data-i18n="Transport">Transport</th><th data-i18n="Status">Status</th></tr></thead>
 <tbody id="routes-body"></tbody>
 </table>
 </div>
-<div class="empty" id="routes-empty" hidden>مسیری با این جست‌وجو پیدا نشد.</div>
+<div class="empty" id="routes-empty" hidden data-i18n="No route matched this search.">No route matched this search.</div>
 </div>
 </section>
 <section class="page" id="page-vpngate">
 <div class="page-head">
-<h1>آی‌پی خانگی</h1>
-<p>خروجی داوطلب‌های VPNGate؛ کامپیوتر خانگی اشخاص حقیقی است، پس برای کار حساس استفاده نکن.</p>
+<h1 data-i18n="Residential IP">Residential IP</h1>
+<p data-i18n="Exit via VPNGate volunteers; these are real people's home computers, so don't use it for sensitive work.">Exit via VPNGate volunteers; these are real people's home computers, so don't use it for sensitive work.</p>
 </div>
-<div id="vpngate-slot"><div class="card slot-note">در حال بارگذاری ماژول آی‌پی خانگی…</div></div>
+<div id="vpngate-slot"><div class="card slot-note" data-i18n="Loading residential IP module…">Loading residential IP module…</div></div>
+</section>
+<section class="page" id="page-outbounds">
+<div class="page-head">
+<h1 data-i18n="Outbounds">Outbounds</h1>
+<p data-i18n="Add, edit, activate and test exits. Users can be assigned an outbound; an unhealthy active outbound blocks traffic (fail-closed), never silently direct.">Add, edit, activate and test exits. Users can be assigned an outbound; an unhealthy active outbound blocks traffic (fail-closed), never silently direct.</p>
+</div>
+<div id="outbounds-slot"><div class="card slot-note" data-i18n="Loading outbounds…">Loading outbounds…</div></div>
+<div id="sub-settings-slot"></div>
+</section>
+<section class="page" id="page-logs">
+<div class="page-head">
+<h1 data-i18n="Logs">Logs</h1>
+<p data-i18n="Panel events and service logs with real error text.">Panel events and service logs with real error text.</p>
+</div>
+<div id="logs-slot"><div class="card slot-note" data-i18n="Loading logs…">Loading logs…</div></div>
 </section>
 <section class="page" id="page-proxy">
 <div class="page-head">
-<h1>پروکسی</h1>
-<p>خروجی SOCKS5 و HTTP خودت را بچسبان؛ پنل تست واقعی می‌گیرد.</p>
+<h1 data-i18n="Proxy">Proxy</h1>
+<p data-i18n="Paste your own SOCKS5 and HTTP exit; the panel runs a real test.">Paste your own SOCKS5 and HTTP exit; the panel runs a real test.</p>
 </div>
-<div id="proxy-slot"><div class="card slot-note">در حال بارگذاری ماژول پروکسی…</div></div>
+<div id="proxy-slot"><div class="card slot-note" data-i18n="Loading proxy module…">Loading proxy module…</div></div>
 </section>
 <section class="page" id="page-ads">
 <div class="page-head">
-<h1>تبلیغات</h1>
-<p>نمایش تبلیغ در صفحهٔ اشتراک و مدیریت درآمد آن.</p>
+<h1 data-i18n="Ads">Ads</h1>
+<p data-i18n="Show ads on the subscription page and manage their revenue.">Show ads on the subscription page and manage their revenue.</p>
 </div>
-<div id="ads-slot"><div class="card slot-note">در حال بارگذاری ماژول تبلیغات…</div></div>
+<div id="ads-slot"><div class="card slot-note" data-i18n="Loading ads module…">Loading ads module…</div></div>
 </section>
-<section class="page" id="page-rescue"><div class="page-head"><h1>نجات اشتراک (GrandRescue)</h1><p>سرور پشتیبان با رضایت هر دو مدیر؛ اگر سرور اصلی بیفتد، اشتراک کاربران روی پشتیبان زنده می‌ماند. پیش‌فرض خاموش است.</p></div><div id="rescue-slot"><div class="card slot-note">در حال بارگذاری…</div></div></section>
+<section class="page" id="page-rescue"><div class="page-head"><h1 data-i18n="Subscription rescue (GrandRescue)">Subscription rescue (GrandRescue)</h1><p data-i18n="Backup server with both admins' consent; if the main server goes down, users' subscriptions stay alive on the backup. Off by default.">Backup server with both admins' consent; if the main server goes down, users' subscriptions stay alive on the backup. Off by default.</p></div><div id="rescue-slot"><div class="card slot-note" data-i18n="Loading…">Loading…</div></div></section>
 <section class="page" id="page-settings">
 <div class="page-head">
-<h1>تنظیمات</h1>
-<p>هر ماژول کاملاً قابل خاموش‌کردن است؛ تغییرها با دکمهٔ ذخیره اعمال می‌شوند.</p>
+<h1 data-i18n="Settings">Settings</h1>
+<p data-i18n="Every module can be fully turned off; changes apply with the Save button.">Every module can be fully turned off; changes apply with the Save button.</p>
 </div>
 <div class="stack">
 <div class="card" id="goal-card">
-<h3>هدف و چیدمان پنل</h3>
-<p class="card-sub">پنل از روی هدفت خودش را تنظیم می‌کند؛ هر وقت خواستی همین‌جا عوضش کن. شخصی و تیمی ساده‌اند و بخش فروش را نمی‌بینند؛ فروشنده، نماینده و حرفه‌ای کامل‌اند.</p>
+<h3 data-i18n="Goal and panel layout">Goal and panel layout</h3>
+<p class="card-sub" data-i18n="The panel configures itself from your goal; change it here any time. Personal and team are simple and don't see the sales section; seller, reseller and pro are full.">The panel configures itself from your goal; change it here any time. Personal and team are simple and don't see the sales section; seller, reseller and pro are full.</p>
 <div class="form-grid">
 <div class="field">
-<label for="goal-select">هدف تو</label>
+<label for="goal-select" data-i18n="Your goal">Your goal</label>
 <select id="goal-select">
-<option value="personal">شخصی — فقط خودم</option>
-<option value="team">تیمی / خانوادگی</option>
-<option value="seller">فروشنده — اشتراک می‌فروشم</option>
-<option value="reseller">نماینده / ری‌سلر</option>
-<option value="pro">حرفه‌ای — همه‌چیز کامل</option>
+<option value="personal" data-i18n="Personal — just me">Personal — just me</option>
+<option value="team" data-i18n="Team / family">Team / family</option>
+<option value="seller" data-i18n="Seller — I sell subscriptions">Seller — I sell subscriptions</option>
+<option value="reseller" data-i18n="Reseller / representative">Reseller / representative</option>
+<option value="pro" data-i18n="Pro — everything, full">Pro — everything, full</option>
 </select>
 </div>
 <div class="field">
-<label>چیدمان فعلی</label>
+<label data-i18n="Current layout">Current layout</label>
 <span class="chip" id="preset-label">—</span>
 </div>
 </div>
 </div>
 <div class="card" id="runtime-card">
-<h3>حالت اجرا (خودکار)</h3>
-<p class="card-sub">Root یا بدون روت را خود پنل از سرور تشخیص می‌دهد؛ انتخاب دستی ندارد و پنل در هر دو حالت یکی است، فقط برچسب قابلیت‌ها فرق می‌کند.</p>
-<div class="hero-chips" id="capability-chips"><span class="chip">در حال تشخیص…</span></div>
+<h3 data-i18n="Runtime mode (automatic)">Runtime mode (automatic)</h3>
+<p class="card-sub" data-i18n="The panel detects root or no-root from the server itself; there is no manual choice and the panel is the same in both modes, only the capability labels differ.">The panel detects root or no-root from the server itself; there is no manual choice and the panel is the same in both modes, only the capability labels differ.</p>
+<div class="hero-chips" id="capability-chips"><span class="chip" data-i18n="Detecting…">Detecting…</span></div>
 </div>
 <div class="card" data-full-only>
-<h3>به ایجنت پرامپت بده</h3>
-<p class="card-sub">پرامپت‌های آماده برای ایجنت بیرونی؛ توکن محدود را از تنظیمات بساز، ایجنت روی سرور اجرا نمی‌شود و رم نمی‌گیرد.</p>
+<h3 data-i18n="Give an agent a prompt">Give an agent a prompt</h3>
+<p class="card-sub" data-i18n="Ready-made prompts for an external agent; create a limited token in Settings — the agent doesn't run on the server and uses no RAM.">Ready-made prompts for an external agent; create a limited token in Settings — the agent doesn't run on the server and uses no RAM.</p>
 <div class="hero-chips">
-<span class="chip">«کاربران منقضی را گزارش کن»</span>
-<span class="chip">«مسیرهای خراب را پیدا و جایگزین کن»</span>
-<span class="chip">«مصرف امروز را خلاصه کن»</span>
+<span class="chip" data-i18n="“Report expired users”">“Report expired users”</span>
+<span class="chip" data-i18n="“Find broken routes and replace them”">“Find broken routes and replace them”</span>
+<span class="chip" data-i18n="“Summarize today's usage”">“Summarize today's usage”</span>
 </div>
 </div>
 <div class="card">
-<h3>ماژول‌ها و رفتار سرویس</h3>
-<p class="card-sub">وضعیت فعلی از سرور خوانده شده است.</p>
-<div id="settings-rows"><div class="empty">در حال بارگذاری…</div></div>
+<h3 data-i18n="Modules and service behaviour">Modules and service behaviour</h3>
+<p class="card-sub" data-i18n="Current status read from the server.">Current status read from the server.</p>
+<div id="settings-rows"><div class="empty" data-i18n="Loading…">Loading…</div></div>
 <div style="margin-top:18px;display:flex;gap:10px;flex-wrap:wrap">
-<button class="btn btn-primary" id="save-settings">ذخیرهٔ تنظیمات</button>
-<button class="btn btn-ghost" id="reset-settings">بازگردانی از سرور</button>
+<button class="btn btn-primary" id="save-settings" data-i18n="Save settings">Save settings</button>
+<button class="btn btn-ghost" id="reset-settings" data-i18n="Reload from server">Reload from server</button>
 </div>
 </div>
 <div class="card">
-<h3>مشخصات سرور</h3>
-<p class="card-sub">اطلاعات زندهٔ همین دستگاه</p>
-<dl class="specs" id="specs"><div class="empty">در حال بارگذاری…</div></dl>
+<h3 data-i18n="Server specs">Server specs</h3>
+<p class="card-sub" data-i18n="Live info about this device">Live info about this device</p>
+<dl class="specs" id="specs"><div class="empty" data-i18n="Loading…">Loading…</div></dl>
 </div>
 </div>
 </section>
@@ -314,23 +342,23 @@ stroke-dasharray="351.86" stroke-dashoffset="351.86"/>
 <nav class="bottom-nav" id="bottom-nav">
 <button class="active" data-page="dash">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-dashboard"/></svg>
-داشبورد
+<span data-i18n="Dashboard">Dashboard</span>
 </button>
 <button data-page="users">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-users"/></svg>
-کاربران
+<span data-i18n="Users">Users</span>
 </button>
 <button data-page="routes">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-route"/></svg>
-مسیرها
+<span data-i18n="Routes">Routes</span>
 </button>
-<button data-page="vpngate">
-<svg class="ic" aria-hidden="true" focusable="false"><use href="#i-home"/></svg>
-آی‌پی خانگی
+<button data-page="outbounds">
+<svg class="ic" aria-hidden="true" focusable="false"><use href="#i-waypoints"/></svg>
+<span data-i18n="Outbounds">Outbounds</span>
 </button>
 <button data-page="settings">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-sliders"/></svg>
-تنظیمات
+<span data-i18n="Settings">Settings</span>
 </button>
 </nav>
 <div class="toast" id="toast" role="status"></div>

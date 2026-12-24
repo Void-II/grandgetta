@@ -224,6 +224,16 @@ else
   note FAIL "build deps: extraction" "ensure_build_deps not found in scripts/gak_user_mode.sh"
 fi
 
+# 6b. Psiphon/Tor auto-setup present (pinned download + sha, apt tor).
+if grep -q 'setup_psiphon' scripts/gak_user_mode.sh \
+   && grep -q 'psiphon-tunnel-core-binaries' scripts/gak_user_mode.sh \
+   && grep -q '1bc1bffba94284562e3387e45be184ccfc9edbd753da6f9d058d4c9c167e3cfb' scripts/gak_user_mode.sh \
+   && grep -q 'ensure_tor' scripts/gak_user_mode.sh; then
+  note PASS "psiphon/tor auto-setup" "pinned psiphon download + tor install in installer"
+else
+  note FAIL "psiphon/tor auto-setup" "setup_psiphon/ensure_tor missing"
+fi
+
 # 7. Counter did not move (GG_NO_TELEMETRY=1 on every run).
 COUNT_AFTER="$(counter_total || true)"
 echo "counter after: ${COUNT_AFTER:-unreadable}"
