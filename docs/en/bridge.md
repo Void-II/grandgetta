@@ -27,6 +27,6 @@ One exit is exactly 32 bytes; the whole 64-exit table with precomputed masks is 
 
 ## Honest: not proven yet
 
-Routing real user config traffic through these exits is not wired or tunnel-tested yet (`not_routed_to_configs_yet`); GrandBridge is currently the exit manager, health prober, and route resolver. A live Firefox account/quota connection and live WebRTC/WARP adapters are also not tested yet.
+In sandbox mode the active exit is routed through sing-box (`routed_via_singbox`, fail-closed) and can be exit-tested from the panel; WARP can be registered in one click or imported as a WireGuard config, Firefox as a SOCKS adapter or WireGuard import, Tor via the local daemon, Psiphon via a user-supplied tunnel-core binary (not bundled). Outside sandbox mode GrandBridge remains exit manager/prober/resolver only (`not_routed_to_configs_yet`). Live Firefox account/quota and WebRTC remain unverified.
 
 If Grandgetta helps you, star it on GitHub ⭐

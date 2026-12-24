@@ -245,3 +245,28 @@ bash ~/.grandgetta-install.*/scripts/gak_user_mode.sh logs singbox
 5. With only the SSH port and no extra allocation, the VPN is not
 reachable from outside; only the panel tunnel works. A second
 allocation is required.
+
+## Panel users and outbounds in sandbox mode
+
+The panel is fully wired to sing-box in sandbox mode — no manual
+config editing:
+
+- **Users**: create/disable/delete in the panel; the user is merged
+  into the Reality inbound (same UUID), singbox restarts only when
+  the config changes, and the subscription link is the user's real
+  Reality link. Expiry/cap are enforced by a per-minute check.
+  Reinstalling preserves users, proxy state and the sing-box config;
+  existing manual users are seeded into the panel with the same UUID.
+- **Outbound (one active at a time, fail-closed)**: panel Proxy
+  outbound (SOCKS5/HTTP), or a GrandBridge exit activated in the
+  panel: Tor (local daemon, SOCKS5 127.0.0.1:19050, needs a `tor`
+  binary), Psiphon (not bundled — place `psiphon-tunnel-core` in
+  `~/.gak-panel/bin/` and its config in `~/.gak-panel/etc/psiphon.config`
+  with a `LocalSocksProxyPort`, re-run install, add a Psiphon exit
+  with that port), Firefox VPN (local SOCKS adapter, or paste a
+  Mozilla WireGuard config), WARP (one-click registration in the
+  panel, or paste a wgcf WireGuard config), SSH/VPNGate/HTTP/SOCKS5
+  adapters. A selected exit that is unhealthy routes to `blocked`,
+  never silently direct. Use the panel exit test to verify the real
+  exit IP; WireGuard/WARP additionally needs outbound UDP from the
+  sandbox — if the test fails, UDP egress is the likely blocker.

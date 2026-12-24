@@ -365,6 +365,7 @@ function renderUsers() {
       '<td class="num">' + faDate(userExpiry(u)) + "</td>" +
       '<td><div class="row-actions">' +
       '<button class="btn btn-ghost btn-sm" data-user-sub="' + id + '">لینک اشتراک</button>' +
+      '<button class="btn btn-ghost btn-sm" data-user-uuid="' + id + '">UUID</button>' +
       '<button class="btn btn-ghost btn-sm" data-user-toggle="' + id + '">' +
         (on ? "غیرفعال‌سازی" : "فعال‌سازی") + "</button>" +
       '<button class="btn btn-danger btn-sm" data-user-delete="' + id + '">حذف</button>' +
@@ -380,6 +381,7 @@ $("#create-form").addEventListener("submit", async (e) => {
       name: $("#f-name").value.trim(),
       volume_gb: Number($("#f-quota").value),
       days: Number($("#f-days").value),
+      uuid: ($("#f-uuid")?.value || "").trim(),
     }});
     toast(created && created.token ? "توکن (فقط همین یک بار): " + created.token : "کاربر ساخته شد.");
     e.target.reset();
@@ -393,8 +395,36 @@ $("#users-body").addEventListener("click", async (e) => {
   const sub = e.target.closest("[data-user-sub]");
   const tgl = e.target.closest("[data-user-toggle]");
   const del = e.target.closest("[data-user-delete]");
+  const uuidBtn = e.target.closest("[data-user-uuid]");
   try {
-    if (sub) {
+    if (uuidBtn) {
+      const name = uuidBtn.dataset.userUuid;
+      const cur = await api("/api/users/uuid?name=" + encodeURIComponent(name));
+      const input = prompt(
+        "UUID فعلی " + name + ":\n" + (cur.uuid || "—") +
+        "\n\nUUID دلخواه را وارد کن، یا خالی بگذار تا تصادفی ساخته شود." +
+        "\nهشدار: با تغییر UUID لینک قبلی کاربر از کار می‌افتد.",
+        cur.uuid || "");
+      if (input === null) return;
+      if (input.trim() === (cur.uuid || "")) {
+        // Unchanged: just copy the current Reality link.
+        try {
+          if (cur.reality_link) await navigator.clipboard.writeText(cur.reality_link);
+          toast(cur.reality_link ? "لینک Reality کپی شد" : "UUID: " + (cur.uuid || "—"));
+        } catch { toast(cur.reality_link || ("UUID: " + (cur.uuid || "—"))); }
+        return;
+      }
+      if (!confirm("UUID کاربر «" + name + "» عوض شود؟ لینک قبلی از کار می‌افتد.")) return;
+      const r = await api("/api/users/uuid", { method: "POST",
+        body: { name, uuid: input.trim() } });
+      const link = r.reality_link || "";
+      try {
+        if (link) await navigator.clipboard.writeText(link);
+        toast("UUID جدید: " + r.uuid + (link ? " — لینک Reality کپی شد" : ""));
+      } catch { toast("UUID جدید: " + r.uuid + (link ? " — " + link : "")); }
+      await loadUsers(); renderAll();
+      return;
+    } else if (sub) {
       if (!confirm("لینک اشتراک تازه ساخته شود؟ لینک قبلی کاربر از کار می‌افتد.")) return;
       const r = await api("/api/users/sub-link", { method: "POST", body: { name: sub.dataset.userSub } });
       const link = location.origin + r.sub_path;
@@ -824,7 +854,7 @@ function proxySection() {
   const off = element("button", "خاموش کن"); off.type = "button";
   const remove = element("button", "حذف پروکسی"); remove.type = "button";
   const status = element("p", "وضعیت: —"); status.id = "proxy-status";
-  const risks = element("p", "⚠️ ریسک امنیتی: صاحب پروکسی مقصد و متادیتای ترافیک و متن رمزنشده را می‌بیند؛ پروکسی رایگانِ غریبه‌ها می‌تواند شنود کند و برای بانک و حساب اصلی ممنوع است. پنل خودش از فهرست‌های رایگان پروکسی برنمی‌دارد؛ فقط پروکسی‌ای را که خودت چسبانده‌ای تست می‌کند. اگر تست شکست بخورد، خروجی خودکار خاموش می‌شود. مسیریابی کانفیگ‌های کاربران به این پروکسی هنوز اثبات نشده است. تبلیغ هم در اسم کانفیگ و اشتراک و پنل با برچسب انتخابی تو («تبلیغ» یا «اسپانسر») نشان داده می‌شود.");
+  const risks = element("p", "⚠️ ریسک امنیتی: صاحب پروکسی مقصد و متادیتای ترافیک و متن رمزنشده را می‌بیند؛ پروکسی رایگانِ غریبه‌ها می‌تواند شنود کند و برای بانک و حساب اصلی ممنوع است. پنل خودش از فهرست‌های رایگان پروکسی برنمی‌دارد؛ فقط پروکسی‌ای را که خودت چسبانده‌ای تست می‌کند. اگر تست شکست بخورد، خروجی خودکار خاموش می‌شود. در حالت سندباکس این پروکسی واقعاً خروجی sing-box می‌شود (fail-closed)؛ بیرون سندباکس فقط قالب خروجی است. تبلیغ هم در اسم کانفیگ و اشتراک و پنل با برچسب انتخابی تو («تبلیغ» یا «اسپانسر») نشان داده می‌شود.");
   const star = element("p", "");
   const link = element("a", "⭐ اگر Grandgetta به کارت آمد، در GitHub استار بده");
   link.href = "https://github.com/tastk90/grandgetta";
@@ -858,7 +888,7 @@ function bridgeSection() {
   const box = element("section", "", "card");
   box.id = "bridge";
   const title = element("h2", "خروجی‌های بالادستی (GrandBridge)");
-  const hint = element("p", "هر منبع اتصال یک «خروجی استاندارد» می‌شود: Firefox VPN، Tor، WARP، SSH، VPNGate، WebRTC، HTTP یا SOCKS5. برای هر گروه کاربر خروجی جدا بگذار؛ انتخاب برای هر کاربر ثابت می‌ماند. محدودیت واقعی: Firefox فقط TCP و پورت‌های وب (۸۰/۴۴۳/۸۰۸۰/۸۴۴۳) است و UDP ندارد، Tor هم UDP ندارد؛ DNS فقط از بالادستی حل می‌شود و اگر خروجی سالم نباشد مسیر بسته می‌شود و مستقیم نمی‌رود. پیش‌فرض خاموش است و وقتی خاموش است هیچ رم و CPU اضافه‌ای مصرف نمی‌کند. مسیریابی کانفیگ‌های کاربران به این خروجی‌ها هنوز اثبات نشده است.");
+  const hint = element("p", "هر منبع اتصال یک «خروجی استاندارد» می‌شود: Firefox VPN، Tor، WARP، SSH، VPNGate، WebRTC، HTTP یا SOCKS5. برای هر گروه کاربر خروجی جدا بگذار؛ انتخاب برای هر کاربر ثابت می‌ماند. محدودیت واقعی: Firefox فقط TCP و پورت‌های وب (۸۰/۴۴۳/۸۰۸۰/۸۴۴۳) است و UDP ندارد، Tor هم UDP ندارد؛ DNS فقط از بالادستی حل می‌شود و اگر خروجی سالم نباشد مسیر بسته می‌شود و مستقیم نمی‌رود. پیش‌فرض خاموش است و وقتی خاموش است هیچ رم و CPU اضافه‌ای مصرف نمی‌کند. در حالت سندباکس خروجی فعال واقعاً از sing-box مسیریابی می‌شود؛ Psiphon باینری جداگانه می‌خواهد و WARP/Firefox با کانفیگ WireGuard یا ثبت خودکار WARP کار می‌کنند.");
   const mk = (label, input) => { const w = element("div", "", "field");
     w.append(element("label", label), input); return w; };
   const enabled = document.createElement("input"); enabled.type = "checkbox"; enabled.id = "bridge-enabled";
@@ -866,7 +896,8 @@ function bridgeSection() {
   const kind = document.createElement("select"); kind.id = "bridge-kind";
   [["firefox", "Firefox VPN (فقط وب، بدون UDP)"], ["tor", "Tor (بدون UDP)"],
    ["warp", "WARP"], ["ssh", "SSH (بدون UDP)"], ["vpngate", "VPNGate"],
-   ["webrtc", "WebRTC (آزمایشی)"], ["http", "HTTP Proxy"], ["socks5", "SOCKS5"]]
+   ["webrtc", "WebRTC (آزمایشی)"], ["http", "HTTP Proxy"], ["socks5", "SOCKS5"],
+   ["psiphon", "Psiphon (باینری جدا، بدون UDP)"]]
     .forEach(([v, n]) => { const o = element("option", n); o.value = v; kind.append(o); });
   const label = document.createElement("input"); label.id = "bridge-label";
   label.placeholder = "نام خروجی، مثل firefox-de";
@@ -877,6 +908,9 @@ function bridgeSection() {
   const port = num("bridge-port", 1080);
   const group = num("bridge-group", 0);
   const quota = num("bridge-quota", 50000);
+  const wg = document.createElement("textarea"); wg.id = "bridge-wg";
+  wg.placeholder = "کانفیگ WireGuard برای WARP/Firefox (اختیاری) — [Interface]...";
+  wg.dir = "ltr"; wg.rows = 4; wg.autocomplete = "off";
   const status = element("p", "وضعیت: —"); status.id = "bridge-status";
   const btn = (text, fn) => { const b = element("button", text, "btn"); b.type = "button";
     b.addEventListener("click", () => fn().then(show, poll)); return b; };
@@ -886,7 +920,18 @@ function bridgeSection() {
   const add = btn("افزودن و تست خروجی", () => vpngatePost("/api/bridge/exit", {
     kind: kind.value, label: label.value.trim(), host: host.value.trim(),
     port: Number(port.value), group: Number(group.value),
-    quota_mb: Number(quota.value),
+    quota_mb: Number(quota.value), wg_config: wg.value.trim(),
+  }).then((d) => { wg.value = ""; return d; }));
+  const activate = btn("فعال‌سازی خروجی", () => vpngatePost("/api/bridge/activate", {
+    label: label.value.trim(),
+  }));
+  const deactivate = btn("خاموش‌کردن خروجی فعال", () =>
+    vpngatePost("/api/bridge/deactivate", {}));
+  const exitTest = btn("تست خروجی واقعی", () => vpngatePost("/api/bridge/test", {
+    label: label.value.trim(),
+  }));
+  const warpReg = btn("ثبت خودکار WARP", () => vpngatePost("/api/bridge/warp-register", {
+    label: label.value.trim() || "warp",
   }));
   const probe = btn("تست سلامت همه", () => vpngatePost("/api/bridge/probe", {}));
   const show = (data) => {
@@ -895,7 +940,7 @@ function bridgeSection() {
     enabled.checked = !!v.enabled;
     allowDirect.checked = !!v.allow_direct;
     const rows = (v.exits || []).map((e) =>
-      `${e.label} (${e.kind}) گروه ${faNum(e.group)} — ${e.healthy ? "سالم ✅" : "ناسالم ❌"}${e.last_error ? " · " + e.last_error : ""}`);
+      `${e.label} (${e.kind})${v.active_label === e.label ? " ●فعال" : ""} گروه ${faNum(e.group)} — ${e.healthy ? "سالم ✅" : "ناسالم ❌"}${e.exit_ip ? " · خروجی " + e.exit_ip + " (" + (e.exit_country || "—") + ")" : ""}${e.last_error ? " · " + e.last_error : ""}`);
     status.textContent = "وضعیت: " + (v.enabled ? "روشن" : "خاموش")
       + ` — ${faNum(v.healthy_count)} خروجی سالم از ${faNum((v.exits || []).length)}`
       + (rows.length ? " · " + rows.join(" | ") : " · هنوز خروجی‌ای نیست");
@@ -904,9 +949,10 @@ function bridgeSection() {
   const grid = element("div", "", "form-grid");
   grid.append(mk("روشن", enabled), mk("اجازهٔ مستقیم هنگام خطا (خطرناک)", allowDirect),
     mk("نوع منبع", kind), mk("نام خروجی", label), mk("میزبان آداپتر", host),
-    mk("پورت", port), mk("گروه (۰ = همه)", group), mk("سهمیه (مگابایت)", quota));
+    mk("پورت", port), mk("گروه (۰ = همه)", group), mk("سهمیه (مگابایت)", quota),
+    mk("WireGuard (WARP/Firefox)", wg));
   const actions = element("div", "", "row");
-  actions.append(save, add, probe);
+  actions.append(save, add, probe, activate, deactivate, exitTest, warpReg);
   box.append(title, hint, grid, actions, status);
   document.getElementById("proxy-slot")?.append(box);
   poll();

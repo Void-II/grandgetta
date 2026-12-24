@@ -221,6 +221,12 @@ pub fn status_json(root: &Path) -> String {
         state.get("password").map(|v| !v.as_str().is_empty()).unwrap_or(false)));
     out.set("password", J::s(""));
     out.set("curl_installed", J::Bool(which("curl").is_some()));
+    out.set("sandbox", J::Bool(crate::sandbox::enabled()));
+    if crate::sandbox::enabled() {
+        out.set("scope", J::s("sandbox_routed"));
+        out.set("routing", J::s("routed_via_singbox"));
+        out.set("kill_switch", J::Bool(true));
+    }
     if let Some(p) = proxy_from_state(&state) {
         // Outbound template for Xray/sing-box, password masked:
         // the real password stays server-side in state.json.
@@ -263,12 +269,14 @@ fn enable(root: &Path, body: &str) -> Result<String, (u16, String)> {
         ("password", J::s(&p.password)),
         ("expected_country", J::s(&country)),
         ("ad_label", J::s(ad_label)),
-        // Honest: outbound template only, engine routing is not
-        // auto-wired, so no kill-switch claim is made.
-        ("kill_switch", J::Bool(false)),
+        // Sandbox mode routes this outbound through sing-box
+        // (crate::sandbox, fail-closed); elsewhere template only.
+        ("kill_switch", J::Bool(crate::sandbox::enabled())),
         ("kill_switch_proven", J::Bool(false)),
-        ("scope", J::s("outbound_template_not_routed")),
-        ("routing", J::s("not_routed_to_configs_yet")),
+        ("scope", J::s(if crate::sandbox::enabled() {
+            "sandbox_routed" } else { "outbound_template_not_routed" })),
+        ("routing", J::s(if crate::sandbox::enabled() {
+            "routed_via_singbox" } else { "not_routed_to_configs_yet" })),
         ("dns", J::s("socks5h_remote_dns_in_test")),
         ("residential", J::Bool(false)),
     ]);

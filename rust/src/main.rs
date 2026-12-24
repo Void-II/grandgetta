@@ -26,6 +26,7 @@ mod update;
 mod traffic;
 mod vpngate;
 mod proxy;
+mod sandbox;
 mod ads;
 mod rescue;
 mod bridge;
@@ -40,7 +41,7 @@ use std::time::{Duration, Instant};
 
 /// Public release version. Cargo.toml carries the SemVer core
 /// (1.0.9); the public four-part version lives here and in VERSION.
-pub(crate) const VERSION: &str = "1.0.9.7";
+pub(crate) const VERSION: &str = "1.0.9.8";
 static START: OnceLock<Instant> = OnceLock::new();
 static MEM_TOTAL_KB: OnceLock<u64> = OnceLock::new();
 /// Exact live stats from /proc: process RSS, CPU ticks, system memory, load.
@@ -1468,6 +1469,7 @@ fn user_public(u: &helpers::J) -> helpers::J {
         ("down_bytes", u.get("down_bytes").cloned().unwrap_or(helpers::J::Num(0.0))),
         ("expiry_unix", u.get("expiry_unix").cloned().unwrap_or(helpers::J::Num(0.0))),
         ("disabled", u.get("disabled").cloned().unwrap_or(helpers::J::Bool(false))),
+        ("uuid", u.get("uuid").cloned().unwrap_or(helpers::J::s(""))),
     ]);
     // GrandRescue: a rescued user sees honestly that they are on the
     // backup server (and which primary they came from).
@@ -1477,6 +1479,35 @@ fn user_public(u: &helpers::J) -> helpers::J {
             u.get("rescue_from").cloned().unwrap_or(helpers::J::s("")));
     }
     out
+}
+/// Canonical UUID (8-4-4-4-12 hex), normalized to lowercase.
+fn valid_uuid(s: &str) -> Option<String> {
+    let s = s.trim().to_ascii_lowercase();
+    let parts: Vec<&str> = s.split('-').collect();
+    if parts.len() != 5 { return None; }
+    let lens = [8usize, 4, 4, 4, 12];
+    if parts.iter().zip(lens).any(|(p, l)|
+        p.len() != l || !p.chars().all(|c| c.is_ascii_hexdigit())) { return None; }
+    Some(s)
+}
+/// Resolve the requested UUID for create/edit: empty = random,
+/// invalid = clear error, duplicate (panel or manual sing-box user,
+/// other than `except_name`) = rejected.
+fn resolve_uuid(root: &Path, users: &[helpers::J], except_name: &str,
+                requested: &str) -> Result<String, (u16, String)> {
+    let err = |m: String| (400u16, m);
+    if requested.trim().is_empty() { return Ok(crypto::uuid4()); }
+    let uuid = valid_uuid(requested)
+        .ok_or_else(|| err("uuid must be canonical 8-4-4-4-12 hex".into()))?;
+    if users.iter().any(|u| u.get("name").map(|v| v.as_str()) != Some(except_name)
+        && u.get("uuid").map(|v| v.as_str().to_ascii_lowercase()) == Some(uuid.clone())) {
+        return Err(err("uuid already used by another panel user".into()));
+    }
+    if sandbox::inbound_uuids(root).iter().any(|(n, u)|
+        n != except_name && u.to_ascii_lowercase() == uuid) {
+        return Err(err("uuid already used by a manual sing-box user".into()));
+    }
+    Ok(uuid)
 }
 fn user_expired(u: &helpers::J) -> bool {
     let exp = u.get("expiry_unix").map(|v| v.as_f64() as u64).unwrap_or(0);
@@ -1540,7 +1571,11 @@ fn sub_user(root: &Path, tok: &str) -> Option<helpers::J> {
     }
     Some(u)
 }
-fn sub_raw_body(u: &helpers::J, host: &str) -> String {
+fn sub_raw_body(root: &Path, u: &helpers::J, host: &str) -> String {
+    // Sandbox: the subscription is the user's Reality link.
+    if let Some(link) = sandbox::reality_link(root, u) {
+        return crypto::b64(format!("{link}\n").as_bytes());
+    }
     let port: u16 = std::env::var("GAK_ENGINE_PORT").ok()
         .and_then(|v| v.parse().ok()).unwrap_or(10443);
     let uuid = u.get("uuid").map(|v| v.as_str()).unwrap_or("");
@@ -1587,6 +1622,35 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
     }
     let mut users = load_users_checked(root).map_err(|e| (500u16, e))?;
     let err = |m: &str| (400u16, m.to_string());
+    if method == "GET" && path == "/api/users/uuid" {
+        let name = query.split('&').find_map(|kv| kv.split_once('=')
+            .filter(|(a, _)| *a == "name").map(|(_, v)| crypto::url_decode(v)))
+            .unwrap_or_default();
+        let u = users.iter().find(|u| u.get("name").map(|v| v.as_str()) == Some(&name))
+            .ok_or_else(|| err("no such user"))?;
+        return Ok(helpers::obj(vec![
+            ("ok", helpers::J::Bool(true)), ("name", helpers::J::s(&name)),
+            ("uuid", u.get("uuid").cloned().unwrap_or(helpers::J::s(""))),
+            ("reality_link", helpers::J::s(
+                &sandbox::reality_link(root, u).unwrap_or_default())),
+        ]).render());
+    }
+    if method == "POST" && path == "/api/users/uuid" {
+        let j = helpers::parse_json(body).map_err(|e| err(&e))?;
+        let name = j.get("name").map(|v| v.as_str().to_string()).unwrap_or_default();
+        let idx = users.iter().position(|u| u.get("name").map(|v| v.as_str()) == Some(&name))
+            .ok_or_else(|| err("no such user"))?;
+        let uuid = resolve_uuid(root, &users, &name,
+            j.get("uuid").map(|v| v.as_str()).unwrap_or(""))?;
+        users[idx].set("uuid", helpers::J::s(&uuid));
+        store_users(root, &users).map_err(|e| (500, e))?;
+        let link = sandbox::reality_link(root, &users[idx]).unwrap_or_default();
+        return Ok(helpers::obj(vec![
+            ("ok", helpers::J::Bool(true)), ("name", helpers::J::s(&name)),
+            ("uuid", helpers::J::s(&uuid)), ("reality_link", helpers::J::s(&link)),
+            ("note", helpers::J::s("uuid changed; the old link stops working")),
+        ]).render());
+    }
     match (method, path) {
         ("POST", "/api/users") => {
             let j = helpers::parse_json(body).map_err(|e| err(&e))?;
@@ -1611,6 +1675,8 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             let token = crypto::token_urlsafe(24);
+            let uuid = resolve_uuid(root, &users, &name,
+                j.get("uuid").map(|v| v.as_str()).unwrap_or(""))?;
             users.push(helpers::obj(vec![
                 ("name", helpers::J::s(&name)),
                 ("token_sha256", helpers::J::s(&crypto::sha256_hex(token.as_bytes()))),
@@ -1619,12 +1685,13 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
                 ("expiry_unix", helpers::J::Num(if days > 0.0 {
                     (now + (days * 86400.0) as u64) as f64 } else { 0.0 })),
                 ("disabled", helpers::J::Bool(false)),
-                ("uuid", helpers::J::s(&crypto::uuid4())),
+                ("uuid", helpers::J::s(&uuid)),
             ]));
             store_users(root, &users).map_err(|e| (500, e))?;
             // Token shown exactly once, at creation.
             Ok(helpers::obj(vec![("ok", helpers::J::Bool(true)),
                 ("name", helpers::J::s(&name)), ("token", helpers::J::s(&token)),
+                ("uuid", helpers::J::s(&uuid)),
                 ("note", helpers::J::s("token shown once; store it now"))]).render())
         }
         ("POST", "/api/users/disable") | ("POST", "/api/users/delete")
@@ -1701,6 +1768,38 @@ fn users_api_sqlite(root: &Path, method: &str, path: &str, body: &str) -> Result
             ("offset", helpers::J::Num(offset as f64)),
             ("limit", helpers::J::Num(limit as f64))]).render());
     }
+    if method == "GET" && path == "/api/users/uuid" {
+        let name = query.split('&').find_map(|kv| kv.split_once('=')
+            .filter(|(a, _)| *a == "name").map(|(_, v)| crypto::url_decode(v)))
+            .unwrap_or_default();
+        let u = conn.by_name(&name).map_err(|e| (500, e))?
+            .ok_or_else(|| err("no such user"))?;
+        return Ok(helpers::obj(vec![
+            ("ok", helpers::J::Bool(true)), ("name", helpers::J::s(&name)),
+            ("uuid", u.get("uuid").cloned().unwrap_or(helpers::J::s(""))),
+            ("reality_link", helpers::J::s(
+                &sandbox::reality_link(root, &u).unwrap_or_default())),
+        ]).render());
+    }
+    if method == "POST" && path == "/api/users/uuid" {
+        let j = helpers::parse_json(body).map_err(|e| err(&e))?;
+        let name = j.get("name").map(|v| v.as_str().to_string()).unwrap_or_default();
+        let mut u = conn.by_name(&name).map_err(|e| (500, e))?
+            .ok_or_else(|| err("no such user"))?;
+        let all = conn.all().map_err(|e| (500, e))?;
+        let uuid = resolve_uuid(root, &all, &name,
+            j.get("uuid").map(|v| v.as_str()).unwrap_or(""))?;
+        if !conn.set_uuid(&name, &uuid).map_err(|e| (500, e))? {
+            return Err(err("no such user"));
+        }
+        u.set("uuid", helpers::J::s(&uuid));
+        let link = sandbox::reality_link(root, &u).unwrap_or_default();
+        return Ok(helpers::obj(vec![
+            ("ok", helpers::J::Bool(true)), ("name", helpers::J::s(&name)),
+            ("uuid", helpers::J::s(&uuid)), ("reality_link", helpers::J::s(&link)),
+            ("note", helpers::J::s("uuid changed; the old link stops working")),
+        ]).render());
+    }
     match (method, path) {
         ("POST", "/api/users") => {
             let j = helpers::parse_json(body).map_err(|e| err(&e))?;
@@ -1720,6 +1819,9 @@ fn users_api_sqlite(root: &Path, method: &str, path: &str, body: &str) -> Result
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs()).unwrap_or(0);
             let token = crypto::token_urlsafe(24);
+            let all = conn.all().map_err(|e| (500, e))?;
+            let uuid = resolve_uuid(root, &all, &name,
+                j.get("uuid").map(|v| v.as_str()).unwrap_or(""))?;
             conn.insert(&helpers::obj(vec![
                 ("name", helpers::J::s(&name)),
                 ("token_sha256", helpers::J::s(&crypto::sha256_hex(token.as_bytes()))),
@@ -1727,10 +1829,11 @@ fn users_api_sqlite(root: &Path, method: &str, path: &str, body: &str) -> Result
                 ("used_bytes", helpers::J::Num(0.0)),
                 ("expiry_unix", helpers::J::Num(if days > 0.0 { (now + (days * 86400.0) as u64) as f64 } else { 0.0 })),
                 ("disabled", helpers::J::Bool(false)),
-                ("uuid", helpers::J::s(&crypto::uuid4())),
+                ("uuid", helpers::J::s(&uuid)),
             ])).map_err(|e| (500, e))?;
             Ok(helpers::obj(vec![("ok", helpers::J::Bool(true)),
                 ("name", helpers::J::s(&name)), ("token", helpers::J::s(&token)),
+                ("uuid", helpers::J::s(&uuid)),
                 ("note", helpers::J::s("token shown once; store it now"))]).render())
         }
         ("POST", "/api/users/disable") | ("POST", "/api/users/delete")
@@ -1843,6 +1946,25 @@ fn settings_saved_response(saved: usize, reset: bool) -> String {
 /// has not reloaded it (panel edits never restart the engine),
 /// so applied is "pending_engine_reload", never true, and
 /// verified stays unknown until traffic/accounting prove it.
+/// Sandbox sync result appended to a panel mutation response:
+/// applied=true only when the merged config was written (and singbox
+/// restarted if it changed); errors are reported, never hidden.
+fn sandbox_sync_response(j: &str, sync: &Result<sandbox::Outcome, String>) -> String {
+    // Strip exactly one closing brace (nested objects end in "}}").
+    let base = j.strip_suffix('}').unwrap_or(j);
+    match sync {
+        Ok(o) => format!(
+            "{base},\"config_saved\":true,\"config_written\":{},\"config_applied\":{},\"config_verified\":\"sing-box check\",\"sandbox_sync\":{}}}",
+            o.changed, o.configured, o.json().render()),
+        Err(e) => {
+            let mut m = format!(
+                "{base},\"config_saved\":true,\"config_written\":false,\"config_applied\":false,\"sandbox_sync_error\":\"");
+            esc_into(&mut m, e);
+            m.push_str("\"}");
+            m
+        }
+    }
+}
 fn users_regen_response(j: &str, regen: &Result<bool, String>) -> String {
     let base = j.trim_end_matches('}');
     match regen {
@@ -2151,6 +2273,10 @@ fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
         let root = root.clone();
         std::thread::spawn(move || rescue::background((*root).clone()));
     }
+    {   // Sandbox expiry/cap enforcement; no-op unless GAK_SANDBOX=1.
+        let root = root.clone();
+        std::thread::spawn(move || sandbox::background((*root).clone()));
+    }
     {   // Auto-backup scheduler; idle-cheap while off / not due.
         let root = root.clone();
         std::thread::spawn(move || auto_backup_background((*root).clone()));
@@ -2324,7 +2450,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                 let used = u.get("used_bytes").map(|v| v.as_f64()).unwrap_or(0.0) as u64;
                 let exp = u.get("expiry_unix").map(|v| v.as_f64()).unwrap_or(0.0) as u64;
                 extra_hdr = format!("Subscription-Userinfo: upload=0; download={used}; total={total}; expire={exp}\r\nProfile-Title: Grandgetta\r\nProfile-Update-Interval: 12\r\n");
-                ("200 OK", "text/plain", Arc::new(sub_raw_body(&u, &sub_host(req)).into_bytes()), "no-store")
+                ("200 OK", "text/plain", Arc::new(sub_raw_body(root, &u, &sub_host(req)).into_bytes()), "no-store")
             }
             None => ("403 Forbidden", "text/plain",
                 Arc::new(b"subscription invalid, expired, disabled or out of volume".to_vec()), "no-store"),
@@ -2356,7 +2482,9 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                     // fails, say so in the response instead of a bare
                     // ok:true (the edit IS saved; the engine just has
                     // not picked it up yet).
-                    let j = if method == "POST" {
+                    let j = if method == "POST" && sandbox::enabled() {
+                        sandbox_sync_response(&j, &sandbox::sync(root))
+                    } else if method == "POST" {
                         users_regen_response(&j, &traffic::regen_from_env(&users_path(root)))
                     } else { j };
                     ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store")
@@ -2385,7 +2513,13 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
             } else {
                 vpngate::api(root, method, path, body)
             } {
-                Ok(j) => ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store"),
+                Ok(j) => {
+                    let j = if method == "POST" && sandbox::enabled()
+                        && !path.starts_with("/api/bridge/test") {
+                        sandbox_sync_response(&j, &sandbox::sync(root))
+                    } else { j };
+                    ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store")
+                }
                 Err((code, e)) => {
                     let mut m = String::from("{\"error\":\"");
                     esc_into(&mut m, &e); m.push_str("\"}");
@@ -2672,6 +2806,15 @@ fn main() {
                     if ok { 0 } else { 1 }
                 }
                 _ => { eprintln!("usage: grandgetta check host:port"); 2 }
+            }
+        }
+        "sandbox-sync" => {
+            // One-shot panel -> sing-box merge (installer / manual).
+            let root = PathBuf::from(arg(&args, "--root").unwrap_or("ui"));
+            std::env::set_var("GAK_SANDBOX", "1");
+            match sandbox::sync(&root) {
+                Ok(o) => { println!("{}", o.json().render()); 0 }
+                Err(e) => { eprintln!("sandbox-sync: {e}"); 1 }
             }
         }
         "serve" => {
@@ -3067,6 +3210,29 @@ mod tests {
         assert!(load_settings_file_from(&dir.join("settings.env")).is_err());
         std::fs::write(dir.join("settings.env"), "GAK_WORKERS='99'\n").unwrap();
         assert!(load_settings_file_from(&dir.join("settings.env")).is_err(), "invalid saved value must error");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test] fn user_uuid_settings() {
+        let dir = std::env::temp_dir().join(format!("gg-uuid-{}", std::process::id()));
+        let root = dir.join("ui");
+        std::fs::create_dir_all(&root).unwrap();
+        let created = users_api(&root, "POST", "/api/users",
+            r#"{"name":"ali","volume_gb":50,"days":30,"uuid":"AAAAAAAA-1111-4111-8111-111111111111"}"#).unwrap();
+        assert!(created.contains("aaaaaaaa-1111-4111-8111-111111111111"), "{created}");
+        // duplicate + invalid rejected
+        assert!(users_api(&root, "POST", "/api/users",
+            r#"{"name":"bob","uuid":"aaaaaaaa-1111-4111-8111-111111111111"}"#).is_err());
+        assert!(users_api(&root, "POST", "/api/users/uuid",
+            r#"{"name":"ali","uuid":"not-a-uuid"}"#).is_err());
+        // custom change + regenerate
+        let changed = users_api(&root, "POST", "/api/users/uuid",
+            r#"{"name":"ali","uuid":"BBBBBBBB-2222-4222-8222-222222222222"}"#).unwrap();
+        assert!(changed.contains("bbbbbbbb-2222-4222-8222-222222222222"));
+        let regen = users_api(&root, "POST", "/api/users/uuid",
+            r#"{"name":"ali"}"#).unwrap();
+        assert!(!regen.contains("bbbbbbbb-2222-4222-8222-222222222222"));
+        let got = users_api(&root, "GET", "/api/users/uuid?name=ali", "").unwrap();
+        assert!(got.contains("\"uuid\":\""));
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test] fn serve_port_collision_is_explicit_error() {

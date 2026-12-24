@@ -184,6 +184,69 @@ remove_service() { # name — drop one services.conf line if present
   mv "$tmp" "$CONF"; chmod 600 "$CONF"
 }
 
+# Persist public Reality params for the panel (subscription links).
+# Derived from client-link.txt so existing installs migrate too.
+write_reality_json() {
+  [ -f "$BASE/etc/client-link.txt" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  GAK_HOST="${GAK_HOST:-}" GG_PORT="${GG_PORT:-${GAK_ALLOCATED_PORT:-}}" \
+  python3 - "$BASE" <<'PYEOF'
+import json, os, pathlib, re, sys
+base = pathlib.Path(sys.argv[1])
+link = (base / "etc/client-link.txt").read_text().strip()
+m = re.match(r"vless://[^@]+@([^:/]+):(\d+)\?(.*)", link)
+if not m: sys.exit(0)
+host, port, qs = m.group(1), int(m.group(2)), dict(
+    kv.split("=", 1) for kv in m.group(3).split("#")[0].split("&") if "=" in kv)
+host = os.environ.get("GAK_HOST") or host
+port = int(os.environ.get("GG_PORT") or port)
+out = {"host": host, "port": port, "sni": qs.get("sni", "www.microsoft.com"),
+       "public_key": qs.get("pbk", ""), "short_id": qs.get("sid", ""),
+       "flow": qs.get("flow", "xtls-rprx-vision")}
+f = base / "etc/reality.json"
+f.write_text(json.dumps(out) + "\n"); os.chmod(f, 0o600)
+PYEOF
+}
+
+# Seed panel users from the sing-box inbound when the panel has none
+# yet (fresh install initial user + manual users become panel-visible,
+# same UUIDs, so existing links keep working). Never overwrites.
+seed_panel_users() {
+  [ -f "$BASE/etc/sing-box.json" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - "$BASE" <<'PYEOF'
+import hashlib, json, os, pathlib, secrets, sys
+base = pathlib.Path(sys.argv[1])
+users_file = base / "users.json"
+try:
+    existing = json.loads(users_file.read_text()).get("users", [])
+except Exception:
+    existing = []
+if existing: sys.exit(0)
+try:
+    cfg = json.loads((base / "etc/sing-box.json").read_text())
+    inbound = next(i for i in cfg["inbounds"] if i.get("type") == "vless")
+except Exception:
+    sys.exit(0)
+users, tokens = [], []
+for n, u in enumerate(inbound.get("users", [])):
+    if not u.get("uuid"): continue
+    name = u.get("name") or ("default" if n == 0 else f"user{n+1}")
+    token = secrets.token_urlsafe(24)
+    users.append({"name": name,
+                  "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+                  "volume_gb": 0, "used_bytes": 0, "expiry_unix": 0,
+                  "disabled": False, "uuid": u["uuid"]})
+    tokens.append(f"{name}\t{token}")
+if not users: sys.exit(0)
+users_file.write_text(json.dumps({"users": users}) + "\n")
+os.chmod(users_file, 0o600)
+tf = base / "etc/panel-user-tokens.txt"
+tf.write_text("\n".join(tokens) + "\n"); os.chmod(tf, 0o600)
+print(f"panel users seeded from sing-box inbound: {len(users)} (tokens in {tf})")
+PYEOF
+}
+
 # Real VPN core without root: official sing-box release binary in
 # $BASE/bin + generated UUID/Reality keypair (no REPLACE_* placeholders)
 # + client link. Idempotent: an existing real config/keys are kept, so
@@ -247,6 +310,8 @@ setup_singbox_inner() {
         fi
       fi
       echo "sing-box config already exists and passes sing-box check — keeping UUID/keys"
+      write_reality_json
+      seed_panel_users
       return 0
     fi
     quarantined="${cfg}.invalid-$(date +%Y%m%d%H%M%S)-$$"
@@ -280,6 +345,8 @@ EOF
   printf 'vless://%s@%s:%s?encryption=none&flow=xtls-rprx-vision&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=tcp#Grandgetta-NoRoot\n' \
     "$uuid" "$host" "$port" "$sni" "$pub" "$sid" > "$BASE/etc/client-link.txt"
   chmod 600 "$BASE/etc/client-link.txt"
+  write_reality_json
+  seed_panel_users
   echo "✅ sing-box Reality ready on port ${port} — client link: $BASE/etc/client-link.txt"
   [ "$host" = "YOUR_SERVER_IP" ] && echo "   (set GAK_HOST=<your server IP/domain> and re-run, or edit the link host by hand)"
   return 0
@@ -305,6 +372,15 @@ install_user() {
     fi
   done
   chmod +x "$BASE/bin/grandgetta"
+  # Stable copies so service env/restart commands survive the
+  # versioned install tree being replaced on reinstall.
+  cp -f "$src/scripts/gak_user_mode.sh" "$BASE/gak_user_mode.sh" 2>/dev/null || true
+  cat > "$BASE/restart-singbox.sh" <<EOF
+#!/usr/bin/env bash
+export GAK_HOME="$BASE"
+exec bash "$BASE/gak_user_mode.sh" restart singbox
+EOF
+  chmod +x "$BASE/gak_user_mode.sh" "$BASE/restart-singbox.sh" 2>/dev/null || true
   mkdir -p "$BASE/ui" "$BASE/assets" "$BASE/docs"
   cp -a "$src/ui/." "$BASE/ui/" || return 1
   cp -a "$src/docs/index.html" "$BASE/docs/index.html"
@@ -319,7 +395,16 @@ install_user() {
     else token="$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n')"; printf '%s' "$token" > "$BASE/etc/panel-token"; chmod 600 "$BASE/etc/panel-token"; fi
     echo "Panel bind $bind: login token saved in $BASE/etc/panel-token (Authorization: Bearer <token>)"
   fi
-  set_service panel "GAK_WORKERS=$workers ${token:+GAK_PANEL_TOKEN=$token }$BASE/bin/grandgetta serve --bind $bind --port $port --root $BASE/ui"
+  # Sandbox wiring: panel users/outbounds sync natively into
+  # sing-box (see rust/src/sandbox.rs). On for sandbox installs
+  # (GAK_SANDBOX=1 or an allocated GG_PORT); plain no-root installs
+  # keep the old behavior unless they opt in with GAK_SANDBOX=1.
+  local sandbox_env=""
+  if [ "${GAK_SANDBOX:-0}" = 1 ] || [ -n "${GG_PORT:-${GAK_ALLOCATED_PORT:-}}" ]; then
+    sandbox_env="GAK_SANDBOX=1 GAK_HOME=$BASE GAK_SINGBOX_CONFIG=$BASE/etc/sing-box.json GAK_SINGBOX_BIN=$BASE/bin/sing-box GAK_SINGBOX_RESTART_CMD=$BASE/restart-singbox.sh GAK_ENGINE_PORT=${GG_PORT:-${GAK_ALLOCATED_PORT:-18443}} ${GAK_HOST:+GAK_PUBLIC_HOST=$GAK_HOST } "
+    echo "sandbox mode: panel users + outbound (SOCKS/HTTP/Tor/WARP/Psiphon/Firefox) sync into sing-box"
+  fi
+  set_service panel "GAK_WORKERS=$workers ${token:+GAK_PANEL_TOKEN=$token }${sandbox_env}$BASE/bin/grandgetta serve --bind $bind --port $port --root $BASE/ui"
   if [ -x "$BASE/bin/sing-box" ] && [ -f "$BASE/etc/sing-box.json" ] \
      && "$BASE/bin/sing-box" check -c "$BASE/etc/sing-box.json" >/dev/null 2>&1; then
     set_service singbox "$BASE/bin/sing-box run -c $BASE/etc/sing-box.json"
@@ -327,9 +412,41 @@ install_user() {
     remove_service singbox
     echo "sing-box service NOT registered (no valid config) — panel only" >&2
   fi
-  if command -v tor >/dev/null 2>&1; then
-    cp -f "$BASE/etc/torrc.example" "$BASE/etc/torrc" 2>/dev/null || true
-    set_service tor "tor -f $BASE/etc/torrc"
+  # Tor exit: local daemon, SOCKS5 on loopback 19050. Registered
+  # only when a tor binary exists (PATH or $BASE/bin/tor); the panel
+  # Tor exit then points at 127.0.0.1:19050. torrc is preserved on
+  # reinstall; GAK_TOR_COUNTRY=tr pins the exit country.
+  local tor_bin="$(command -v tor 2>/dev/null || true)"
+  [ -z "$tor_bin" ] && [ -x "$BASE/bin/tor" ] && tor_bin="$BASE/bin/tor"
+  if [ -n "$tor_bin" ]; then
+    if [ ! -f "$BASE/etc/torrc" ]; then
+      mkdir -p "$BASE/db/tor"
+      {
+        echo "SocksPort 127.0.0.1:19050"
+        echo "DataDirectory $BASE/db/tor"
+        echo "ClientOnly 1"
+        echo "PublishServerDescriptor 0"
+        if [ -n "${GAK_TOR_COUNTRY:-}" ]; then
+          echo "ExitNodes {${GAK_TOR_COUNTRY}}"
+          echo "StrictNodes 1"
+        fi
+      } > "$BASE/etc/torrc"
+      chmod 600 "$BASE/etc/torrc"
+    fi
+    set_service tor "$tor_bin -f $BASE/etc/torrc"
+    echo "tor service registered (SOCKS5 127.0.0.1:19050; add a Tor exit in the panel and activate it)"
+  else
+    remove_service tor
+    echo "tor binary not found — Tor exit needs one: place tor at $BASE/bin/tor (or install tor) and re-run install"
+  fi
+  # Psiphon exit: tunnel core is NOT bundled (separate network/
+  # client). Seam: user-supplied binary + config, local SOCKS5.
+  if [ -x "$BASE/bin/psiphon-tunnel-core" ] && [ -f "$BASE/etc/psiphon.config" ]; then
+    set_service psiphon "$BASE/bin/psiphon-tunnel-core -config $BASE/etc/psiphon.config"
+    echo "psiphon service registered (add a Psiphon exit in the panel with its local SOCKS port and activate it)"
+  else
+    remove_service psiphon
+    echo "psiphon not bundled: to use it, place psiphon-tunnel-core at $BASE/bin/psiphon-tunnel-core and its config at $BASE/etc/psiphon.config (LocalSocksProxyPort, e.g. 19081), then re-run install"
   fi
   # Survival without root: systemd --user unit if available, else cron
   # @reboot + 5-min keepalive, else print the exact line to add.
@@ -380,7 +497,9 @@ EOF
     # allocated port. sing-box running != reachable: the config port
     # MUST equal the allocation port or clients time out.
     echo "Sandbox mode: starting services now…"
+    GAK_HOME="$BASE" "$BASE/bin/grandgetta" sandbox-sync --root "$BASE/ui" || true
     bash "$0" start || echo "WARNING: auto-start failed — run: bash $0 start ; bash $0 status ; bash $0 logs singbox" >&2
+    bash "$0" status || true
     echo "Panel (SSH tunnel): ssh -L ${port}:127.0.0.1:${port} root@<node-host> -p <ssh-port>  then http://127.0.0.1:${port}"
     echo "Config won't connect? 1) allocation port in console Network == port in client link (GG_PORT) 2) bash $0 status 3) bash $0 logs singbox 4) re-copy link after any port change"
   fi

@@ -260,6 +260,14 @@ impl Conn {
         unsafe { (self.api.finalize)(st); }
         if rc == DONE { Ok(self.changes() > 0) } else { Err(self.err()) }
     }
+    pub fn set_uuid(&self, name: &str, uuid: &str) -> Result<bool, String> {
+        let st = self.prepare("UPDATE users SET uuid=?2 WHERE name=?1")?;
+        self.bind_text(st, 1, name);
+        self.bind_text(st, 2, uuid);
+        let rc = unsafe { (self.api.step)(st) };
+        unsafe { (self.api.finalize)(st); }
+        if rc == DONE { Ok(self.changes() > 0) } else { Err(self.err()) }
+    }
     pub fn set_disabled(&self, name: &str, dis: bool) -> Result<bool, String> {
         let st = self.prepare("UPDATE users SET disabled=?2, engine_cut_pending=?2 WHERE name=?1")?;
         self.bind_text(st, 1, name);

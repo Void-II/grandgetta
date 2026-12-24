@@ -157,6 +157,30 @@ else
   note FAIL "previous-install preservation" "config/link missing, cannot test preservation"
 fi
 
+# 6b. Sandbox panel wiring: env in services.conf, reality.json,
+# seeded panel users, tor/psiphon guidance in log.
+SVC="$HOME/.gak-panel/services.conf"
+if grep -q "GAK_SANDBOX=1" "$SVC" && grep -q "GAK_SINGBOX_RESTART_CMD=" "$SVC"; then
+  note PASS "sandbox panel env" "GAK_SANDBOX + restart cmd in services.conf"
+else
+  note FAIL "sandbox panel env" "sandbox env missing from $SVC"
+fi
+if [ -f "$HOME/.gak-panel/etc/reality.json" ]; then
+  note PASS "reality.json persisted" "public Reality params for panel sub links"
+else
+  note FAIL "reality.json persisted" "etc/reality.json missing"
+fi
+if [ -f "$HOME/.gak-panel/users.json" ] && grep -q '"uuid"' "$HOME/.gak-panel/users.json"; then
+  note PASS "panel users seeded" "initial sing-box user is panel-visible"
+else
+  note FAIL "panel users seeded" "users.json missing/empty after install"
+fi
+if grep -qi "psiphon" "$LOG"; then
+  note PASS "psiphon seam guidance" "installer explains user-supplied tunnel-core"
+else
+  note FAIL "psiphon seam guidance" "no psiphon line in install log"
+fi
+
 # 7. Counter did not move (GG_NO_TELEMETRY=1 on every run).
 COUNT_AFTER="$(counter_total || true)"
 echo "counter after: ${COUNT_AFTER:-unreadable}"
