@@ -363,17 +363,41 @@ pub fn merge_config(cfg: &J, users: &[J], ob_state: &J,
     let mut route = cfg.get("route").cloned().unwrap_or_else(|| obj(vec![]));
     let manual_rules: Vec<J> = route.get("rules")
         .map(|v| v.as_arr().iter()
-            .filter(|r| r.get("auth_user").is_none())
+            .filter(|r| r.get("auth_user").is_none()
+                && r.get("action").map(|a| a.as_str()) != Some("hijack-dns"))
             .cloned().collect())
         .unwrap_or_default();
-    let mut rules: Vec<J> = idents.iter().map(|(name, _, ob_id)| obj(vec![
+    // DNS first: client DNS (UDP/TCP 53) must not be routed into
+    // a SOCKS exit — Tor/Psiphon have no UDP, so queries timed
+    // out and every lookup felt like a slow tunnel. Hijack to
+    // sing-box DNS (DoH below, direct from the sandbox).
+    let mut rules: Vec<J> = vec![obj(vec![
+        ("port", J::Num(53.0)),
+        ("action", J::s("hijack-dns")),
+    ])];
+    rules.extend(idents.iter().map(|(name, _, ob_id)| obj(vec![
         ("auth_user", J::Arr(vec![J::s(name)])),
         ("outbound", J::s(&target_tag(&outs, ob_id))),
-    ])).collect();
+    ])));
     rules.extend(manual_rules);
     route.set("rules", J::Arr(rules));
     route.set("final", J::s(&target_tag(&outs, &active)));
+    route.set("default_domain_resolver", J::s("dns-doh"));
     cfg.set("route", route);
+
+    // Encrypted DNS from the sandbox (not via the exit): fast,
+    // and domain destinations still resolve at the SOCKS exit
+    // (sing-box passes the domain through), so exit-side
+    // resolution is unchanged for actual connections.
+    cfg.set("dns", obj(vec![
+        ("servers", J::Arr(vec![obj(vec![
+            ("type", J::s("https")), ("tag", J::s("dns-doh")),
+            ("server", J::s("1.1.1.1")),
+            ("tls", obj(vec![("server_name", J::s("cloudflare-dns.com"))])),
+        ])])),
+        ("final", J::s("dns-doh")),
+        ("strategy", J::s("ipv4_only")),
+    ]));
 
     // ---- clash_api for traffic accounting (loopback + secret)
     if let Some((port, secret)) = clash {
@@ -1075,8 +1099,20 @@ mod tests {
         assert_eq!(clash.get("external_controller").unwrap().as_str(), "127.0.0.1:19090");
         assert_eq!(clash.get("secret").unwrap().as_str(), "sek");
         let rules = cfg.get("route").unwrap().get("rules").unwrap().as_arr();
-        assert_eq!(rules[0].get("auth_user").unwrap().as_arr()[0].as_str(), "ali");
-        assert_eq!(rules[0].get("outbound").unwrap().as_str(), "direct");
+        // DNS hijack first (never into a SOCKS exit), then auth_user.
+        assert_eq!(rules[0].get("action").unwrap().as_str(), "hijack-dns");
+        assert_eq!(rules[0].get("port").unwrap().as_f64(), 53.0);
+        assert_eq!(rules[1].get("auth_user").unwrap().as_arr()[0].as_str(), "ali");
+        assert_eq!(rules[1].get("outbound").unwrap().as_str(), "direct");
+        assert_eq!(cfg.get("dns").unwrap().get("final").unwrap().as_str(), "dns-doh");
+        // re-merge does not duplicate the managed DNS rule
+        let (cfg_again, _, _) = merge_config(&cfg, &users, &state,
+            &managed, 1000, Some((19090, "sek"))).unwrap();
+        let rules_again = cfg_again.get("route").unwrap()
+            .get("rules").unwrap().as_arr();
+        assert_eq!(rules_again.iter()
+            .filter(|r| r.get("action").map(|a| a.as_str()) == Some("hijack-dns"))
+            .count(), 1);
         // delete ali -> managed tracking removes her, manual stays
         let (cfg2, _, _) = merge_config(&cfg, &[], &state, &managed, 1000, None).unwrap();
         assert_eq!(names(&cfg2), vec!["manual"]);

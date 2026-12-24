@@ -1705,6 +1705,10 @@ function renderOutbounds() {
       await obPost("/api/outbounds/test", { id: o.id });
       toast(t("Exit test passed."));
     }));
+    if (o.type === "tor") actions.append(mkBtn(t("New circuit"), async () => {
+      await obPost("/api/outbounds/tor-newnym", { id: o.id });
+      toast(t("Fresh Tor circuits requested. New connections use them; give it a few seconds."));
+    }));
     actions.append(mkBtn(t("Edit"), async () => { fillObForm(o); }));
     actions.append(mkBtn(o.enabled ? t("Disable") : t("Enable"),
       () => obPost("/api/outbounds/toggle", { id: o.id, enabled: !o.enabled })));
@@ -1747,7 +1751,7 @@ function renderOutbounds() {
     obField(t("WireGuard config (WARP/Firefox/WireGuard)"), wg),
   );
   const hint = element("p", t(
-    "Psiphon: binary downloads automatically, region selectable, tunnel health is a real SOCKS CONNECT. Tor: auto-installed via apt when missing (exit country selectable). WARP: Auto-register or paste a WireGuard config — location is automatic (nearest Cloudflare PoP, not selectable); use Psiphon region / Tor country / SOCKS / HTTP for location choice. Saving a Tor/Psiphon outbound starts it; Psiphon bootstrap can take up to ~3 min."), "hint");
+    "Psiphon: binary downloads automatically, region selectable, tunnel health is a real SOCKS CONNECT. Tor: auto-installed via apt when missing (exit country selectable — pinning a country is the biggest Tor slowdown; empty region = fastest. Use New circuit to rotate a slow circuit). WARP: Auto-register or paste a WireGuard config — location is automatic (nearest Cloudflare PoP, not selectable); use Psiphon region / Tor country / SOCKS / HTTP for location choice. Saving a Tor/Psiphon outbound starts it; Psiphon bootstrap can take up to ~3 min."), "hint");
   const actions = element("div", "", "row");
   const save = element("button", t("Save outbound"), "btn btn-primary");
   save.type = "button";

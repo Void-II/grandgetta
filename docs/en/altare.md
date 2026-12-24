@@ -311,11 +311,18 @@ config editing:
   official linux/arm64 binary exists upstream), config generated
   with selectable egress region, process managed by the panel,
   health = real SOCKS CONNECT through the tunnel. Bootstrap can
-  take 1–3 minutes (the SOCKS port binds only once the tunnel is
-  up); retesting waits for the running process instead of
-  restarting bootstrap. An operator `etc/psiphon.config`, if
-  present, is used as the base config.
+  take 1–3 minutes; retesting waits for the running process
+  instead of restarting bootstrap. An operator
+  `etc/psiphon.config`, if present, is used as the base config
+  (port/region/data-dir and the loopback listen setting are
+  forced by the panel — `ListenInterface` must stay empty, it is
+  an interface name, not an IP).
 - **Tor**: auto-installed via apt/dnf/apk in sandbox installs when
   missing (`GAK_NO_TOR=1` / `GAK_NO_PKG_INSTALL=1` opt out), or
   place a binary at `~/.gak-panel/bin/tor`; exit country selectable
-  via the outbound region field.
+  via the outbound region field (pinning a country is the biggest
+  Tor slowdown — empty region is fastest). The panel torrc is
+  speed-tuned for client use, and the Tor row's **New circuit**
+  button rotates to fresh circuits (NEWNYM) without a restart.
+  Client DNS is hijacked to encrypted DNS (DoH) in sing-box so
+  lookups never time out inside UDP-less exits like Tor/Psiphon.

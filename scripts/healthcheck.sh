@@ -34,7 +34,7 @@ YEAR="$(date -u +%Y)"
   && pass "BBR active" || skip "BBR not active (kernel/provider limit)"
 
 # Listening ports that should exist when panel is up
-if systemctl is-active --quiet x-ui 2>/dev/null; then
+if command -v ss >/dev/null 2>&1 && systemctl is-active --quiet x-ui 2>/dev/null; then
   ss -tln 2>/dev/null | grep -q ':443 ' && pass "port 443 listening (Reality)" \
     || fail "port 443 not listening — Reality inbound down?"
 fi

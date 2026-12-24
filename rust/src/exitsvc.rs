@@ -16,6 +16,7 @@ use crate::helpers::{obj, write_secret_file, J};
 use crate::panel_log;
 
 pub const TOR_PORT: u16 = 19050;
+pub const TOR_CONTROL_PORT: u16 = 19051;
 pub const PSIPHON_PORT: u16 = 19081;
 
 /// Official Psiphon binaries repo, pinned commit (no releases /
@@ -269,7 +270,16 @@ pub fn psiphon_config(root: &Path, port: u16, region: &str) -> J {
         });
     cfg.set("LocalSocksProxyPort", J::Num(port as f64));
     cfg.set("DisableLocalHTTPProxy", J::Bool(true));
-    cfg.set("ListenInterface", J::s("127.0.0.1"));
+    // ListenInterface is an interface NAME, not an IP: setting
+    // "127.0.0.1" makes tunnel-core look up a route for an
+    // interface literally named that and exit at startup with
+    // "error getting listener IP: ... route ip+net: no such
+    // network interface" (reproduced with the pinned binary in a
+    // loopback-only netns; Mahdi's Altare sandbox hit exactly
+    // this). Empty = upstream default: listen on 127.0.0.1.
+    // Force-empty also overrides an operator etc/psiphon.config
+    // that carries the bad value.
+    cfg.set("ListenInterface", J::s(""));
     cfg.set("EgressRegion", J::s(region));
     cfg.set("DataRootDirectory",
             J::s(&base(root).join("etc/psiphon-data").display().to_string()));
@@ -282,19 +292,31 @@ pub fn psiphon_config(root: &Path, port: u16, region: &str) -> J {
     cfg
 }
 
+/// True when the on-disk generated config differs from `content`
+/// (or doesn't exist yet): the running process predates the
+/// current config and must be restarted to pick it up — e.g. the
+/// 1.1.2 ListenInterface fix, a region change, or the tuned
+/// torrc replacing the installer's bare one.
+fn config_changed(path: &Path, content: &str) -> bool {
+    std::fs::read_to_string(path).map(|s| s != content).unwrap_or(true)
+}
+
 fn ensure_psiphon(root: &Path, outbound: &J) -> Result<String, String> {
     let port = outbound.get("port").map(|v| v.as_f64() as u16)
         .filter(|p| *p > 0).unwrap_or(PSIPHON_PORT);
     let region = outbound.get("region").map(|v| v.as_str()).unwrap_or("");
-    // Already up with a working tunnel? Keep it.
-    if socks_connect_check(port, "example.com", 80).is_ok() {
+    let cfg = psiphon_config(root, port, region);
+    let cfg_path = base(root).join("etc/psiphon-panel.config");
+    let changed = config_changed(&cfg_path, &cfg.render());
+    // Already up with a working tunnel on the current config? Keep it.
+    if !changed && socks_connect_check(port, "example.com", 80).is_ok() {
         return Ok(format!("psiphon tunnel up (SOCKS 127.0.0.1:{port}, region {})",
             if region.is_empty() { "any" } else { region }));
     }
-    // Already bootstrapping? Wait for it instead of killing and
-    // restarting bootstrap on every Test click (that loop meant
-    // the tunnel could never finish establishing).
-    if running(root, "psiphon") {
+    // Already bootstrapping on the current config? Wait for it
+    // instead of killing and restarting bootstrap on every Test
+    // click (that loop meant the tunnel could never finish).
+    if !changed && running(root, "psiphon") {
         let age = crate::crypto::now_s().saturating_sub(started_at(root, "psiphon"));
         if age < 240 {
             panel_log::info(root, "psiphon", &format!(
@@ -303,10 +325,12 @@ fn ensure_psiphon(root: &Path, outbound: &J) -> Result<String, String> {
         }
     }
     let bin = ensure_psiphon_binary(root)?;
-    let cfg = psiphon_config(root, port, region);
-    let cfg_path = base(root).join("etc/psiphon-panel.config");
     let _ = std::fs::create_dir_all(base(root).join("etc/psiphon-data"));
     write_secret_file(&cfg_path, &cfg.render())?;
+    if changed && running(root, "psiphon") {
+        panel_log::info(root, "psiphon",
+            "config changed; restarting to pick it up");
+    }
     panel_log::info(root, "psiphon", &format!(
         "starting (region {}, socks 127.0.0.1:{port})",
         if region.is_empty() { "any" } else { region }));
@@ -363,36 +387,120 @@ pub fn ensure_tor_binary(root: &Path) -> Result<PathBuf, String> {
     tor_bin(root).ok_or_else(|| "tor installed but binary not found in PATH".to_string())
 }
 
+fn tor_data_dir(root: &Path) -> PathBuf {
+    // Keep whichever data dir already has guard state (panel's
+    // etc/tor-data from earlier versions, else the installer's
+    // db/tor) so restarts don't re-pick guards.
+    let panel_dir = base(root).join("etc/tor-data");
+    if panel_dir.join("state").exists() { return panel_dir; }
+    base(root).join("db/tor")
+}
+
+/// Client torrc tuned for speed as a sandbox exit (not a relay).
+/// Defaults are conservative for anonymity-first browsing; here
+/// Tor is one selectable exit among several, so: skip slow
+/// relays, abandon slow circuit builds fast (adaptive timeout
+/// still learns), keep prebuilt circuits coming, reuse a good
+/// circuit longer, never go dormant, fail SOCKS fast. Exit
+/// country pinning stays available but is the single biggest
+/// slowdown when set (small exit pool) — UI says so.
+pub fn tor_torrc(root: &Path, port: u16, region: &str) -> String {
+    let mut torrc = format!(
+        "SocksPort 127.0.0.1:{port}\n\
+         ControlPort 127.0.0.1:{TOR_CONTROL_PORT}\n\
+         CookieAuthentication 1\n\
+         DataDirectory {}\n\
+         Log notice file {}\n\
+         ClientOnly 1\n\
+         PublishServerDescriptor 0\n\
+         ExcludeSlowRelays 1\n\
+         CircuitBuildTimeout 20\n\
+         LearnCircuitBuildTimeout 1\n\
+         NewCircuitPeriod 15\n\
+         MaxCircuitDirtiness 1800\n\
+         NumEntryGuards 2\n\
+         UseEntryGuards 1\n\
+         EnforceDistinctSubnets 1\n\
+         UseMicrodescriptors 1\n\
+         ClientPreferIPv6ORPort 0\n\
+         DormantCanceledByStartup 1\n\
+         DormantTimeoutEnabled 0\n\
+         SocksTimeout 60\n",
+        tor_data_dir(root).display(),
+        panel_log::log_dir(root).join("tor.log").display());
+    if region.len() == 2 && region.chars().all(|c| c.is_ascii_alphabetic()) {
+        torrc += &format!("ExitNodes {{{}}}\nStrictNodes 1\n",
+                          region.to_ascii_lowercase());
+    }
+    torrc
+}
+
 fn ensure_tor(root: &Path, outbound: &J) -> Result<String, String> {
     let port = outbound.get("port").map(|v| v.as_f64() as u16)
         .filter(|p| *p > 0).unwrap_or(TOR_PORT);
     let region = outbound.get("region").map(|v| v.as_str()).unwrap_or("");
-    if socks_connect_check(port, "example.com", 80).is_ok() {
+    let torrc = tor_torrc(root, port, region);
+    let cfg_path = base(root).join("etc/torrc-panel");
+    // The installer also registers a tor service with a bare
+    // etc/torrc; if that process is the one listening, the tuned
+    // panel torrc has never applied. Config difference (incl.
+    // torrc-panel not existing yet) forces one restart onto it.
+    let changed = config_changed(&cfg_path, &torrc);
+    if !changed && socks_connect_check(port, "example.com", 80).is_ok() {
         return Ok(format!("tor circuit up (SOCKS 127.0.0.1:{port})"));
     }
-    if running(root, "tor") {
+    if !changed && running(root, "tor") {
         let age = crate::crypto::now_s().saturating_sub(started_at(root, "tor"));
         if age < 180 {
             return wait_socks(root, "tor", port, 120);
         }
     }
     let bin = ensure_tor_binary(root)?;
-    let data = base(root).join("etc/tor-data");
-    let _ = std::fs::create_dir_all(&data);
-    let mut torrc = format!(
-        "SocksPort 127.0.0.1:{port}\nDataDirectory {}\nLog notice file {}\n",
-        data.display(),
-        panel_log::log_dir(root).join("tor.log").display());
-    if region.len() == 2 && region.chars().all(|c| c.is_ascii_alphabetic()) {
-        torrc += &format!("ExitNodes {{{}}}\nStrictNodes 1\n",
-                          region.to_ascii_lowercase());
-    }
-    let cfg_path = base(root).join("etc/torrc-panel");
+    let _ = std::fs::create_dir_all(tor_data_dir(root));
+    let _ = std::fs::create_dir_all(panel_log::log_dir(root));
     write_secret_file(&cfg_path, &torrc)?;
+    if changed {
+        panel_log::info(root, "tor",
+            "torrc changed (tuned client config); restarting tor");
+    }
     panel_log::info(root, "tor", &format!("starting (socks 127.0.0.1:{port})"));
     spawn_logged(root, "tor", &bin,
         &["-f".into(), cfg_path.display().to_string()])?;
     wait_socks(root, "tor", port, 120)
+}
+
+/// SIGNAL NEWNYM via the control port: rotate to fresh circuits
+/// when the current one is slow, without restarting tor (guards
+/// and bootstrap state survive). Tor rate-limits NEWNYM to one
+/// effective rotation per 10s.
+pub fn tor_new_identity(root: &Path) -> Result<String, String> {
+    let cookie = std::fs::read(tor_data_dir(root).join("control_auth_cookie"))
+        .map_err(|e| format!(
+            "tor control cookie unreadable ({e}) — is tor running with the panel torrc? Test the Tor outbound once, then retry"))?;
+    let hex: String = cookie.iter().map(|b| format!("{b:02x}")).collect();
+    let mut s = TcpStream::connect_timeout(
+        &format!("127.0.0.1:{TOR_CONTROL_PORT}").parse().unwrap(),
+        Duration::from_secs(5))
+        .map_err(|e| format!("tor control port 127.0.0.1:{TOR_CONTROL_PORT}: {e}"))?;
+    s.set_read_timeout(Some(Duration::from_secs(10))).ok();
+    let mut exchange = |cmd: &str| -> Result<String, String> {
+        s.write_all(format!("{cmd}\r\n").as_bytes())
+            .map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 512];
+        let n = s.read(&mut buf).map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&buf[..n]).trim().to_string())
+    };
+    let auth = exchange(&format!("AUTHENTICATE {hex}"))?;
+    if !auth.starts_with("250") {
+        return Err(format!("tor control AUTHENTICATE failed: {auth}"));
+    }
+    let sig = exchange("SIGNAL NEWNYM")?;
+    let _ = exchange("QUIT");
+    if !sig.starts_with("250") {
+        return Err(format!("tor SIGNAL NEWNYM failed: {sig}"));
+    }
+    panel_log::info(root, "tor", "SIGNAL NEWNYM sent (fresh circuits)");
+    Ok("new Tor circuits requested (NEWNYM); new connections use fresh circuits".into())
 }
 
 /// Ensure the service behind a tor/psiphon outbound is running with
@@ -432,6 +540,30 @@ mod tests {
         assert!(String::from_utf8(decoded).unwrap()
             .starts_with("https://s3.amazonaws.com/psiphon/"));
         assert!(cfg.get("DisableLocalHTTPProxy").unwrap().as_bool());
+        // Regression: "127.0.0.1" here killed tunnel-core at
+        // startup ("no such network interface"); empty = loopback.
+        assert_eq!(cfg.get("ListenInterface").unwrap().as_str(), "");
+        std::env::remove_var("GAK_HOME");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn torrc_is_tuned_client_config() {
+        let dir = std::env::temp_dir().join(format!("gg-tor-test-{}", std::process::id()));
+        let root = dir.join("ui");
+        std::fs::create_dir_all(&root).unwrap();
+        std::env::set_var("GAK_HOME", &dir);
+        let torrc = tor_torrc(&root, 19050, "");
+        for line in ["SocksPort 127.0.0.1:19050", "ControlPort 127.0.0.1:19051",
+                     "CookieAuthentication 1", "ClientOnly 1",
+                     "ExcludeSlowRelays 1", "CircuitBuildTimeout 20",
+                     "DormantTimeoutEnabled 0"] {
+            assert!(torrc.contains(line), "missing {line}:\n{torrc}");
+        }
+        assert!(!torrc.contains("ExitNodes"), "no country pin by default");
+        let pinned = tor_torrc(&root, 19050, "DE");
+        assert!(pinned.contains("ExitNodes {de}"));
+        assert!(pinned.contains("StrictNodes 1"));
         std::env::remove_var("GAK_HOME");
         let _ = std::fs::remove_dir_all(&dir);
     }

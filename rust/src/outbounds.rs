@@ -614,6 +614,12 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
                 Err((502, msg))
             }
         }
+        ("POST", "/api/outbounds/tor-newnym") => {
+            let msg = crate::exitsvc::tor_new_identity(root)
+                .map_err(|e| (502u16, e))?;
+            panel_log::info(root, "outbound", &msg);
+            Ok(status_json(root))
+        }
         ("POST", "/api/outbounds/test") => {
             let j = parse(body)?;
             let id = j.get("id").map(|v| v.as_str().trim()).unwrap_or("");
