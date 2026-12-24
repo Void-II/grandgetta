@@ -37,6 +37,7 @@ mod outbounds;
 mod exitsvc;
 mod inbounds;
 mod services;
+mod api_cli;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -46,7 +47,7 @@ use std::time::{Duration, Instant};
 
 /// Public release version. Cargo.toml carries the SemVer core
 /// (1.0.9); the public four-part version lives here and in VERSION.
-pub(crate) const VERSION: &str = "1.2.7";
+pub(crate) const VERSION: &str = "1.2.8";
 static START: OnceLock<Instant> = OnceLock::new();
 static MEM_TOTAL_KB: OnceLock<u64> = OnceLock::new();
 /// Exact live stats from /proc: process RSS, CPU ticks, system memory, load.
@@ -1122,7 +1123,7 @@ fn compute_health_json() -> String {
 
 // ---------- standalone users (create/delete/disable/cap/expiry) ----------
 static USERS_LOCK: Mutex<()> = Mutex::new(());
-fn users_path(root: &Path) -> PathBuf {
+pub(crate) fn users_path(root: &Path) -> PathBuf {
     if let Ok(p) = std::env::var("GAK_USERS_FILE") { return PathBuf::from(p); }
     root.parent().map(|d| d.join("users.json")).unwrap_or_else(|| root.join("users.json"))
 }
@@ -1412,7 +1413,7 @@ fn rec_public(u: &UserRec, arena: &str) -> helpers::J {
 /// Corrupt user storage must never be silently treated as "no users"
 /// (the next store would erase every account). On parse failure the
 /// file is quarantined aside and an error is returned.
-fn load_users_checked(root: &Path) -> Result<Vec<helpers::J>, String> {
+pub(crate) fn load_users_checked(root: &Path) -> Result<Vec<helpers::J>, String> {
     let path = users_path(root);
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
@@ -1465,7 +1466,7 @@ fn store_users(root: &Path, users: &[helpers::J]) -> Result<(), String> {
     if let Ok(mut g) = USERS_CACHE.lock() { *g = None; }
     Ok(())
 }
-fn user_public(u: &helpers::J) -> helpers::J {
+pub(crate) fn user_public(u: &helpers::J) -> helpers::J {
     let mut out = helpers::obj(vec![
         ("name", u.get("name").cloned().unwrap_or(helpers::J::Null)),
         ("volume_gb", u.get("volume_gb").cloned().unwrap_or(helpers::J::Num(0.0))),
@@ -1519,7 +1520,7 @@ fn resolve_uuid(root: &Path, users: &[helpers::J], except_name: &str,
     }
     Ok(uuid)
 }
-fn user_expired(u: &helpers::J) -> bool {
+pub(crate) fn user_expired(u: &helpers::J) -> bool {
     let exp = u.get("expiry_unix").map(|v| v.as_f64() as u64).unwrap_or(0);
     exp > 0 && exp < std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -1582,7 +1583,7 @@ fn sub_user(root: &Path, tok: &str) -> Option<helpers::J> {
     }
     Some(u)
 }
-fn sub_eligible(u: &helpers::J) -> bool {
+pub(crate) fn sub_eligible(u: &helpers::J) -> bool {
     let cap = u.get("volume_gb").map(|v| v.as_f64()).unwrap_or(0.0);
     !(u.get("disabled").map(|v| v.as_bool()).unwrap_or(false)
         || u.get("sub_enabled").map(|v| !v.as_bool()).unwrap_or(false)
@@ -1618,7 +1619,7 @@ fn sub_user_by_uuid(root: &Path, uuid: &str) -> Option<helpers::J> {
 fn sub_raw_body(root: &Path, u: &helpers::J, host: &str) -> String {
     sub_raw_body_fmt(root, u, host, "")
 }
-fn sub_raw_body_fmt(root: &Path, u: &helpers::J, host: &str, format: &str) -> String {
+pub(crate) fn sub_raw_body_fmt(root: &Path, u: &helpers::J, host: &str, format: &str) -> String {
     // Sandbox: subscription = Reality link(s) honoring sub settings
     // (host/port/SNI/fingerprint/flow/remark/format/outbounds).
     if sandbox::enabled() {
@@ -1660,15 +1661,58 @@ fn apply_user_sub_settings(u: &mut helpers::J, j: &helpers::J)
                   _ => return Err(err("sub_enabled must be a boolean")) }
     }
     if let Some(v) = j.get("sub_outbounds") {
-        let ids: Vec<helpers::J> = v.as_arr().iter()
-            .map(|x| helpers::J::s(x.as_str().trim()))
-            .filter(|x| !x.as_str().is_empty()).collect();
-        if ids.len() > 16 { return Err(err("max 16 sub outbounds")); }
+        let mut ids: Vec<helpers::J> = Vec::new();
+        for x in v.as_arr() {
+            let id = x.as_str().trim();
+            if !id.is_empty() && !ids.iter().any(|y| y.as_str() == id) {
+                ids.push(helpers::J::s(id));
+            }
+        }
+        // No small artificial cap (was 16): 512 is only a sanity
+        // bound against pathological payloads.
+        if ids.len() > 512 { return Err(err("max 512 sub outbounds")); }
         u.set("sub_outbounds", helpers::J::Arr(ids));
     }
     Ok(())
 }
-fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, (u16, String)> {
+
+/// Shared user edit (panel + SSH API): expiry/traffic/enable/sub
+/// controls. Only fields present in `j` change. `days` sets expiry
+/// to now+days (0 = never expires); `expiry_unix` sets it directly;
+/// `reset_used:true` zeroes used/up/down; `used_bytes` sets used.
+fn apply_user_edit(u: &mut helpers::J, j: &helpers::J)
+    -> Result<(), (u16, String)> {
+    let err = |m: &str| (400u16, m.to_string());
+    let num = |k: &str| -> Result<Option<f64>, (u16, String)> {
+        match j.get(k) {
+            None => Ok(None),
+            Some(helpers::J::Num(n)) if n.is_finite() && *n >= 0.0 => Ok(Some(*n)),
+            _ => Err(err("volume_gb/days/expiry_unix/used_bytes must be numbers >= 0")),
+        }
+    };
+    if let Some(v) = num("volume_gb")? { u.set("volume_gb", helpers::J::Num(v)); }
+    if let Some(v) = num("expiry_unix")? { u.set("expiry_unix", helpers::J::Num(v)); }
+    if let Some(days) = num("days")? {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        u.set("expiry_unix", helpers::J::Num(if days > 0.0 {
+            (now + (days * 86400.0) as u64) as f64 } else { 0.0 }));
+    }
+    if let Some(v) = num("used_bytes")? { u.set("used_bytes", helpers::J::Num(v)); }
+    if matches!(j.get("reset_used"), Some(helpers::J::Bool(true))) {
+        u.set("used_bytes", helpers::J::Num(0.0));
+        u.set("up_bytes", helpers::J::Num(0.0));
+        u.set("down_bytes", helpers::J::Num(0.0));
+    }
+    if let Some(v) = j.get("disabled") {
+        match v { helpers::J::Bool(b) => {
+                u.set("disabled", helpers::J::Bool(*b));
+                u.set("engine_cut_pending", helpers::J::Bool(*b));
+            } _ => return Err(err("disabled must be a boolean")) }
+    }
+    apply_user_sub_settings(u, j)
+}
+pub(crate) fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, (u16, String)> {
     if storage::mode(&users_path(root)) == storage::Mode::Sqlite {
         return users_api_sqlite(root, method, path, body);
     }
@@ -1737,6 +1781,21 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
             ("note", helpers::J::s("uuid changed; the old link stops working")),
         ]).render());
     }
+    if method == "POST" && path == "/api/users/edit" {
+        let j = helpers::parse_json(body).map_err(|e| err(&e))?;
+        let name = j.get("name").map(|v| v.as_str().to_string()).unwrap_or_default();
+        let idx = users.iter().position(|u| u.get("name").map(|v| v.as_str()) == Some(&name))
+            .ok_or_else(|| err("no such user"))?;
+        if let Some(req) = j.get("uuid") {
+            let uuid = resolve_uuid(root, &users, &name, req.as_str())?;
+            users[idx].set("uuid", helpers::J::s(&uuid));
+        }
+        apply_user_edit(&mut users[idx], &j)?;
+        store_users(root, &users).map_err(|e| (500, e))?;
+        panel_log::info(root, "user", &format!("user '{name}' edited"));
+        return Ok(helpers::obj(vec![("ok", helpers::J::Bool(true)),
+            ("user", user_public(&users[idx]))]).render());
+    }
     if method == "POST" && path == "/api/users/sub-settings" {
         let j = helpers::parse_json(body).map_err(|e| err(&e))?;
         let name = j.get("name").map(|v| v.as_str().to_string()).unwrap_or_default();
@@ -1774,7 +1833,7 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
             let token = crypto::token_urlsafe(24);
             let uuid = resolve_uuid(root, &users, &name,
                 j.get("uuid").map(|v| v.as_str()).unwrap_or(""))?;
-            users.push(helpers::obj(vec![
+            let mut new_user = helpers::obj(vec![
                 ("name", helpers::J::s(&name)),
                 ("token_sha256", helpers::J::s(&crypto::sha256_hex(token.as_bytes()))),
                 ("volume_gb", helpers::J::Num(volume_gb)),
@@ -1783,7 +1842,12 @@ fn users_api(root: &Path, method: &str, path: &str, body: &str) -> Result<String
                     (now + (days * 86400.0) as u64) as f64 } else { 0.0 })),
                 ("disabled", helpers::J::Bool(false)),
                 ("uuid", helpers::J::s(&uuid)),
-            ]));
+            ]);
+            apply_user_sub_settings(&mut new_user, &j)?;
+            if matches!(j.get("disabled"), Some(helpers::J::Bool(true))) {
+                new_user.set("disabled", helpers::J::Bool(true));
+            }
+            users.push(new_user);
             store_users(root, &users).map_err(|e| (500, e))?;
             // Token shown exactly once, at creation.
             Ok(helpers::obj(vec![("ok", helpers::J::Bool(true)),
@@ -1899,6 +1963,24 @@ fn users_api_sqlite(root: &Path, method: &str, path: &str, body: &str) -> Result
             ("note", helpers::J::s("uuid changed; the old link stops working")),
         ]).render());
     }
+    if method == "POST" && path == "/api/users/edit" {
+        let j = helpers::parse_json(body).map_err(|e| err(&e))?;
+        let name = j.get("name").map(|v| v.as_str().to_string()).unwrap_or_default();
+        let mut u = conn.by_name(&name).map_err(|e| (500, e))?
+            .ok_or_else(|| err("no such user"))?;
+        if let Some(req) = j.get("uuid") {
+            let all = conn.all().map_err(|e| (500, e))?;
+            let uuid = resolve_uuid(root, &all, &name, req.as_str())?;
+            u.set("uuid", helpers::J::s(&uuid));
+        }
+        apply_user_edit(&mut u, &j)?;
+        if !conn.update_row(&u).map_err(|e| (500, e))? {
+            return Err(err("no such user"));
+        }
+        panel_log::info(root, "user", &format!("user '{name}' edited"));
+        return Ok(helpers::obj(vec![("ok", helpers::J::Bool(true)),
+            ("user", user_public(&u))]).render());
+    }
     if method == "POST" && path == "/api/users/sub-settings" {
         let j = helpers::parse_json(body).map_err(|e| err(&e))?;
         let name = j.get("name").map(|v| v.as_str().to_string()).unwrap_or_default();
@@ -1936,7 +2018,7 @@ fn users_api_sqlite(root: &Path, method: &str, path: &str, body: &str) -> Result
             let all = conn.all().map_err(|e| (500, e))?;
             let uuid = resolve_uuid(root, &all, &name,
                 j.get("uuid").map(|v| v.as_str()).unwrap_or(""))?;
-            conn.insert(&helpers::obj(vec![
+            let mut new_user = helpers::obj(vec![
                 ("name", helpers::J::s(&name)),
                 ("token_sha256", helpers::J::s(&crypto::sha256_hex(token.as_bytes()))),
                 ("volume_gb", helpers::J::Num(volume_gb)),
@@ -1944,7 +2026,12 @@ fn users_api_sqlite(root: &Path, method: &str, path: &str, body: &str) -> Result
                 ("expiry_unix", helpers::J::Num(if days > 0.0 { (now + (days * 86400.0) as u64) as f64 } else { 0.0 })),
                 ("disabled", helpers::J::Bool(false)),
                 ("uuid", helpers::J::s(&uuid)),
-            ])).map_err(|e| (500, e))?;
+            ]);
+            apply_user_sub_settings(&mut new_user, &j)?;
+            if matches!(j.get("disabled"), Some(helpers::J::Bool(true))) {
+                new_user.set("disabled", helpers::J::Bool(true));
+            }
+            conn.insert(&new_user).map_err(|e| (500, e))?;
             Ok(helpers::obj(vec![("ok", helpers::J::Bool(true)),
                 ("name", helpers::J::s(&name)), ("token", helpers::J::s(&token)),
                 ("uuid", helpers::J::s(&uuid)),
@@ -2007,7 +2094,7 @@ fn storage_cli(args: &[String]) -> i32 {
         })()),
         Some("rollback") => run(storage::rollback(&json)),
         Some("bench") => storage_bench(args),
-        _ => { eprintln!("usage: grandgetta storage status|migrate|rollback|bench [--users-file F] [--sizes 1000,10000,100000,1000000]"); 2 }
+        _ => { eprintln!("usage: grandgetta api help | storage status|migrate|rollback|bench [--users-file F] [--sizes 1000,10000,100000,1000000]"); 2 }
     }
 }
 /// Isolated synthetic benchmark: seeds SQLite directly (streaming
@@ -2067,7 +2154,7 @@ fn settings_saved_response(saved: usize, reset: bool) -> String {
 /// Sandbox sync result appended to a panel mutation response:
 /// applied=true only when the merged config was written (and singbox
 /// restarted if it changed); errors are reported, never hidden.
-fn sandbox_sync_response(j: &str, sync: &Result<sandbox::Outcome, String>) -> String {
+pub(crate) fn sandbox_sync_response(j: &str, sync: &Result<sandbox::Outcome, String>) -> String {
     // Strip exactly one closing brace (nested objects end in "}}").
     let base = j.strip_suffix('}').unwrap_or(j);
     match sync {
@@ -3011,6 +3098,7 @@ fn main() {
                 _ => { eprintln!("usage: grandgetta check host:port"); 2 }
             }
         }
+        "api" => api_cli::run(&args),
         "sandbox-sync" => {
             // One-shot panel -> sing-box merge (installer / manual).
             let root = PathBuf::from(arg(&args, "--root").unwrap_or("ui"));
@@ -3031,7 +3119,7 @@ fn main() {
         other => match helpers::run(other, &args) {
             Some(code) => code,
             None => {
-                let help = format!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | settings | intake | intake-full | smart | probe | free-server | exits | privacy | multilayer | ip-shield | plan | cdn | check | checker | gen | bootstrap [--plan] | agent | apply | backup | configs | configs15 | carrier detect|order|profiles | stealth [--domain D] | ipv4-tunnel [--engine auto|warp|jool|tayga] [--script|--json|--client] | ipv6-tunnel [--engine auto|warp|broker] [--script|--json|--client] | storage status|migrate|rollback|bench [--users-file F] [--sizes 1000,10000] | engine-sync [--users-file F] [--xray-config F] [--singbox-config F] [--xray-bin B] [--api 127.0.0.1:10085] [--port N] [--no-query] | update [check|apply|auto on|off|status] | shared-hosting [--wsgi] | guard cap|rate|padding|sni|fingerprint|kill-switch|leak | fingerprint | serve [--bind IP] [--port N] [--root DIR] | service [--bind IP] [--port N] [--root DIR] (Windows Service) | version");
+                let help = format!("Grandgetta v{VERSION} (Rust core)\ncommands: toggles [--json] | settings | intake | intake-full | smart | probe | free-server | exits | privacy | multilayer | ip-shield | plan | cdn | check | checker | gen | bootstrap [--plan] | agent | apply | backup | configs | configs15 | carrier detect|order|profiles | stealth [--domain D] | ipv4-tunnel [--engine auto|warp|jool|tayga] [--script|--json|--client] | ipv6-tunnel [--engine auto|warp|broker] [--script|--json|--client] | api help | storage status|migrate|rollback|bench [--users-file F] [--sizes 1000,10000] | engine-sync [--users-file F] [--xray-config F] [--singbox-config F] [--xray-bin B] [--api 127.0.0.1:10085] [--port N] [--no-query] | update [check|apply|auto on|off|status] | shared-hosting [--wsgi] | guard cap|rate|padding|sni|fingerprint|kill-switch|leak | fingerprint | serve [--bind IP] [--port N] [--root DIR] | service [--bind IP] [--port N] [--root DIR] (Windows Service) | version");
                 if ["help", "--help", "-h"].contains(&other) { println!("{help}"); 0 }
                 else { eprintln!("unknown command: {other}\n{help}"); 2 }
             }

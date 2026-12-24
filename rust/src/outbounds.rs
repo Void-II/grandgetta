@@ -2481,7 +2481,7 @@ pub fn user_links(root: &Path, user: &J) -> Vec<UserLink> {
  for (outbound_id, auth_name, id_uuid, outbound_name) in &idents {
  for sni in &snis {
  for fp in &fps {
- if links.len() >= 64 { break; }
+ if links.len() >= 512 { break; } // sanity bound only (was 64)
  let mut remark = p.remark_template
                         .replace("{user}", name)
                         .replace("{outbound}", outbound_name)

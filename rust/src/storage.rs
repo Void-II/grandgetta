@@ -310,6 +310,27 @@ impl Conn {
         match r { Ok(v) => { self.exec("COMMIT")?; Ok(v) }
                   Err(e) => { let _ = self.exec("ROLLBACK"); Err(e) } }
     }
+    /// Rewrite one user row (all columns + extra_json) by name.
+    pub fn update_row(&self, u: &J) -> Result<bool, String> {
+        let st = self.prepare("UPDATE users SET token_sha256=?2, volume_gb=?3, used_bytes=?4, up_bytes=?5, down_bytes=?6, expiry_unix=?7, disabled=?8, uuid=?9, engine_cut_pending=?10, extra_json=?11 WHERE name=?1")?;
+        self.bind_text(st, 1, u.get("name").map(|v| v.as_str()).unwrap_or(""));
+        self.bind_text(st, 2, u.get("token_sha256").map(|v| v.as_str()).unwrap_or(""));
+        let n = |k: &str| u.get(k).map(|v| v.as_f64()).unwrap_or(0.0);
+        unsafe {
+            (self.api.bind_double)(st, 3, n("volume_gb"));
+            (self.api.bind_double)(st, 4, n("used_bytes"));
+            (self.api.bind_double)(st, 5, n("up_bytes"));
+            (self.api.bind_double)(st, 6, n("down_bytes"));
+            (self.api.bind_double)(st, 7, n("expiry_unix"));
+            (self.api.bind_int64)(st, 8, u.get("disabled").map(|v| v.as_bool() as i64).unwrap_or(0));
+        }
+        self.bind_text(st, 9, u.get("uuid").map(|v| v.as_str()).unwrap_or(""));
+        unsafe { (self.api.bind_int64)(st, 10, u.get("engine_cut_pending").map(|v| v.as_bool() as i64).unwrap_or(0)); }
+        self.bind_text(st, 11, &extra_json(u));
+        let rc = unsafe { (self.api.step)(st) };
+        unsafe { (self.api.finalize)(st); }
+        if rc == DONE { Ok(self.changes() > 0) } else { Err(self.err()) }
+    }
     /// Merge fields into extra_json (outbound assignment, sub
     /// settings per user). Returns false when user is missing.
     pub fn update_extra(&self, name: &str, fields: &[(String, J)])

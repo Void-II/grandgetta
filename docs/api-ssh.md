@@ -1,0 +1,88 @@
+# SSH API (`gak-api`)
+
+Automation API over SSH only — nothing is exposed to the web. It
+reuses the exact panel logic (same validators, fail-closed
+routing, sleep/wake, inbound rollback, sandbox sync), so CLI and
+panel can never diverge. The panel process does **not** need to be
+running; state files are the source of truth and mutations sync
+sing-box exactly like panel POSTs. Sandbox env (ports, host,
+restart command) is read from `~/.gak-panel/services.conf`.
+
+```bash
+~/.gak-panel/bin/gak-api help
+~/.gak-panel/bin/gak-api status
+# identical: ~/.gak-panel/bin/grandgetta api status
+```
+
+Every command prints **one JSON object** to stdout. Errors print
+`{"ok":false,"error":"...","code":400}` and exit nonzero
+(`1` operation failed, `2` usage). Success exits `0`.
+Secrets (WireGuard keys, passwords, inbound private keys) are
+masked in `list`/`get`; `--secrets` explicitly includes them —
+treat that output like a backup file.
+
+Root detection: `--root DIR`, `$GAK_ROOT`, `$GAK_HOME/ui`,
+`~/.gak-panel/ui`, `./ui`.
+
+## Commands
+
+| Command | Notes |
+|---|---|
+| `status` / `health` | version, sandbox, counts, active outbound, traffic |
+| `users list` | full public records (no token hashes) |
+| `users get <name>` | |
+| `users add --name N [--days D] [--volume-gb G] [--uuid U] [--outbound-id ID] [--sub-outbounds id1,id2,...] [--sub-enabled true\|false] [--disabled]` | returns `token` once + `uuid` |
+| `users edit <name> [--days D] [--expiry-unix T] [--volume-gb G] [--used-bytes B] [--reset-used] [--disabled true\|false] [--uuid U] [--regen-uuid] [--outbound-id ID] [--sub-outbounds ...] [--sub-enabled ...] [--regen-token]` | `--days 0` = never expires; `--regen-token` returns new `sub_path` |
+| `users remove <name>` | |
+| `outbounds list` | masked secrets, health, sleep state, metrics |
+| `outbounds get <id\|name> [--secrets]` | |
+| `outbounds create --name N --type direct\|socks\|http\|warp\|tor\|psiphon\|firefox\|wireguard [--host H --port P] [--username U --password PW] [--region DE] [--wg-config-file F] [--sleep-after-minutes M] [--enabled true\|false]` | tor region = exit country, psiphon region = tunnel region |
+| `outbounds edit <id> [create flags]` | partial; blank secrets kept |
+| `outbounds remove\|test\|activate\|sleep\|wake <id>` | activate unhealthy = error + fail-closed block, never silent direct |
+| `outbounds toggle <id> [--enabled true\|false]` | |
+| `outbounds warp-register [--name N]` | free WARP registration |
+| `outbounds export --secrets` | backup JSON incl. secrets/rules/assignments |
+| `inbounds list` / `inbounds get <id\|name> [--secrets]` | |
+| `inbounds create --name N --protocol vless-reality\|vless-ws\|vless-grpc\|trojan\|shadowsocks\|anytls\|hysteria2\|tuic --port P [--sni H] [--path /ws] [--service-name S] [--enabled ...] [--in-sub ...]` | port = Altare allocation port; conflicts/SSH-port refused with holder named; failed sync reverts |
+| `inbounds edit <id> [--name N] [--port P] [--sni H] ...` | |
+| `inbounds remove\|enable\|disable <id>` | primary Reality: disable only |
+| `sub fetch <name\|uuid\|token> [--format base64\|plain\|singbox\|clash]` | `{ok,user,format,links,body}`; ineligible user = error 403 |
+| `sub check <name\|uuid\|token>` | eligible/expired/disabled, days left, remaining bytes, link count, `uuid_sub_path` |
+
+Any create/edit also accepts `--json '<obj>'` (merged under flags)
+or `--stdin` (JSON object on stdin) for full panel-API fields —
+the stable machine interface if flags ever lag the panel.
+
+Sub-outbound cap: the old **max 16** per user (and 64 links per
+sub) is gone; only a 512 sanity bound remains.
+
+## Examples
+
+```bash
+# SSH one-liners
+ssh root@<node>.altare.global -p <ssh-port> \
+  '~/.gak-panel/bin/gak-api users add --name ali --days 30 --volume-gb 100'
+ssh root@<node>.altare.global -p <ssh-port> \
+  '~/.gak-panel/bin/gak-api sub fetch ali --format plain'
+ssh root@<node>.altare.global -p <ssh-port> \
+  '~/.gak-panel/bin/gak-api outbounds create --name PS-DE --type psiphon --region DE'
+```
+
+GitHub Actions (example only — no workflow ships in this repo;
+store the SSH key/host/port as repo secrets):
+
+```yaml
+- name: Add user via SSH API
+  env:
+    SSH_KEY: ${{ secrets.SANDBOX_SSH_KEY }}
+  run: |
+    install -m 600 /dev/null key && printf '%s' "$SSH_KEY" > key
+    ssh -i key -o StrictHostKeyChecking=accept-new \
+      root@${{ secrets.SANDBOX_HOST }} -p ${{ secrets.SANDBOX_SSH_PORT }} \
+      '~/.gak-panel/bin/gak-api users add --name ci-user --days 7 --volume-gb 10'
+```
+
+Vercel panel later: call from a server-side function only (never
+the browser), SSH key in an env var, e.g. with `ssh2`:
+connect → `exec("~/.gak-panel/bin/gak-api users list")` → parse
+the single JSON object from stdout; nonzero exit = `error` field.

@@ -653,6 +653,13 @@ export GAK_HOME="$BASE"
 exec bash "$BASE/gak_user_mode.sh" restart singbox
 EOF
   chmod +x "$BASE/gak_user_mode.sh" "$BASE/restart-singbox.sh" 2>/dev/null || true
+  # SSH automation API wrapper (JSON in/out, no web exposure):
+  #   ~/.gak-panel/bin/gak-api users list
+  cat > "$BASE/bin/gak-api" <<EOF
+#!/usr/bin/env bash
+exec "$BASE/bin/grandgetta" api "\$@"
+EOF
+  chmod +x "$BASE/bin/gak-api" 2>/dev/null || true
   mkdir -p "$BASE/ui" "$BASE/assets" "$BASE/docs"
   cp -a "$src/ui/." "$BASE/ui/" || return 1
   cp -a "$src/docs/index.html" "$BASE/docs/index.html"

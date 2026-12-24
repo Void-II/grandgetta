@@ -396,3 +396,15 @@ TCP only they will not connect, and that client test is how you
 find out. The same port number may host one TCP and one UDP
 inbound. Duplicate/reserved ports are rejected and sing-box
 check runs before apply.
+
+## SSH API (v1.2.8)
+
+Automation over SSH only, nothing exposed to the web:
+`~/.gak-panel/bin/gak-api help`. JSON in/out for users
+(add/edit expiry/traffic/remove), outbounds (create/edit/remove/
+test/activate/sleep/wake), inbounds, and sub fetch/check — same
+panel logic and fail-closed sync, panel need not be running.
+Secrets masked unless `--secrets`. Full reference:
+[docs/api-ssh.md](../api-ssh.md). The old max-16 sub-outbounds
+per user (and 64-link sub cap) is removed; only a 512 sanity
+bound remains.
