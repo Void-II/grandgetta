@@ -770,6 +770,10 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
     };
  match (method, path) {
         ("GET", "/api/outbounds") => Ok(status_json(root)),
+        ("GET", "/api/outbounds/export") => Ok(export_backup(root)),
+        ("POST", "/api/outbounds/import") => {
+            import_backup(root, &parse(body)?)
+        }
         ("POST", "/api/outbounds") => {
  let j = parse(body)?;
  let mut state = load(root);
@@ -1029,6 +1033,385 @@ pub fn test_one(root: &Path, id: &str) -> Result<String, (u16, String)> {
 }
 
 
+// ---------------- backup / restore ----------------
+//
+// Export = full outbound records INCLUDING secrets (WG private
+// keys, proxy passwords) + routing rules + per-user assignments
+// (by user name; no UUIDs/tokens). The UI warns before download.
+// Import validates every entry with the same validators as
+// create/edit. Replace is all-or-nothing: any invalid entry
+// refuses the whole restore, nothing half-applies. Merge skips
+// exact duplicates (dup_key), renames name collisions, remaps
+// ids that collide, keeps the current active outbound.
+
+const BACKUP_KIND: &str = "grandgetta-outbounds-backup";
+
+fn backup_record(o: &J) -> J {
+    let mut r = obj(vec![]);
+    for k in ["id", "name", "type", "enabled", "host", "port",
+              "username", "password", "wg_config", "region",
+              "control_port"] {
+        if let Some(v) = o.get(k) { r.set(k, v.clone()); }
+    }
+    r
+}
+
+fn users_doc(root: &Path) -> Option<(PathBuf, J)> {
+    let base = panel_log::base_dir(root);
+    for cand in [base.join("users.json"), root.join("users.json")] {
+        if let Some(doc) = read_json(&cand) {
+            if doc.get("users").is_some() { return Some((cand, doc)); }
+        }
+    }
+    None
+}
+
+pub fn export_backup(root: &Path) -> String {
+    let state = load(root);
+    let assignments: Vec<J> = users_doc(root)
+        .and_then(|(_, d)| d.get("users").map(|v| v.as_arr().to_vec()))
+        .unwrap_or_default().iter()
+        .filter(|u| !u.get("outbound_id").map(|v| v.as_str()).unwrap_or("").is_empty()
+            || u.get("sub_outbounds").map(|v| !v.as_arr().is_empty()).unwrap_or(false))
+        .map(|u| obj(vec![
+            ("user", u.get("name").cloned().unwrap_or(J::s(""))),
+            ("outbound_id", u.get("outbound_id").cloned().unwrap_or(J::s(""))),
+            ("sub_outbounds", u.get("sub_outbounds").cloned()
+                .unwrap_or(J::Arr(Vec::new()))),
+        ])).collect();
+    obj(vec![
+        ("kind", J::s(BACKUP_KIND)),
+        ("version", J::Num(1.0)),
+        ("exported_at", J::Num(now_s() as f64)),
+        ("contains_secrets", J::Bool(true)),
+        ("active_id", J::s(&active_id(&state))),
+        ("outbounds", J::Arr(list(&state).iter().map(backup_record).collect())),
+        ("rules", J::Arr(load_rules(root))),
+        ("assignments", J::Arr(assignments)),
+        ("sub_default_outbound_id", J::s(
+            sub_settings(root).get("default_outbound_id")
+                .map(|v| v.as_str()).unwrap_or(""))),
+    ]).render()
+}
+
+struct ImportPlan {
+    outs: Vec<J>,
+    active: String,
+    rules: Vec<J>,
+    id_map: Vec<(String, String)>,
+    imported: Vec<String>,
+    skipped: Vec<String>,
+    errors: Vec<J>,
+}
+
+fn plan_import(root: &Path, backup: &J, mode: &str)
+    -> Result<ImportPlan, (u16, String)>
+{
+    if backup.get("kind").map(|v| v.as_str()) != Some(BACKUP_KIND) {
+        return Err((400, format!(
+            "not a Grandgetta outbounds backup (kind must be {BACKUP_KIND})")));
+    }
+    let entries = backup.get("outbounds").map(|v| v.as_arr().to_vec())
+        .unwrap_or_default();
+    if entries.is_empty() || entries.len() > 128 {
+        return Err((400, "backup must contain 1..128 outbounds".into()));
+    }
+    let state = load(root);
+    let mut outs: Vec<J> = if mode == "replace" {
+        vec![blank_outbound("direct", "Direct", "direct")]
+    } else {
+        list(&state)
+    };
+    if !outs.iter().any(|o| o.get("id").map(|v| v.as_str()) == Some("direct")) {
+        outs.insert(0, blank_outbound("direct", "Direct", "direct"));
+    }
+    let mut plan = ImportPlan {
+        outs: Vec::new(), active: active_id(&state), rules: Vec::new(),
+        id_map: Vec::new(), imported: Vec::new(),
+        skipped: Vec::new(), errors: Vec::new(),
+    };
+    for (i, e) in entries.iter().enumerate() {
+        let name = e.get("name").map(|v| v.as_str()).unwrap_or("?");
+        let old_id = e.get("id").map(|v| v.as_str().trim()).unwrap_or("");
+        if e.get("type").map(|v| v.as_str()) == Some("direct") {
+            plan.id_map.push((old_id.to_string(), "direct".into()));
+            plan.skipped.push(format!("{name} (Direct always exists)"));
+            continue;
+        }
+        let mut o = match validate(e, None) {
+            Ok(o) => o,
+            Err((_, msg)) => {
+                plan.errors.push(obj(vec![
+                    ("index", J::Num(i as f64)),
+                    ("name", J::s(name)),
+                    ("error", J::s(&msg)),
+                ]));
+                continue;
+            }
+        };
+        // Tor/Psiphon loopback port from backup is a hint only;
+        // assign_instance_ports reallocates on collision.
+        if matches!(o.get("type").map(|v| v.as_str()), Some("tor") | Some("psiphon")) {
+            let p = e.get("port").map(|v| v.as_f64()).unwrap_or(0.0);
+            o.set("port", J::Num(p));
+            o.set("control_port", e.get("control_port").cloned()
+                .unwrap_or(J::Num(0.0)));
+        }
+        if let Some(dup) = outs.iter().find(|x| dup_key(x) == dup_key(&o)) {
+            let dup_id = dup.get("id").map(|v| v.as_str()).unwrap_or("")
+                .to_string();
+            plan.id_map.push((old_id.to_string(), dup_id));
+            plan.skipped.push(format!(
+                "{name} (exact duplicate of '{}')",
+                dup.get("name").map(|v| v.as_str()).unwrap_or("?")));
+            continue;
+        }
+        // Name collision with different config: rename, never clash.
+        let mut new_name = name.to_string();
+        if outs.iter().any(|x| x.get("name").map(|v| v.as_str())
+            == Some(new_name.as_str())) {
+            new_name = format!("{name} (imported)");
+            let mut n = 2;
+            while outs.iter().any(|x| x.get("name").map(|v| v.as_str())
+                == Some(new_name.as_str())) {
+                new_name = format!("{name} (imported {n})");
+                n += 1;
+            }
+        }
+        o.set("name", J::s(&new_name));
+        // Keep the backup id when free (assignments/rules/active
+        // then map 1:1); remap safely on collision.
+        let want = slug(old_id);
+        let id = if !want.is_empty() && want != "direct"
+            && find(&outs, &want).is_none() {
+            want
+        } else {
+            new_id(&new_name, &outs)
+        };
+        o.set("id", J::s(&id));
+        o.set("healthy", J::Bool(false));
+        o.set("last_error", J::s("imported; not tested yet"));
+        plan.id_map.push((old_id.to_string(), id.clone()));
+        plan.imported.push(format!("{new_name} ({})",
+            o.get("type").map(|v| v.as_str()).unwrap_or("")));
+        outs.push(o);
+    }
+    let map_id = |id: &str, plan: &ImportPlan| -> Option<String> {
+        if id == "blocked" { return Some("blocked".into()); }
+        plan.id_map.iter().find(|(a, _)| a == id).map(|(_, b)| b.clone())
+            .or_else(|| find(&outs, id).map(|_| id.to_string()))
+    };
+    // Rules: validate against the RESULTING outbound set.
+    let mut rules: Vec<J> = if mode == "replace" {
+        Vec::new()
+    } else {
+        load_rules(root)
+    };
+    for (i, r) in backup.get("rules").map(|v| v.as_arr().to_vec())
+        .unwrap_or_default().iter().enumerate() {
+        let mut body = r.clone();
+        let oid = r.get("outbound_id").map(|v| v.as_str()).unwrap_or("");
+        match map_id(oid, &plan) {
+            Some(mapped) => body.set("outbound_id", J::s(&mapped)),
+            None => {
+                plan.errors.push(obj(vec![
+                    ("index", J::Num(i as f64)),
+                    ("name", J::s(&format!("rule {}",
+                        r.get("name").map(|v| v.as_str()).unwrap_or("?")))),
+                    ("error", J::s(&format!(
+                        "rule points at unknown outbound '{oid}'"))),
+                ]));
+                continue;
+            }
+        }
+        match validate_rule_in(&body, None, &outs) {
+            Ok(mut nr) => {
+                let dup = rules.iter().any(|x|
+                    x.get("match_type").map(|v| v.as_str())
+                        == nr.get("match_type").map(|v| v.as_str())
+                    && x.get("value").map(|v| v.as_str())
+                        == nr.get("value").map(|v| v.as_str())
+                    && x.get("outbound_id").map(|v| v.as_str())
+                        == nr.get("outbound_id").map(|v| v.as_str()));
+                if dup {
+                    plan.skipped.push(format!("rule {} (duplicate)",
+                        nr.get("name").map(|v| v.as_str()).unwrap_or("?")));
+                    continue;
+                }
+                let rid = new_id(&format!("rule-{}",
+                    nr.get("value").map(|v| v.as_str()).unwrap_or("x")),
+                    &rules);
+                nr.set("id", J::s(&rid));
+                rules.push(nr);
+            }
+            Err((_, msg)) => plan.errors.push(obj(vec![
+                ("index", J::Num(i as f64)),
+                ("name", J::s(&format!("rule {}",
+                    r.get("name").map(|v| v.as_str()).unwrap_or("?")))),
+                ("error", J::s(&msg)),
+            ])),
+        }
+    }
+    plan.rules = rules;
+    // Active: replace takes the backup's (mapped); merge keeps
+    // the current active so a restore never silently reroutes.
+    if mode == "replace" {
+        let want = backup.get("active_id").map(|v| v.as_str()).unwrap_or("");
+        plan.active = map_id(want, &plan)
+            .filter(|id| find(&outs, id).is_some())
+            .unwrap_or_else(|| "direct".into());
+    } else if find(&outs, &plan.active).is_none() {
+        plan.active = "direct".into();
+    }
+    plan.outs = outs;
+    Ok(plan)
+}
+
+fn apply_assignments(root: &Path, backup: &J, plan: &ImportPlan,
+                     mode: &str) -> Vec<String> {
+    let mut applied = Vec::new();
+    let map_id = |id: &str| -> Option<String> {
+        plan.id_map.iter().find(|(a, _)| a == id).map(|(_, b)| b.clone())
+            .or_else(|| find(&plan.outs, id).map(|_| id.to_string()))
+    };
+    // Sub default outbound.
+    if let Some(mut s) = read_json(&sub_path(root)) {
+        let d = backup.get("sub_default_outbound_id")
+            .map(|v| v.as_str()).unwrap_or("");
+        if mode == "replace" {
+            s.set("default_outbound_id",
+                J::s(&map_id(d).unwrap_or_default()));
+            let _ = write_secret_file(&sub_path(root), &s.render());
+        }
+    }
+    let Some((path, mut doc)) = users_doc(root) else { return applied };
+    let Some(users) = doc.get("users").map(|v| v.as_arr().to_vec())
+    else { return applied };
+    let wanted: Vec<J> = backup.get("assignments")
+        .map(|v| v.as_arr().to_vec()).unwrap_or_default();
+    let mut changed = false;
+    let users: Vec<J> = users.into_iter().map(|mut u| {
+        let uname = u.get("name").map(|v| v.as_str()).unwrap_or("")
+            .to_string();
+        // Dangling assignment after replace: clear, never point
+        // at a gone outbound (fail-closed via active instead).
+        let cur = u.get("outbound_id").map(|v| v.as_str()).unwrap_or("")
+            .to_string();
+        if mode == "replace" && !cur.is_empty()
+            && find(&plan.outs, &cur).is_none() {
+            u.set("outbound_id", J::s(""));
+            changed = true;
+        }
+        if let Some(a) = wanted.iter().find(|a|
+            a.get("user").map(|v| v.as_str()) == Some(uname.as_str())) {
+            let cur = u.get("outbound_id").map(|v| v.as_str())
+                .unwrap_or("").to_string();
+            if mode == "replace" || cur.is_empty() {
+                let oid = a.get("outbound_id").map(|v| v.as_str())
+                    .unwrap_or("");
+                if let Some(mapped) = map_id(oid) {
+                    u.set("outbound_id", J::s(&mapped));
+                    changed = true;
+                    applied.push(uname.clone());
+                }
+                let extra: Vec<J> = a.get("sub_outbounds")
+                    .map(|v| v.as_arr().to_vec()).unwrap_or_default()
+                    .iter().filter_map(|e| map_id(e.as_str()))
+                    .map(|id| J::s(&id)).collect();
+                u.set("sub_outbounds", J::Arr(extra));
+                changed = true;
+            }
+        }
+        u
+    }).collect();
+    if changed {
+        doc.set("users", J::Arr(users));
+        let _ = write_secret_file(&path, &doc.render());
+    }
+    applied
+}
+
+pub fn import_backup(root: &Path, body: &J)
+    -> Result<String, (u16, String)>
+{
+    let mode = body.get("mode").map(|v| v.as_str()).unwrap_or("merge");
+    if mode != "merge" && mode != "replace" {
+        return Err((400, "mode must be merge|replace".into()));
+    }
+    let dry = body.get("dry_run").map(|v| v.as_bool()).unwrap_or(false);
+    let backup = body.get("backup").cloned()
+        .ok_or((400u16, "backup object required".to_string()))?;
+    let mut plan = plan_import(root, &backup, mode)?;
+    let report = |plan: &ImportPlan, applied: bool,
+                  assignments: &[String]| -> String {
+        obj(vec![
+            ("ok", J::Bool(true)),
+            ("dry_run", J::Bool(!applied)),
+            ("mode", J::s(mode)),
+            ("imported", J::Arr(plan.imported.iter()
+                .map(|s| J::s(s)).collect())),
+            ("skipped", J::Arr(plan.skipped.iter()
+                .map(|s| J::s(s)).collect())),
+            ("errors", J::Arr(plan.errors.clone())),
+            ("active_id", J::s(&plan.active)),
+            ("outbound_count", J::Num(plan.outs.len() as f64)),
+            ("rule_count", J::Num(plan.rules.len() as f64)),
+            ("assignments_applied", J::Arr(assignments.iter()
+                .map(|s| J::s(s)).collect())),
+        ]).render()
+    };
+    if mode == "replace" && !plan.errors.is_empty() {
+        // All-or-nothing: report every bad entry, apply nothing.
+        let names: Vec<String> = plan.errors.iter().map(|e| format!(
+            "{}: {}", e.get("name").map(|v| v.as_str()).unwrap_or("?"),
+            e.get("error").map(|v| v.as_str()).unwrap_or(""))).collect();
+        return Err((400, format!(
+            "replace refused, nothing applied — {} invalid entr{}: {}",
+            names.len(), if names.len() == 1 { "y" } else { "ies" },
+            names.join("; "))));
+    }
+    if dry {
+        return Ok(report(&plan, false, &[]));
+    }
+    // Stop tor/psiphon instances that replace removes.
+    if mode == "replace" {
+        let old = list(&load(root));
+        for o in &old {
+            if matches!(o.get("type").map(|v| v.as_str()),
+                        Some("tor") | Some("psiphon"))
+                && find(&plan.outs,
+                    o.get("id").map(|v| v.as_str()).unwrap_or("")).is_none() {
+                crate::exitsvc::stop_outbound(root, o);
+            }
+        }
+    }
+    assign_instance_ports(&mut plan.outs);
+    let mut state = load(root);
+    state.set("outbounds", J::Arr(plan.outs.clone()));
+    state.set("active_id", J::s(&plan.active));
+    save(root, &state);
+    save_rules(root, &plan.rules);
+    let assignments = apply_assignments(root, &backup, &plan, mode);
+    // Health: direct/WG instant, tor/psiphon autostart bootstrap,
+    // socks/http probed. Imported exits are untested until then —
+    // fail-closed while unhealthy.
+    let mut outs = plan.outs.clone();
+    for o in outs.iter_mut() {
+        if plan.imported.iter().any(|n| n.starts_with(
+            o.get("name").map(|v| v.as_str()).unwrap_or("\0"))) {
+            refresh_health(root, o);
+        }
+    }
+    state.set("outbounds", J::Arr(outs));
+    save(root, &state);
+    panel_log::info(root, "outbound", &format!(
+        "backup import ({mode}): {} imported, {} skipped, {} errors, active={}",
+        plan.imported.len(), plan.skipped.len(), plan.errors.len(),
+        plan.active));
+    Ok(report(&plan, true, &assignments))
+}
+
+
 // ---------------- routing rules (Routes tab, sandbox) ----------------
 //
 // Rule = match -> outbound. Precedence in the merged sing-box
@@ -1068,6 +1451,10 @@ fn valid_cidr(v: &str) -> bool {
 }
 
 fn validate_rule(root: &Path, body: &J, existing: Option<&J>)
+    -> Result<J, (u16, String)> {
+    validate_rule_in(body, existing, &list(&load(root)))
+}
+fn validate_rule_in(body: &J, existing: Option<&J>, outs: &[J])
     -> Result<J, (u16, String)> {
  let err = |m: &str| (400u16, m.to_string());
  let mt = body.get("match_type").map(|v| v.as_str().trim()).unwrap_or("");
@@ -1111,8 +1498,7 @@ fn validate_rule(root: &Path, body: &J, existing: Option<&J>)
  let outbound_id = body.get("outbound_id").map(|v| v.as_str().trim())
         .unwrap_or("");
  if outbound_id != "blocked" {
- let state = load(root);
- if find(&list(&state), outbound_id).is_none() {
+ if find(outs, outbound_id).is_none() {
  return Err(err("outbound_id must be an existing outbound or 'blocked'"));
         }
     }
@@ -1905,5 +2291,68 @@ mod tests {
  assert!(links.iter().any(|l| l.link.contains("sni=www.apple.com")
             && l.link.contains("fp=firefox")));
  std::env::remove_var("GAK_HOME");
+    }
+    #[test]
+    fn backup_round_trip_merge_and_invalid_replace() {
+        let root = tmp_root("backup");
+        let base = panel_log::base_dir(&root);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("users.json"),
+            r#"{"users":[{"name":"ali","uuid":"u1","outbound_id":""}]}"#)
+            .unwrap();
+        api(&root, "POST", "/api/outbounds",
+            r#"{"name":"My SOCKS","type":"socks","host":"p.example.com","port":1080,"username":"u","password":"secret-pw"}"#)
+            .unwrap();
+        routes_api(&root, "POST", "/api/routes",
+            r#"{"match_type":"domain_suffix","value":"example.com","outbound_id":"my-socks"}"#)
+            .unwrap();
+        // assign ali -> my-socks
+        std::fs::write(base.join("users.json"),
+            r#"{"users":[{"name":"ali","uuid":"u1","outbound_id":"my-socks","sub_outbounds":["my-socks"]}]}"#)
+            .unwrap();
+        let exported = export_backup(&root);
+        assert!(exported.contains("secret-pw"), "secrets included");
+        assert!(exported.contains(BACKUP_KIND));
+        // wipe: fresh root, import replace
+        let root2 = tmp_root("backup2");
+        let base2 = panel_log::base_dir(&root2);
+        std::fs::create_dir_all(&base2).unwrap();
+        std::fs::write(base2.join("users.json"),
+            r#"{"users":[{"name":"ali","uuid":"u1","outbound_id":""}]}"#)
+            .unwrap();
+        let body = format!(
+            r#"{{"mode":"replace","backup":{exported}}}"#);
+        let dry = api(&root2, "POST", "/api/outbounds/import",
+            &format!(r#"{{"mode":"replace","dry_run":true,"backup":{exported}}}"#))
+            .unwrap();
+        assert!(dry.contains("\"dry_run\":true"), "{dry}");
+        assert_eq!(list(&load(&root2)).len(), 1, "dry run applies nothing");
+        let out = api(&root2, "POST", "/api/outbounds/import", &body).unwrap();
+        assert!(out.contains("My SOCKS"), "{out}");
+        let outs = list(&load(&root2));
+        assert!(find(&outs, "my-socks").is_some());
+        assert_eq!(load_rules(&root2).len(), 1);
+        let users = std::fs::read_to_string(base2.join("users.json")).unwrap();
+        assert!(users.contains("\"outbound_id\":\"my-socks\""), "{users}");
+        // merge same backup again: exact duplicate skipped
+        let out = api(&root2, "POST", "/api/outbounds/import",
+            &format!(r#"{{"mode":"merge","backup":{exported}}}"#)).unwrap();
+        assert!(out.contains("exact duplicate"), "{out}");
+        assert_eq!(list(&load(&root2)).len(), 2);
+        // invalid entry: replace refused whole, state untouched;
+        // merge reports per-entry error
+        let bad = r#"{"kind":"grandgetta-outbounds-backup","version":1,
+            "active_id":"direct","outbounds":[
+            {"id":"x","name":"Bad WG","type":"wireguard",
+             "wg_config":"[Interface]\nPrivateKey = nope\n"}],
+            "rules":[],"assignments":[]}"#;
+        let e = api(&root2, "POST", "/api/outbounds/import",
+            &format!(r#"{{"mode":"replace","backup":{bad}}}"#)).unwrap_err();
+        assert!(e.1.contains("nothing applied"), "{}", e.1);
+        assert_eq!(list(&load(&root2)).len(), 2);
+        let out = api(&root2, "POST", "/api/outbounds/import",
+            &format!(r#"{{"mode":"merge","backup":{bad}}}"#)).unwrap();
+        assert!(out.contains("Bad WG"), "{out}");
+        std::env::remove_var("GAK_HOME");
     }
 }

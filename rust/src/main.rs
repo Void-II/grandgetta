@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 
 /// Public release version. Cargo.toml carries the SemVer core
 /// (1.0.9); the public four-part version lives here and in VERSION.
-pub(crate) const VERSION: &str = "1.2.2";
+pub(crate) const VERSION: &str = "1.2.6";
 static START: OnceLock<Instant> = OnceLock::new();
 static MEM_TOTAL_KB: OnceLock<u64> = OnceLock::new();
 /// Exact live stats from /proc: process RSS, CPU ticks, system memory, load.
@@ -2435,13 +2435,13 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
         let n = s.read(&mut buf)?;
         if n == 0 { break (raw.len(), 0usize); }
         raw.extend_from_slice(&buf[..n]);
-        if raw.len() > 65536 { break (raw.len(), 0usize); }
+        if raw.len() > 1048576 + 16384 { break (raw.len(), 0usize); }
         // Byte scan only: no lossy-UTF8 or lowercase allocation per read.
         if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
             let head = std::str::from_utf8(&raw[..pos]).unwrap_or("");
             let clen = header(head, "content-length")
                 .and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
-            if clen > 65536 || raw.len() >= pos + 4 + clen { break (pos, clen); }
+            if clen > 1048576 || raw.len() >= pos + 4 + clen { break (pos, clen); }
         }
     };
     let req_owned = String::from_utf8_lossy(&raw).into_owned();
@@ -2458,7 +2458,9 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
         else if req.lines().skip(1).filter(|l| l.split(':').next()
             .map(|k| k.trim().eq_ignore_ascii_case("content-length")).unwrap_or(false)).count() > 1 {
             Some(("400 Bad Request", b"{\"error\":\"duplicate content-length\"}")) }
-        else if content_len > 65536 {
+        else if content_len > if req.split_whitespace().nth(1)
+            .map(|p| p.starts_with("/api/outbounds/import")).unwrap_or(false)
+            { 1048576 } else { 65536 } {
             Some(("413 Payload Too Large", b"{\"error\":\"payload too large\"}")) }
         else { None };
     if let Some((code, msg)) = reject {
@@ -2846,16 +2848,16 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                 Some((bytes, gz, etag)) => {
                     if header(req, "if-none-match") == Some(etag.as_str()) {
                         extra_hdr = format!("ETag: {etag}\r\n");
-                        ("304 Not Modified", mime(rel), Arc::new(Vec::new()), "private, max-age=3600")
+                        ("304 Not Modified", mime(rel), Arc::new(Vec::new()), "private, no-cache")
                     } else if let (Some(gz), true) = (gz,
                         header(req, "accept-encoding")
                             .map(|v| v.split(',').any(|p| p.trim().eq_ignore_ascii_case("gzip")))
                             .unwrap_or(false)) {
                         extra_hdr = format!("ETag: {etag}\r\nContent-Encoding: gzip\r\nVary: Accept-Encoding\r\n");
-                        ("200 OK", mime(rel), gz, "private, max-age=3600")
+                        ("200 OK", mime(rel), gz, "private, no-cache")
                     } else {
                         extra_hdr = format!("ETag: {etag}\r\nVary: Accept-Encoding\r\n");
-                        ("200 OK", mime(rel), bytes, "private, max-age=3600")
+                        ("200 OK", mime(rel), bytes, "private, no-cache")
                     }
                 }
                 None => ("404 Not Found", "text/plain", Arc::new(b"not found".to_vec()), "no-store"),

@@ -231,6 +231,100 @@ pub fn listening(port: u16, udp: bool) -> bool {
     false
 }
 
+/// Parse one /proc/net/{tcp,udp}{,6} body: (port, inode) of
+/// LISTEN (tcp state 0A) / bound (udp) sockets. TIME_WAIT and
+/// other states ignored. Pure, fixture-tested.
+pub fn parse_proc_net(text: &str, udp: bool) -> Vec<(u16, u64)> {
+    let mut out = Vec::new();
+    for line in text.lines().skip(1) {
+        let c: Vec<&str> = line.split_whitespace().collect();
+        if c.len() < 10 { continue; }
+        if !udp && c[3] != "0A" { continue; }
+        let Some(hex) = c[1].rsplit(':').next() else { continue };
+        let Ok(port) = u16::from_str_radix(hex, 16) else { continue };
+        let inode = c[9].parse::<u64>().unwrap_or(0);
+        out.push((port, inode));
+    }
+    out
+}
+fn inode_owner(inode: u64) -> Option<(i32, String, String)> {
+    if inode == 0 { return None; }
+    let want = format!("socket:[{inode}]");
+    for e in std::fs::read_dir("/proc").ok()?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Ok(pid) = name.parse::<i32>() else { continue };
+        let Ok(fds) = std::fs::read_dir(e.path().join("fd")) else { continue };
+        for fd in fds.flatten() {
+            if std::fs::read_link(fd.path())
+                .map(|t| t.to_string_lossy() == want).unwrap_or(false) {
+                let comm = std::fs::read_to_string(e.path().join("comm"))
+                    .unwrap_or_default().trim().to_string();
+                let cmd = std::fs::read(e.path().join("cmdline"))
+                    .map(|b| String::from_utf8_lossy(&b)
+                        .replace('\0', " ").trim().to_string())
+                    .unwrap_or_default();
+                return Some((pid, comm, cmd));
+            }
+        }
+    }
+    None
+}
+/// Foreign (non-Grandgetta) process listening on port/transport,
+/// as "sshd (pid 123)". Our own sing-box (pidfile or cmdline with
+/// our config path) is excluded — it legitimately holds inbound
+/// ports across restarts/edits. None = free or only ours.
+pub fn foreign_listener(root: &Path, port: u16, udp: bool)
+    -> Option<String>
+{
+    let files: &[&str] = if udp {
+        &["/proc/net/udp", "/proc/net/udp6"]
+    } else {
+        &["/proc/net/tcp", "/proc/net/tcp6"]
+    };
+    let base = panel_log::base_dir(root);
+    let cfg = format!("{}/etc/sing-box.json", base.display());
+    let sb_pid = std::fs::read_to_string(base.join("run/singbox.pid"))
+        .ok().and_then(|t| t.split_whitespace().next()
+            .and_then(|p| p.parse::<i32>().ok()));
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        for (p, inode) in parse_proc_net(&text, udp) {
+            if p != port { continue; }
+            match inode_owner(inode) {
+                Some((pid, comm, cmd)) => {
+                    if Some(pid) == sb_pid
+                        || (cmd.contains("sing-box") && cmd.contains(&cfg)) {
+                        continue;
+                    }
+                    let name = if comm.is_empty() {
+                        cmd.split_whitespace().next().unwrap_or("unknown")
+                            .rsplit('/').next().unwrap_or("unknown").to_string()
+                    } else { comm };
+                    return Some(format!("{name} (pid {pid})"));
+                }
+                // Listening socket we cannot attribute (other
+                // netns / no permission): still occupied.
+                None => return Some("an unknown process".into()),
+            }
+        }
+    }
+    None
+}
+/// Refuse (409) when a foreign process holds any transport this
+/// protocol binds. Catches GG_PORT = SSH port before sing-box
+/// bind-fails and rollback has to save the day.
+pub fn foreign_conflict(root: &Path, protocol: &str, port: u16)
+    -> Option<String>
+{
+    for t in transports(protocol) {
+        if let Some(holder) = foreign_listener(root, port, *t == "udp") {
+            return Some(format!(
+                "port {port}/{t} is already held by {holder} —                  inbounds need an Altare allocation port, not your                  SSH port or another service's port. Pick a free                  allocation port."));
+        }
+    }
+    None
+}
+
 fn public(root: &Path, inbound: &J) -> J {
     let protocol = inbound.get("protocol").map(|v| v.as_str()).unwrap_or("");
     let port = inbound.get("port").map(|v| v.as_f64()).unwrap_or(0.0) as u16;
@@ -311,6 +405,11 @@ fn validate(root: &Path, j: &J, existing: Option<&J>, others: &[J])
                 o.get("name").map(|v| v.as_str()).unwrap_or("?"),
                 o.get("protocol").map(|v| v.as_str()).unwrap_or("?"),
                 o.get("name").map(|v| v.as_str()).unwrap_or("?"))));
+        }
+    }
+    if new_enabled {
+        if let Some(msg) = foreign_conflict(root, &protocol, port) {
+            return Err((409, msg));
         }
     }
     let sni = j.get("sni").map(|v| v.as_str().trim()).unwrap_or("");
@@ -516,6 +615,9 @@ fn api_inner(root: &Path, method: &str, path: &str, body: &str)
                     .map(|v| v.as_str()).unwrap_or("").to_string();
                 let port = ins[idx].get("port")
                     .map(|v| v.as_f64()).unwrap_or(0.0) as u16;
+                if let Some(msg) = foreign_conflict(root, &proto, port) {
+                    return Err((409, format!("cannot enable: {msg}")));
+                }
                 if let Some((o, t)) = port_conflict(&others, &proto, port) {
                     return Err((409, format!(
                         "cannot enable: port {port}/{t} already used by \
@@ -971,6 +1073,24 @@ mod tests {
         provision(&root, &mut ib).unwrap();
         assert!(link(&ib, "h", "u", "R", "", "chrome")
             .contains("allowInsecure=1"));
+        std::env::remove_var("GAK_HOME");
+    }
+    #[test]
+    fn proc_net_parse_and_foreign_listener() {
+        // LISTEN 25291 (0x62CB), TIME_WAIT 25338 ignored, UDP bound.
+        let tcp = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+   0: 00000000:62CB 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 111 1 x\n\
+   1: 00000000:6302 00000000:0000 06 00000000:00000000 00:00000000 00000000     0        0 222 1 x\n";
+        assert_eq!(parse_proc_net(tcp, false), vec![(25291, 111)]);
+        let root = tmp_root("foreign");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let holder = foreign_listener(&root, port, false)
+            .expect("our own test listener is foreign to grandgetta");
+        assert!(holder.contains("pid"), "{holder}");
+        let msg = foreign_conflict(&root, "vless-reality", port).unwrap();
+        assert!(msg.contains("SSH port"), "{msg}");
+        drop(listener);
         std::env::remove_var("GAK_HOME");
     }
 }

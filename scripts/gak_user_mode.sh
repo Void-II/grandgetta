@@ -314,6 +314,131 @@ print(f"panel users seeded from sing-box inbound: {len(users)} (tokens in {tf})"
 PYEOF
 }
 
+
+# Foreign TCP listener on a port (sshd etc), via /proc/net/tcp{,6}
+# (bare sandbox has no ss). Prints "name (pid N)" or nothing.
+# Our own sing-box (pidfile / cmdline with our config) excluded.
+foreign_listener() { # port
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - "$BASE" "$1" <<'PYEOF'
+import os, pathlib, sys
+base, port = sys.argv[1], int(sys.argv[2])
+sb_pid = None
+try:
+    sb_pid = int(pathlib.Path(base, "run/singbox.pid").read_text().split()[0])
+except Exception:
+    pass
+inodes = set()
+for f in ("/proc/net/tcp", "/proc/net/tcp6"):
+    try:
+        lines = pathlib.Path(f).read_text().splitlines()[1:]
+    except Exception:
+        continue
+    for line in lines:
+        c = line.split()
+        if len(c) < 10 or c[3] != "0A":
+            continue
+        if int(c[1].rsplit(":", 1)[1], 16) == port:
+            inodes.add(c[9])
+for inode in inodes:
+    want = f"socket:[{inode}]"
+    owner = None
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            fds = os.listdir(f"/proc/{pid}/fd")
+        except Exception:
+            continue
+        for fd in fds:
+            try:
+                if os.readlink(f"/proc/{pid}/fd/{fd}") == want:
+                    owner = int(pid)
+                    break
+            except Exception:
+                continue
+        if owner:
+            break
+    if owner is None:
+        print("an unknown process")
+        sys.exit(0)
+    try:
+        cmd = pathlib.Path(f"/proc/{owner}/cmdline").read_bytes() \
+            .replace(b"\0", b" ").decode(errors="replace")
+    except Exception:
+        cmd = ""
+    if owner == sb_pid or ("sing-box" in cmd and f"{base}/etc/sing-box.json" in cmd):
+        continue
+    try:
+        comm = pathlib.Path(f"/proc/{owner}/comm").read_text().strip()
+    except Exception:
+        comm = ""
+    print(f"{comm or 'unknown'} (pid {owner})")
+    sys.exit(0)
+PYEOF
+}
+
+# Explicit GG_PORT on (re)install overwrites the saved primary
+# Reality port EVERYWHERE state stores it: sing-box.json
+# reality-in listen_port (JSON edit — pretty-printed configs have
+# a space after the colon, the old sed silently no-opped),
+# client-link.txt, etc/reality.json, ui/inbounds/state.json
+# primary, ui/sub-settings.json port (only if it pointed at the
+# old primary port). Prints "old -> new" or nothing.
+apply_gg_port() { # want_port
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - "$BASE" "$1" <<'PYEOF'
+import json, os, pathlib, re, sys
+base, want = pathlib.Path(sys.argv[1]), int(sys.argv[2])
+def load(p):
+    try:
+        return json.loads(p.read_text())
+    except Exception:
+        return None
+def save(p, data):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data) + "\n")
+    os.chmod(p, 0o600)
+old = None
+cfgp = base / "etc/sing-box.json"
+cfg = load(cfgp)
+if cfg:
+    for ib in cfg.get("inbounds", []):
+        if ib.get("tag") == "reality-in" or ib.get("type") == "vless":
+            old = ib.get("listen_port")
+            ib["listen_port"] = want
+            break
+    if old is not None:
+        save(cfgp, cfg)
+linkp = base / "etc/client-link.txt"
+if linkp.exists():
+    link = linkp.read_text()
+    new = re.sub(r"(@[^:/]+):\d+([?#])", rf"\g<1>:{want}\g<2>", link, count=1)
+    host = os.environ.get("GAK_HOST", "")
+    if host:
+        new = re.sub(r"(@)[^:/]+(:\d+[?#])", rf"\g<1>{host}\g<2>", new, count=1)
+    if new != link:
+        linkp.write_text(new)
+        os.chmod(linkp, 0o600)
+statep = base / "ui/inbounds/state.json"
+state = load(statep)
+if state:
+    for ib in state.get("inbounds", []):
+        if ib.get("primary") or ib.get("id") == "primary":
+            if old is None:
+                old = ib.get("port")
+            ib["port"] = want
+    save(statep, state)
+subp = base / "ui/sub-settings.json"
+sub = load(subp)
+if sub and old is not None and sub.get("port") == old:
+    sub["port"] = want
+    save(subp, sub)
+if old is not None and int(old) != want:
+    print(f"{int(old)} -> {want}")
+PYEOF
+}
+
 # Real VPN core without root: official sing-box release binary in
 # $BASE/bin + generated UUID/Reality keypair (no REPLACE_* placeholders)
 # + client link. Idempotent: an existing real config/keys are kept, so
@@ -363,17 +488,18 @@ setup_singbox_inner() {
       local want_port="${GG_PORT:-${GAK_ALLOCATED_PORT:-}}"
       case "$want_port" in ''|*[!0-9]*) want_port="" ;; esac
       if [ -n "$want_port" ]; then
-        local cur_port; cur_port="$(grep -oE '"listen_port":[0-9]+' "$cfg" | head -1 | grep -oE '[0-9]+$' || true)"
-        if [ "$cur_port" != "$want_port" ]; then
-          sed -i "s/\"listen_port\":${cur_port}/\"listen_port\":${want_port}/" "$cfg"
-          if "$sb" check -c "$cfg" >/dev/null 2>&1; then
-            [ -f "$BASE/etc/client-link.txt" ] && sed -i -E "s|(@[^:/]+):${cur_port}([?#])|\1:${want_port}\2|" "$BASE/etc/client-link.txt"
-            [ -n "${GAK_HOST:-}" ] && [ -f "$BASE/etc/client-link.txt" ] && sed -i -E "s|(@)[^:/]+(:${want_port}[?#])|\1${GAK_HOST}\2|" "$BASE/etc/client-link.txt"
-            echo "sing-box Reality port moved ${cur_port} -> ${want_port} (allocated port; UUID/keys kept, re-copy the client link)"
-          else
-            sed -i "s/\"listen_port\":${want_port}/\"listen_port\":${cur_port}/" "$cfg"
-            echo "WARNING: port move to ${want_port} failed sing-box check — kept ${cur_port}" >&2
-          fi
+        local holder; holder="$(foreign_listener "$want_port")"
+        if [ -n "$holder" ]; then
+          echo "ERROR: GG_PORT=${want_port} is already held by ${holder} — GG_PORT must be an Altare allocation port, not your SSH port. Nothing changed; re-run with the correct GG_PORT." >&2
+          return 1
+        fi
+        cp -a "$cfg" "$cfg.bak-port" 2>/dev/null || true
+        local moved; moved="$(apply_gg_port "$want_port")"
+        if "$sb" check -c "$cfg" >/dev/null 2>&1; then
+          [ -n "$moved" ] && echo "sing-box Reality port moved ${moved} (explicit GG_PORT overwrites saved primary port; UUID/keys kept, re-copy the client link)"
+        else
+          cp -a "$cfg.bak-port" "$cfg" 2>/dev/null || true
+          echo "WARNING: port move to ${want_port} failed sing-box check — kept previous config" >&2
         fi
       fi
       echo "sing-box config already exists and passes sing-box check — keeping UUID/keys"
@@ -387,6 +513,11 @@ setup_singbox_inner() {
   fi
   local uuid keys priv pub sid port="${GG_PORT:-${GAK_ALLOCATED_PORT:-${GAK_REALITY_PORT:-18443}}}" sni="${GAK_REALITY_SNI:-www.microsoft.com}" host
   case "$port" in ''|*[!0-9]*) port=18443 ;; esac
+  local holder2; holder2="$(foreign_listener "$port")"
+  if [ -n "$holder2" ]; then
+    echo "ERROR: GG_PORT=${port} is already held by ${holder2} — GG_PORT must be an Altare allocation port, not your SSH port. Nothing changed; re-run with the correct GG_PORT." >&2
+    return 1
+  fi
   uuid="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || "$sb" generate uuid)"
   keys="$("$sb" generate reality-keypair)"
   priv="$(printf '%s\n' "$keys" | awk -F': ' '/PrivateKey/{print $2}')"
@@ -593,8 +724,18 @@ EOF
       } > "$BASE/etc/torrc"
       chmod 600 "$BASE/etc/torrc"
     fi
-    set_service tor "$tor_bin -f $BASE/etc/torrc"
-    echo "tor service registered (SOCKS5 127.0.0.1:19050; add a Tor exit in the panel and activate it)"
+    if [ "${GAK_SANDBOX:-0}" = 1 ] || [ -n "${GG_PORT:-${GAK_ALLOCATED_PORT:-}}" ]; then
+      # Sandbox: the PANEL manages Tor instances (torrc-panel,
+      # same 19050/19051 ports). A services.conf tor row too
+      # double-runs it: nuclear-start starts etc/torrc, panel
+      # autostart then bind-fails (or vice versa) — "tor: FAILED
+      # to start". Remove the row; etc/torrc stays as fallback.
+      remove_service tor
+      echo "tor binary found; panel manages Tor instances in sandbox mode (no duplicate tor service row)"
+    else
+      set_service tor "$tor_bin -f $BASE/etc/torrc"
+      echo "tor service registered (SOCKS5 127.0.0.1:19050; add a Tor exit in the panel and activate it)"
+    fi
   else
     remove_service tor
     echo "tor binary not found — add a Tor outbound in the panel (it auto-installs via apt when possible) or place tor at $BASE/bin/tor"
@@ -665,6 +806,8 @@ EOF
       GAK_SINGBOX_CONFIG="$BASE/etc/sing-box.json" \
       GAK_SINGBOX_BIN="$BASE/bin/sing-box" \
       GAK_SINGBOX_RESTART_CMD="$BASE/restart-singbox.sh" \
+      GAK_ENGINE_PORT="${GG_PORT:-${GAK_ALLOCATED_PORT:-18443}}" \
+      ${GAK_HOST:+GAK_PUBLIC_HOST="$GAK_HOST"} \
       "$BASE/bin/grandgetta" sandbox-sync --root "$BASE/ui" || true
     bash "$0" restart singbox || echo "WARNING: singbox restart failed — run: bash $0 restart singbox ; bash $0 logs singbox" >&2
     bash "$0" restart panel || echo "WARNING: panel restart failed — run: bash $0 restart panel ; bash $0 logs panel" >&2

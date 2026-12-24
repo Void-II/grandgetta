@@ -565,6 +565,19 @@ function toast(msg, isErr) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove("show"), 3400);
 }
+function slotError(slot, title, e, retry) {
+  if (!slot) return;
+  const box = element("section", "", "card");
+  box.append(element("h2", title));
+  box.append(element("p", (e && e.message) || String(e || ""), "hint"));
+  if (retry) {
+    const b = element("button", t("Retry"), "btn");
+    b.type = "button";
+    b.addEventListener("click", retry);
+    box.append(b);
+  }
+  slot.replaceChildren(box);
+}
 async function api(path, options) {
   if (!window.GGSession || typeof GGSession.request !== "function") {
     throw new Error(t("Admin session unavailable; open this page from inside the panel."));
@@ -609,7 +622,12 @@ const PAGE_META = {
   settings: ["Settings", "Modules and server specs"],
 };
 function showPage(id) {
-  if (!PAGE_META[id]) return;
+  if (!PAGE_META[id]) {
+    // Never silent: a nav item the JS does not know means stale
+    // panel.js against newer HTML (or vice versa). Say so.
+    toast(tf("Unknown page '{0}' — panel files are out of sync; hard-refresh (Ctrl+Shift+R) or reinstall.", id), true);
+    return;
+  }
   $$(".page").forEach((p) => p.classList.toggle("active", p.id === "page-" + id));
   $$("#side-nav .nav-item, #bottom-nav button").forEach((b) =>
     b.classList.toggle("active", b.dataset.page === id));
@@ -1253,7 +1271,7 @@ async function loadInbounds() {
   try {
     inboundState = await request("/api/inbounds");
     renderInbounds();
-  } catch (e) { toast(e.message || t("Loading inbounds failed."), true); }
+  } catch (e) { slotError(byId("inbounds-slot"), t("Loading inbounds failed."), e, loadInbounds); toast(e.message, true); }
 }
 function renderInbounds() {
   const slot = byId("inbounds-slot");
@@ -1887,7 +1905,7 @@ async function loadOutbounds() {
   try {
     obState = await request("/api/outbounds");
     renderOutbounds();
-  } catch (e) { toast(e.message || t("Loading outbounds failed."), true); }
+  } catch (e) { slotError(byId("outbounds-slot"), t("Loading outbounds failed."), e, loadOutbounds); toast(e.message, true); }
 }
 function obField(label, input) {
   const w = element("div", "", "field");
@@ -2034,6 +2052,82 @@ function renderOutbounds() {
   clearBtn.addEventListener("click", () => loadOutbounds());
   actions.append(save, warpBtn, clearBtn);
   box.append(grid, hint, actions);
+  // Backup / restore: export carries SECRETS (WG keys, passwords).
+  box.append(element("h3", t("Backup / restore outbounds")));
+  box.append(element("p", t(
+    "Export downloads all outbounds (with secrets: WireGuard private keys, proxy passwords), routing rules and per-user assignments as JSON — keep the file private. Import validates every entry; Merge skips exact duplicates and renames collisions, Replace wipes current outbounds first and is all-or-nothing."), "hint"));
+  const bkRow = element("div", "", "row");
+  const exportBtn = element("button", t("Export backup"), "btn");
+  exportBtn.type = "button";
+  exportBtn.addEventListener("click", async () => {
+    if (!confirm(t("The backup file contains secrets (WireGuard private keys, proxy passwords). Download it anyway?"))) return;
+    try {
+      const d = await request("/api/outbounds/export");
+      const blob = new Blob([JSON.stringify(d, null, 2)],
+        { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "grandgetta-outbounds-backup.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      toast(t("Backup downloaded. Keep it private — it contains secrets."));
+    } catch (e) { toast(e.message, true); }
+  });
+  const fileIn = document.createElement("input");
+  fileIn.type = "file"; fileIn.accept = ".json,application/json";
+  const paste = document.createElement("textarea");
+  paste.rows = 4; paste.dir = "ltr"; paste.autocomplete = "off";
+  paste.placeholder = t("…or paste backup JSON here");
+  const modeSel = document.createElement("select");
+  [["merge", "Merge (skip duplicates)"], ["replace", "Replace all"]]
+    .forEach(([v, n]) => {
+      const o = element("option", t(n)); o.value = v; modeSel.append(o);
+    });
+  const bkStatus = element("p", "", "hint");
+  const readBackup = async () => {
+    let text = paste.value.trim();
+    if (!text && fileIn.files && fileIn.files[0])
+      text = await fileIn.files[0].text();
+    if (!text) throw new Error(t("Choose a backup file or paste its JSON first."));
+    return JSON.parse(text);
+  };
+  const showReport = (d) => {
+    const lines = [
+      tf("{0}: {1} imported, {2} skipped, {3} errors, active {4}",
+        d.dry_run ? t("Preview") : t("Done"),
+        faNum((d.imported || []).length), faNum((d.skipped || []).length),
+        faNum((d.errors || []).length), d.active_id || ""),
+      ...(d.imported || []).map((x) => "+ " + x),
+      ...(d.skipped || []).map((x) => "= " + x),
+      ...(d.errors || []).map((x) => "✗ " + x.name + ": " + x.error),
+    ];
+    bkStatus.textContent = lines.join("\n");
+    bkStatus.style.whiteSpace = "pre-wrap";
+  };
+  const previewBtn = element("button", t("Preview import"), "btn");
+  previewBtn.type = "button";
+  previewBtn.addEventListener("click", async () => {
+    try {
+      showReport(await obPost("/api/outbounds/import",
+        { mode: modeSel.value, dry_run: true, backup: await readBackup() }));
+    } catch (e) { bkStatus.textContent = e.message; toast(e.message, true); }
+  });
+  const importBtn = element("button", t("Import"), "btn btn-primary");
+  importBtn.type = "button";
+  importBtn.addEventListener("click", async () => {
+    if (modeSel.value === "replace" && !confirm(t(
+      "Replace ALL current outbounds, routing rules and assignments with this backup?"))) return;
+    importBtn.disabled = true;
+    try {
+      showReport(await obPost("/api/outbounds/import",
+        { mode: modeSel.value, dry_run: false, backup: await readBackup() }));
+      toast(t("Import done."));
+      await loadOutbounds();
+    } catch (e) { bkStatus.textContent = e.message; toast(e.message, true); }
+    finally { importBtn.disabled = false; }
+  });
+  bkRow.append(exportBtn, fileIn, modeSel, previewBtn, importBtn);
+  box.append(bkRow, paste, bkStatus);
   slot.replaceChildren(box);
 
   function fillObForm(o) {
@@ -2240,7 +2334,11 @@ async function loadLogs() {
     const pre = byId("logs-pre");
     pre.textContent = (d.lines || []).join("\n") || t("(empty)");
     pre.scrollTop = pre.scrollHeight;
-  } catch (e) { toast(e.message || t("Loading logs failed."), true); }
+  } catch (e) {
+    const pre = byId("logs-pre");
+    if (pre) pre.textContent = t("Loading logs failed.") + " " + (e.message || e);
+    toast(e.message, true);
+  }
 }
 function logsSection() { if (byId("logs-slot")) loadLogs(); }
 outboundsSection(); subSettingsSection();
@@ -2258,10 +2356,14 @@ async function loadServices() {
   }
   const slot = byId("services-slot");
   if (!slot) return;
+  if (!servicesState) slot.replaceChildren(element("div", t("Loading services…"), "card slot-note"));
   try {
     servicesState = await api("/api/services");
     renderServices();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    slotError(slot, t("Loading services failed."), e, loadServices);
+    toast(e.message, true);
+  }
 }
 async function serviceAction(action, service) {
   const d = await api("/api/services/action", {

@@ -982,6 +982,24 @@ fn sync_locked_force(root: &Path, force_restart: bool) -> Result<Outcome, String
  let singbox_down = !std::env::var("GAK_SINGBOX_RESTART_CMD")
         .unwrap_or_default().is_empty() && !singbox_running(root)
         && !crate::services::is_stopped(root, "singbox");
+ // Foreign-listener pre-flight: a port held by sshd/another
+ // service (classic GG_PORT = SSH port) must refuse HERE with a
+ // clear message, keeping the old config — not bind-fail inside
+ // sing-box and rely on rollback. Our sing-box is excluded.
+ if disk_changed || force_restart || singbox_down {
+ for ib in &inbound_list {
+ if !ib.get("enabled").map(|v| v.as_bool()).unwrap_or(true) { continue; }
+ let proto = ib.get("protocol").map(|v| v.as_str()).unwrap_or("");
+ let port = ib.get("port").map(|v| v.as_f64()).unwrap_or(0.0) as u16;
+ if port == 0 { continue; }
+ if let Some(msg) = crate::inbounds::foreign_conflict(root, proto, port) {
+ let e = format!("sync refused, keeping old config: inbound '{}' {msg}",
+     ib.get("name").map(|v| v.as_str()).unwrap_or("?"));
+ panel_log::error(root, "sync", &e);
+ return Err(e);
+ }
+ }
+ }
  if !disk_changed && !force_restart && !singbox_down
         && applied_hash == new_hash {
  let _ = write_secret_file(&state_path(root), &new_managed.render());
