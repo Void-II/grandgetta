@@ -55,6 +55,7 @@ fn blank_outbound(id: &str, name: &str, ty: &str) -> J {
         ("host", J::s("")), ("port", J::Num(0.0)),
         ("username", J::s("")), ("password", J::s("")),
         ("wg_config", J::s("")), ("region", J::s("")),
+        ("control_port", J::Num(0.0)),
         ("healthy", J::Bool(ty == "direct")),
         ("last_error", J::s("")), ("exit_ip", J::s("")),
         ("exit_country", J::s("")), ("isp", J::s("")),
@@ -76,10 +77,12 @@ fn read_json(p: &Path) -> Option<J> {
     std::fs::read_to_string(p).ok().and_then(|s| parse_json(&s).ok())
 }
 
-/// Identity key for duplicate detection. Tor/Psiphon are single
-/// local services on one SOCKS port — only one entry of each can
-/// ever run, whatever region it claims. WireGuard types key on
-/// the profile; a warp entry with no profile is a dead legacy
+/// Identity key for duplicate detection. Tor/Psiphon are
+/// multi-instance (own process/port/data dir per outbound), so
+/// duplicates are exact only: same type + same exit
+/// country/region. Tor-DE + Tor-NL + Psiphon-DE + Psiphon-US
+/// coexist; a second Tor-DE is a duplicate. WireGuard types key
+/// on the profile; a warp entry with no profile is a dead legacy
 /// placeholder (127.0.0.1:1080) and keys as such.
 pub fn dup_key(o: &J) -> String {
     let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
@@ -88,7 +91,8 @@ pub fn dup_key(o: &J) -> String {
     let wg = o.get("wg_config").map(|v| v.as_str()).unwrap_or("");
     match ty {
         "direct" => "direct".into(),
-        "tor" | "psiphon" => ty.into(),
+        "tor" | "psiphon" => format!("{ty}:{}", o.get("region")
+            .map(|v| v.as_str().to_ascii_uppercase()).unwrap_or_default()),
         "warp" | "wireguard" | "firefox" if !wg.is_empty() =>
             format!("wg:{}", crate::crypto::sha256_hex(wg.as_bytes())),
         "warp" => "warp-placeholder".into(),
@@ -159,6 +163,71 @@ pub fn dedupe_state(mut state: J) -> (J, Vec<(String, String)>) {
     (state, remap)
 }
 
+/// Allocate loopback ports for Tor/Psiphon instances. Existing
+/// valid unique ports are kept (legacy tor 19050/control 19051,
+/// psiphon 19081 stay put on upgrade); collisions/missing ports
+/// get the lowest free slot in the instance pools. Persisted on
+/// the outbound records; deleting an outbound frees its ports.
+/// Returns true when anything changed.
+pub fn assign_instance_ports(outs: &mut [J]) -> bool {
+    let mut used: Vec<u16> = Vec::new();
+    for o in outs.iter() {
+        let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
+        if ty == "tor" || ty == "psiphon" { continue; }
+        let port = o.get("port").map(|v| v.as_f64() as u16).unwrap_or(0);
+        if port > 0 { used.push(port); }
+    }
+    let mut changed = false;
+    // First pass: keep valid unique existing ports.
+    let mut keep = vec![false; outs.len()];
+    for (i, o) in outs.iter().enumerate() {
+        let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
+        if ty != "tor" && ty != "psiphon" { continue; }
+        let port = o.get("port").map(|v| v.as_f64() as u16).unwrap_or(0);
+        if port > 0 && !used.contains(&port) {
+            used.push(port);
+            keep[i] = true;
+        }
+    }
+    for (i, o) in outs.iter_mut().enumerate() {
+        let ty = o.get("type").map(|v| v.as_str()).unwrap_or("").to_string();
+        if ty != "tor" && ty != "psiphon" { continue; }
+        if !keep[i] {
+            let pool: Vec<u16> = if ty == "tor" {
+                std::iter::once(crate::exitsvc::TOR_PORT)
+                    .chain(19210..19400).collect()
+            } else {
+                std::iter::once(crate::exitsvc::PSIPHON_PORT)
+                    .chain(19310..19500).collect()
+            };
+            let port = pool.into_iter().find(|p| !used.contains(p))
+                .unwrap_or(0);
+            used.push(port);
+            o.set("port", J::Num(port as f64));
+            changed = true;
+        }
+        o.set("host", J::s("127.0.0.1"));
+        if ty == "tor" {
+            let port = o.get("port").map(|v| v.as_f64() as u16).unwrap_or(0);
+            let control = o.get("control_port").map(|v| v.as_f64() as u16)
+                .unwrap_or(0);
+            if control == 0 || used.contains(&control) {
+                let want = if port == crate::exitsvc::TOR_PORT {
+                    crate::exitsvc::TOR_CONTROL_PORT
+                } else { port.saturating_add(1000) };
+                let mut c = want;
+                while c > 0 && used.contains(&c) { c = c.saturating_add(1); }
+                o.set("control_port", J::Num(c as f64));
+                used.push(c);
+                changed = true;
+            } else {
+                used.push(control);
+            }
+        }
+    }
+    changed
+}
+
 /// After dedupe: remap user outbound assignments + sub default so
 /// nobody points at a removed duplicate. JSON users file only;
 /// SQLite installs keep ids (survivor resolution is by remap in
@@ -219,7 +288,16 @@ fn remap_assignments(root: &Path, remap: &[(String, String)]) {
 pub fn load(root: &Path) -> J {
     if let Some(s) = read_json(&state_path(root)) {
         if s.get("outbounds").is_some() {
-            let (deduped, remap) = dedupe_state(s);
+            let (mut deduped, remap) = dedupe_state(s);
+            {
+                let mut outs = list(&deduped);
+                if assign_instance_ports(&mut outs) {
+                    deduped.set("outbounds", J::Arr(outs));
+                    save(root, &deduped);
+                    panel_log::info(root, "outbound",
+                        "allocated per-instance Tor/Psiphon ports");
+                }
+            }
             if !remap.is_empty() {
                 save(root, &deduped);
                 panel_log::info(root, "outbound", &format!(
@@ -289,10 +367,15 @@ pub fn load(root: &Path) -> J {
     state.set("outbounds", J::Arr(outs));
     state.set("active_id", J::s(&active));
     state.set("migrated_from", J::Arr(migrated.clone()));
-    let (state, remap) = dedupe_state(state);
+    let (mut state, remap) = dedupe_state(state);
     if !remap.is_empty() {
         panel_log::info(root, "outbound", &format!(
             "migration dedupe removed {} duplicate(s)", remap.len()));
+    }
+    {
+        let mut outs = list(&state);
+        assign_instance_ports(&mut outs);
+        state.set("outbounds", J::Arr(outs));
     }
     save(root, &state);
     if !migrated.is_empty() {
@@ -341,6 +424,9 @@ fn public(o: &J, active: &str) -> J {
     out.set("has_password", J::Bool(has_pw));
     out.set("active", J::Bool(out.get("id").map(|v| v.as_str()) == Some(active)));
     out.set("tag", J::s(&tag(o)));
+    if matches!(out.get("type").map(|v| v.as_str()), Some("tor") | Some("psiphon")) {
+        out.set("service", J::s(&crate::exitsvc::instance_name(o)));
+    }
     out
 }
 
@@ -356,7 +442,7 @@ pub fn status_json(root: &Path) -> String {
     ]).render()
 }
 
-fn valid_host(h: &str) -> bool {
+pub fn valid_host(h: &str) -> bool {
     !h.is_empty() && h.len() <= 253
         && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
         && !h.starts_with(['.', '-'])
@@ -408,17 +494,22 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
     let mut port = body.get("port").map(|v| v.as_f64()).unwrap_or(0.0);
     match ty {
         "direct" => { host.clear(); port = 0.0; o.set("wg_config", J::s("")); }
-        "tor" => {
-            if host.is_empty() { host = "127.0.0.1".into(); }
-            if port == 0.0 { port = crate::exitsvc::TOR_PORT as f64; }
-        }
-        "psiphon" => {
-            if host.is_empty() { host = "127.0.0.1".into(); }
-            if port == 0.0 { port = crate::exitsvc::PSIPHON_PORT as f64; }
+        "tor" | "psiphon" => {
+            // Multi-instance local service: panel allocates the
+            // loopback SOCKS port (0 = allocate; edit keeps the
+            // existing port unless the client sends another).
+            host = "127.0.0.1".into();
+            if port == 0.0 {
+                port = existing.and_then(|e| e.get("port"))
+                    .map(|v| v.as_f64()).unwrap_or(0.0);
+            }
+            if port != 0.0 && !(1.0..=65535.0).contains(&port) {
+                return Err(err("port must be 1-65535 or 0 (auto-allocate)"));
+            }
             let region = o.get("region").map(|v| v.as_str()).unwrap_or("");
             if !region.is_empty()
                 && !(region.len() == 2 && region.chars().all(|c| c.is_ascii_alphabetic())) {
-                return Err(err("psiphon region must be a 2-letter country code or empty (any)"));
+                return Err(err("region must be a 2-letter country code or empty (any/fastest)"));
             }
             o.set("region", J::s(&region.to_ascii_uppercase()));
         }
@@ -453,6 +544,11 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
 /// WireGuard pending-test, direct always healthy. Tor/Psiphon
 /// health is set by their service ensure/test flow.
 fn refresh_health(root: &Path, o: &mut J) {
+    if !o.get("enabled").map(|v| v.as_bool()).unwrap_or(false) {
+        o.set("healthy", J::Bool(false));
+        o.set("last_error", J::s("disabled"));
+        return;
+    }
     let ty = o.get("type").map(|v| v.as_str()).unwrap_or("").to_string();
     let name = o.get("name").map(|v| v.as_str()).unwrap_or("").to_string();
     match ty.as_str() {
@@ -466,18 +562,67 @@ fn refresh_health(root: &Path, o: &mut J) {
             o.set("last_error", J::s("not exit-tested yet; run Test to verify"));
         }
         "tor" | "psiphon" => {
-            // Service-backed: health comes from ensure+SOCKS check.
-            match crate::exitsvc::ensure(root, o) {
-                Ok(msg) => {
-                    o.set("healthy", J::Bool(true));
-                    o.set("last_error", J::s(&msg));
+            // Service-backed: ensure+SOCKS check can block for
+            // minutes bootstrapping. Run it in the background so
+            // several instances bootstrap in parallel and the API
+            // (held under OP_LOCK) stays responsive; health +
+            // routing update when it finishes. Until then the
+            // outbound is unhealthy -> fail-closed blocked, with
+            // "bootstrapping" as the visible reason. Test stays
+            // synchronous for an immediate verdict.
+            o.set("healthy", J::Bool(false));
+            o.set("last_error", J::s(
+                "bootstrapping… (Test waits for a verdict)"));
+            let root_buf = root.to_path_buf();
+            let outbound = o.clone();
+            let ty2 = ty.clone();
+            let name2 = name.clone();
+            std::thread::spawn(move || {
+                let result = crate::exitsvc::ensure(&root_buf, &outbound);
+                {
+                    let _guard = OP_LOCK.lock().unwrap();
+                    let mut state = load(&root_buf);
+                    let mut outs = list(&state);
+                    let id = outbound.get("id").map(|v| v.as_str())
+                        .unwrap_or("").to_string();
+                    if let Some(cur) = outs.iter_mut().find(|x|
+                        x.get("id").map(|v| v.as_str()) == Some(id.as_str())) {
+                        // Only apply if the instance is still the
+                        // same enabled tor/psiphon on the same port.
+                        let same = cur.get("type").map(|v| v.as_str())
+                                == Some(ty2.as_str())
+                            && cur.get("port").map(|v| v.as_f64())
+                                == outbound.get("port").map(|v| v.as_f64())
+                            && cur.get("region").map(|v| v.as_str())
+                                == outbound.get("region").map(|v| v.as_str())
+                            && cur.get("enabled").map(|v| v.as_bool())
+                                .unwrap_or(false);
+                        if same {
+                            match &result {
+                                Ok(msg) => {
+                                    cur.set("healthy", J::Bool(true));
+                                    cur.set("last_error", J::s(msg));
+                                }
+                                Err(e) => {
+                                    cur.set("healthy", J::Bool(false));
+                                    cur.set("last_error", J::s(e));
+                                }
+                            }
+                            state.set("outbounds", J::Arr(outs));
+                            save(&root_buf, &state);
+                        }
+                    }
                 }
-                Err(e) => {
-                    o.set("healthy", J::Bool(false));
-                    o.set("last_error", J::s(&e));
-                    panel_log::error(root, &ty, &format!("outbound '{name}': {e}"));
+                match &result {
+                    Ok(msg) => panel_log::info(&root_buf, &ty2,
+                        &format!("outbound '{name2}': {msg}")),
+                    Err(e) => panel_log::error(&root_buf, &ty2,
+                        &format!("outbound '{name2}': {e}")),
                 }
-            }
+                if crate::sandbox::enabled() {
+                    let _ = crate::sandbox::sync(&root_buf);
+                }
+            });
         }
         _ => {
             let host = o.get("host").map(|v| v.as_str()).unwrap_or("").to_string();
@@ -523,6 +668,11 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
                 }
                 let id = new_id(o.get("name").map(|v| v.as_str()).unwrap_or(""), &outs);
                 o.set("id", J::s(&id));
+                outs.push(o);
+                assign_instance_ports(&mut outs);
+                state.set("outbounds", J::Arr(outs.clone()));
+                save(root, &state);
+                let mut o = outs.pop().unwrap();
                 refresh_health(root, &mut o);
                 panel_log::info(root, "outbound", &format!("created '{}' ({}) id={id} healthy={}",
                     o.get("name").map(|v| v.as_str()).unwrap_or(""),
@@ -548,10 +698,29 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
                         dup.get("name").map(|v| v.as_str()).unwrap_or(""),
                         dup.get("type").map(|v| v.as_str()).unwrap_or(""))));
                 }
-                refresh_health(root, &mut o);
-                panel_log::info(root, "outbound", &format!("edited '{}' id={id_req}",
-                    o.get("name").map(|v| v.as_str()).unwrap_or("")));
+                let old = outs[idx].clone();
                 outs[idx] = o;
+                assign_instance_ports(&mut outs);
+                // Stop the old instance when it no longer exists
+                // as such: type changed away, disabled, or its
+                // allocated port (hence service name) moved.
+                let old_ty = old.get("type").map(|v| v.as_str()).unwrap_or("");
+                if old_ty == "tor" || old_ty == "psiphon" {
+                    let new_ty = outs[idx].get("type").map(|v| v.as_str()).unwrap_or("");
+                    let new_en = outs[idx].get("enabled").map(|v| v.as_bool()).unwrap_or(false);
+                    if new_ty != old_ty || !new_en
+                        || crate::exitsvc::instance_name(&old)
+                           != crate::exitsvc::instance_name(&outs[idx]) {
+                        crate::exitsvc::stop_outbound(root, &old);
+                    }
+                }
+                state.set("outbounds", J::Arr(outs.clone()));
+                save(root, &state);
+                let mut o = outs[idx].clone();
+                refresh_health(root, &mut o);
+                outs[idx] = o;
+                panel_log::info(root, "outbound", &format!("edited '{}' id={id_req}",
+                    outs[idx].get("name").map(|v| v.as_str()).unwrap_or("")));
             }
             state.set("outbounds", J::Arr(outs));
             save(root, &state);
@@ -564,6 +733,13 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
             let mut state = load(root);
             let mut outs = list(&state);
             let before = outs.len();
+            if let Some(victim) = outs.iter()
+                .find(|o| o.get("id").map(|v| v.as_str()) == Some(id)).cloned() {
+                if matches!(victim.get("type").map(|v| v.as_str()),
+                            Some("tor") | Some("psiphon")) {
+                    crate::exitsvc::stop_outbound(root, &victim);
+                }
+            }
             outs.retain(|o| o.get("id").map(|v| v.as_str()) != Some(id));
             if outs.len() == before { return Err((404, "no such outbound id".into())); }
             if active_id(&state) == id { state.set("active_id", J::s("direct")); }
@@ -582,7 +758,16 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
             let en = j.get("enabled").map(|v| v.as_bool())
                 .unwrap_or(!outs[idx].get("enabled").map(|v| v.as_bool()).unwrap_or(false));
             outs[idx].set("enabled", J::Bool(en));
+            state.set("outbounds", J::Arr(outs.clone()));
+            save(root, &state);
             if en { refresh_health(root, &mut outs[idx]); }
+            else if matches!(outs[idx].get("type").map(|v| v.as_str()),
+                             Some("tor") | Some("psiphon")) {
+                let victim = outs[idx].clone();
+                crate::exitsvc::stop_outbound(root, &victim);
+                outs[idx].set("healthy", J::Bool(false));
+                outs[idx].set("last_error", J::s("disabled"));
+            }
             state.set("outbounds", J::Arr(outs));
             save(root, &state);
             panel_log::info(root, "outbound", &format!("id={id} enabled={en}"));
@@ -596,6 +781,9 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
             let idx = outs.iter().position(|o| o.get("id").map(|v| v.as_str()) == Some(id))
                 .ok_or((404u16, "no such outbound id".to_string()))?;
             outs[idx].set("enabled", J::Bool(true));
+            state.set("outbounds", J::Arr(outs.clone()));
+            state.set("active_id", J::s(id));
+            save(root, &state);
             refresh_health(root, &mut outs[idx]);
             let healthy = usable(&outs[idx]);
             let last_error = outs[idx].get("last_error")
@@ -603,8 +791,10 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
             state.set("outbounds", J::Arr(outs));
             state.set("active_id", J::s(id));
             save(root, &state);
-            if healthy {
-                panel_log::info(root, "outbound", &format!("activated id={id}"));
+            if healthy || last_error.starts_with("bootstrapping") {
+                panel_log::info(root, "outbound", &format!(
+                    "activated id={id} ({})",
+                    if healthy { "healthy" } else { "bootstrapping, fail-closed until up" }));
                 Ok(status_json(root))
             } else {
                 // Activated but unhealthy: routing fails closed to
@@ -615,7 +805,16 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
             }
         }
         ("POST", "/api/outbounds/tor-newnym") => {
-            let msg = crate::exitsvc::tor_new_identity(root)
+            let j = parse(body)?;
+            let id = j.get("id").map(|v| v.as_str().trim()).unwrap_or("");
+            let state = load(root);
+            let outs = list(&state);
+            let target = if id.is_empty() { None }
+                else { find(&outs, id).cloned() };
+            if !id.is_empty() && target.is_none() {
+                return Err((404, "no such outbound id".into()));
+            }
+            let msg = crate::exitsvc::tor_new_identity(root, target.as_ref())
                 .map_err(|e| (502u16, e))?;
             panel_log::info(root, "outbound", &msg);
             Ok(status_json(root))
@@ -700,6 +899,209 @@ pub fn test_one(root: &Path, id: &str) -> Result<String, (u16, String)> {
     }
 }
 
+
+// ---------------- routing rules (Routes tab, sandbox) ----------------
+//
+// Rule = match -> outbound. Precedence in the merged sing-box
+// config: DNS hijack, then these rules in list order, then
+// per-user auth_user assignment, then route.final (active
+// outbound). So a domain/IP/port rule overrides the user's
+// assigned outbound for matching traffic — that is the point of
+// the tab ("this site always via Tor-DE, whoever asks") — and
+// non-matching traffic keeps the per-user assignment. A rule
+// whose outbound is deleted/disabled/unhealthy routes to
+// `blocked` (fail-closed), never silently direct.
+
+fn routes_path(root: &Path) -> PathBuf { root.join("routes.json") }
+
+pub fn load_rules(root: &Path) -> Vec<J> {
+    read_json(&routes_path(root))
+        .and_then(|d| d.get("rules").map(|v| v.as_arr().to_vec()))
+        .unwrap_or_default()
+}
+fn save_rules(root: &Path, rules: &[J]) {
+    let doc = obj(vec![("version", J::Num(1.0)),
+                       ("rules", J::Arr(rules.to_vec()))]);
+    let _ = write_secret_file(&routes_path(root), &doc.render());
+}
+
+pub const RULE_MATCH_TYPES: [&str; 4] =
+    ["domain_suffix", "domain_keyword", "ip_cidr", "port"];
+
+fn valid_cidr(v: &str) -> bool {
+    let Some((addr, prefix)) = v.split_once('/') else { return false };
+    let Ok(prefix) = prefix.parse::<u32>() else { return false };
+    if let Ok(a) = addr.parse::<std::net::Ipv4Addr>() {
+        let _ = a; prefix <= 32
+    } else if addr.parse::<std::net::Ipv6Addr>().is_ok() {
+        prefix <= 128
+    } else { false }
+}
+
+fn validate_rule(root: &Path, body: &J, existing: Option<&J>)
+    -> Result<J, (u16, String)> {
+    let err = |m: &str| (400u16, m.to_string());
+    let mt = body.get("match_type").map(|v| v.as_str().trim()).unwrap_or("");
+    if !RULE_MATCH_TYPES.contains(&mt) {
+        return Err(err("match_type must be domain_suffix|domain_keyword|ip_cidr|port"));
+    }
+    let mut value = body.get("value").map(|v| v.as_str().trim().to_string())
+        .unwrap_or_default();
+    match mt {
+        "domain_suffix" => {
+            value = value.trim_start_matches('.').to_ascii_lowercase();
+            if !valid_host(&value) || !value.contains('.') {
+                return Err(err("domain_suffix must be a domain like example.com"));
+            }
+        }
+        "domain_keyword" => {
+            value = value.to_ascii_lowercase();
+            if value.is_empty() || value.len() > 63
+                || !value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return Err(err("domain_keyword must be a plain word (letters/digits/-)"));
+            }
+        }
+        "ip_cidr" => {
+            if !valid_cidr(&value) {
+                return Err(err("ip_cidr must be CIDR like 203.0.113.0/24 or 2001:db8::/32"));
+            }
+        }
+        _ => { // port: "443" or "8000:9000"
+            let ok = match value.split_once(':') {
+                None => value.parse::<u32>().map(|p| (1..=65535).contains(&p))
+                    .unwrap_or(false),
+                Some((a, b)) => {
+                    let (a, b) = (a.parse::<u32>(), b.parse::<u32>());
+                    matches!((a, b), (Ok(a), Ok(b))
+                        if a >= 1 && a <= b && b <= 65535)
+                }
+            };
+            if !ok { return Err(err("port must be 443 or a range 8000:9000")); }
+        }
+    }
+    let outbound_id = body.get("outbound_id").map(|v| v.as_str().trim())
+        .unwrap_or("");
+    if outbound_id != "blocked" {
+        let state = load(root);
+        if find(&list(&state), outbound_id).is_none() {
+            return Err(err("outbound_id must be an existing outbound or 'blocked'"));
+        }
+    }
+    let name = body.get("name").map(|v| v.as_str().trim()).unwrap_or("");
+    let mut r = existing.cloned().unwrap_or_else(|| obj(vec![
+        ("id", J::s("")), ("created_at", J::Num(now_s() as f64))]));
+    r.set("name", J::s(if name.is_empty() { &value } else { name }));
+    r.set("match_type", J::s(mt));
+    r.set("value", J::s(&value));
+    r.set("outbound_id", J::s(outbound_id));
+    if let Some(v) = body.get("enabled") {
+        r.set("enabled", J::Bool(v.as_bool()));
+    } else if existing.is_none() {
+        r.set("enabled", J::Bool(true));
+    }
+    Ok(r)
+}
+
+pub fn routes_status_json(root: &Path) -> String {
+    let state = load(root);
+    obj(vec![
+        ("ok", J::Bool(true)),
+        ("sandbox", J::Bool(crate::sandbox::enabled())),
+        ("rules", J::Arr(load_rules(root))),
+        ("outbounds", J::Arr(list(&state).iter()
+            .map(|o| obj(vec![
+                ("id", o.get("id").cloned().unwrap_or(J::s(""))),
+                ("name", o.get("name").cloned().unwrap_or(J::s(""))),
+                ("type", o.get("type").cloned().unwrap_or(J::s(""))),
+                ("enabled", o.get("enabled").cloned().unwrap_or(J::Bool(false))),
+                ("healthy", o.get("healthy").cloned().unwrap_or(J::Bool(false))),
+            ])).collect())),
+    ]).render()
+}
+
+pub fn routes_api(root: &Path, method: &str, path: &str, body: &str)
+    -> Result<String, (u16, String)> {
+    let _guard = if method == "GET" { None } else { Some(OP_LOCK.lock().unwrap()) };
+    let parse = |b: &str| -> Result<J, (u16, String)> {
+        if b.trim().is_empty() { Ok(obj(vec![])) }
+        else { parse_json(b).map_err(|e| (400u16, e)) }
+    };
+    match (method, path) {
+        ("GET", "/api/routes") => Ok(routes_status_json(root)),
+        ("POST", "/api/routes") => {
+            let j = parse(body)?;
+            let mut rules = load_rules(root);
+            let id_req = j.get("id").map(|v| v.as_str().trim()).unwrap_or("");
+            if id_req.is_empty() {
+                if rules.len() >= 128 {
+                    return Err((400, "max 128 routing rules".into()));
+                }
+                let mut r = validate_rule(root, &j, None)?;
+                let id = new_id(&format!("rule-{}",
+                    r.get("value").map(|v| v.as_str()).unwrap_or("x")),
+                    &rules);
+                r.set("id", J::s(&id));
+                panel_log::info(root, "route", &format!(
+                    "rule created {} {} -> {}",
+                    r.get("match_type").map(|v| v.as_str()).unwrap_or(""),
+                    r.get("value").map(|v| v.as_str()).unwrap_or(""),
+                    r.get("outbound_id").map(|v| v.as_str()).unwrap_or("")));
+                rules.push(r);
+            } else {
+                let idx = rules.iter().position(|r|
+                    r.get("id").map(|v| v.as_str()) == Some(id_req))
+                    .ok_or((404u16, "no such rule id".to_string()))?;
+                let mut r = validate_rule(root, &j, Some(&rules[idx]))?;
+                r.set("id", J::s(id_req));
+                rules[idx] = r;
+                panel_log::info(root, "route", &format!("rule edited id={id_req}"));
+            }
+            save_rules(root, &rules);
+            Ok(routes_status_json(root))
+        }
+        ("POST", "/api/routes/delete") => {
+            let j = parse(body)?;
+            let id = j.get("id").map(|v| v.as_str().trim()).unwrap_or("");
+            let mut rules = load_rules(root);
+            let before = rules.len();
+            rules.retain(|r| r.get("id").map(|v| v.as_str()) != Some(id));
+            if rules.len() == before { return Err((404, "no such rule id".into())); }
+            save_rules(root, &rules);
+            panel_log::info(root, "route", &format!("rule deleted id={id}"));
+            Ok(routes_status_json(root))
+        }
+        ("POST", "/api/routes/toggle") => {
+            let j = parse(body)?;
+            let id = j.get("id").map(|v| v.as_str().trim()).unwrap_or("");
+            let mut rules = load_rules(root);
+            let idx = rules.iter().position(|r|
+                r.get("id").map(|v| v.as_str()) == Some(id))
+                .ok_or((404u16, "no such rule id".to_string()))?;
+            let en = j.get("enabled").map(|v| v.as_bool())
+                .unwrap_or(!rules[idx].get("enabled").map(|v| v.as_bool()).unwrap_or(false));
+            rules[idx].set("enabled", J::Bool(en));
+            save_rules(root, &rules);
+            panel_log::info(root, "route", &format!("rule id={id} enabled={en}"));
+            Ok(routes_status_json(root))
+        }
+        ("POST", "/api/routes/move") => {
+            let j = parse(body)?;
+            let id = j.get("id").map(|v| v.as_str().trim()).unwrap_or("");
+            let dir = j.get("dir").map(|v| v.as_f64()).unwrap_or(0.0);
+            let mut rules = load_rules(root);
+            let idx = rules.iter().position(|r|
+                r.get("id").map(|v| v.as_str()) == Some(id))
+                .ok_or((404u16, "no such rule id".to_string()))?;
+            let other = if dir < 0.0 { idx.checked_sub(1) }
+                else if idx + 1 < rules.len() { Some(idx + 1) } else { None };
+            if let Some(o) = other { rules.swap(idx, o); }
+            save_rules(root, &rules);
+            Ok(routes_status_json(root))
+        }
+        _ => Err((404, "unknown routes endpoint".into())),
+    }
+}
+
 // ---------------- subscription settings + links ----------------
 
 pub fn sub_settings(root: &Path) -> J {
@@ -710,6 +1112,11 @@ pub fn sub_settings(root: &Path) -> J {
         ("remark_template", J::s("Grandgetta-{user}")),
         ("format", J::s("base64")),
         ("default_outbound_id", J::s("")),
+        // 15-configs-style variety over the one Reality inbound:
+        // extra links per outbound with alternate SNI /
+        // fingerprint (comma lists, empty = single link).
+        ("variant_snis", J::s("")),
+        ("variant_fingerprints", J::s("")),
     ]);
     if let Some(saved) = read_json(&sub_path(root)) {
         if let J::Obj(m) = saved {
@@ -780,6 +1187,24 @@ pub fn sub_settings_api(root: &Path, method: &str, body: &str)
     if let Some(v) = j.get("default_outbound_id") {
         s.set("default_outbound_id", J::s(v.as_str().trim()));
     }
+    if let Some(v) = j.get("variant_snis") {
+        let list: Vec<&str> = v.as_str().split(',')
+            .map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+        if list.len() > 4 || list.iter().any(|h| !valid_host(h)) {
+            return Err(err("variant_snis: up to 4 comma-separated hostnames"));
+        }
+        s.set("variant_snis", J::s(&list.join(",")));
+    }
+    if let Some(v) = j.get("variant_fingerprints") {
+        let list: Vec<&str> = v.as_str().split(',')
+            .map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+        if list.len() > 4 || list.iter().any(|f|
+            !["chrome", "firefox", "safari", "ios", "android", "edge", "random"]
+                .contains(f)) {
+            return Err(err("variant_fingerprints: up to 4 of chrome|firefox|safari|ios|android|edge|random"));
+        }
+        s.set("variant_fingerprints", J::s(&list.join(",")));
+    }
     write_secret_file(&sub_path(root), &s.render()).map_err(|e| (500u16, e))?;
     panel_log::info(root, "sub", "subscription settings updated");
     sub_settings_api(root, "GET", "")
@@ -789,6 +1214,8 @@ pub struct Params {
     pub host: String, pub port: u16, pub sni: String,
     pub public_key: String, pub short_id: String,
     pub fingerprint: String, pub flow: String, pub remark_template: String,
+    pub variant_snis: Vec<String>, pub variant_fingerprints: Vec<String>,
+    pub sni_explicit: bool, pub port_explicit: bool,
 }
 
 /// Reality params for links: sub settings override installer
@@ -824,6 +1251,15 @@ pub fn effective_params(root: &Path) -> Params {
         flow: s.get("flow").map(|v| v.as_str()).unwrap_or("xtls-rprx-vision").into(),
         remark_template: s.get("remark_template")
             .map(|v| v.as_str()).unwrap_or("Grandgetta-{user}").into(),
+        variant_snis: s.get("variant_snis").map(|v| v.as_str()).unwrap_or("")
+            .split(',').map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty()).collect(),
+        sni_explicit: !s.get("sni").map(|v| v.as_str()).unwrap_or("").is_empty(),
+        port_explicit: s.get("port").map(|v| v.as_f64()).unwrap_or(0.0) > 0.0,
+        variant_fingerprints: s.get("variant_fingerprints")
+            .map(|v| v.as_str()).unwrap_or("")
+            .split(',').map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty()).collect(),
     }
 }
 
@@ -841,11 +1277,14 @@ pub fn alias_name(user_name: &str, outbound: &J) -> String {
 }
 
 pub struct UserLink {
+    pub inbound: J,
     pub outbound_id: String,
     pub inbound_name: String, // auth_user identity in sing-box
     pub uuid: String,
     pub remark: String,
     pub link: String,
+    pub sni: String,
+    pub fingerprint: String,
 }
 
 fn remark_for(template: &str, user: &str, outbound_name: &str) -> String {
@@ -853,21 +1292,22 @@ fn remark_for(template: &str, user: &str, outbound_name: &str) -> String {
     r.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect()
 }
 
-fn vless_link(p: &Params, uuid: &str, remark: &str) -> String {
+fn vless_link(p: &Params, uuid: &str, remark: &str,
+              sni: &str, fingerprint: &str) -> String {
     let flow = if p.flow.is_empty() { String::new() }
         else { format!("&flow={}", p.flow) };
     format!("vless://{uuid}@{}:{}?encryption=none{flow}&security=reality&sni={}&fp={}&pbk={}&sid={}&type=tcp#{remark}",
-            p.host, p.port, p.sni, p.fingerprint, p.public_key, p.short_id)
+            p.host, p.port, sni, fingerprint, p.public_key, p.short_id)
 }
 
-/// All links for a user: main link (assigned or active outbound)
-/// plus one alias link per extra outbound in user.sub_outbounds.
-/// Empty when Reality params are unknown.
+/// All links for a user: every enabled in-sub inbound x every
+/// outbound identity (main + aliases), Reality variant expansion
+/// on Reality inbounds. Empty when host unknown.
 pub fn user_links(root: &Path, user: &J) -> Vec<UserLink> {
     let p = effective_params(root);
     let uuid = user.get("uuid").map(|v| v.as_str()).unwrap_or("");
     let name = user.get("name").map(|v| v.as_str()).unwrap_or("user");
-    if uuid.is_empty() || p.host.is_empty() || p.port == 0 || p.public_key.is_empty() {
+    if uuid.is_empty() || p.host.is_empty() {
         return Vec::new();
     }
     let state = load(root);
@@ -878,44 +1318,124 @@ pub fn user_links(root: &Path, user: &J) -> Vec<UserLink> {
             assigned.to_string()
         } else { active_id(&state) }
     };
-    let main_name = find(&outs, &main_id)
-        .map(|o| o.get("name").map(|v| v.as_str()).unwrap_or("Direct").to_string())
-        .unwrap_or_else(|| "Direct".into());
-    let mut links = vec![UserLink {
-        outbound_id: main_id.clone(),
-        inbound_name: name.to_string(),
-        uuid: uuid.to_string(),
-        remark: remark_for(&p.remark_template, name, &main_name),
-        link: String::new(),
-    }];
-    let extra: Vec<String> = user.get("sub_outbounds")
-        .map(|v| v.as_arr().iter().map(|x| x.as_str().to_string()).collect())
-        .unwrap_or_default();
-    for id in extra {
+    // (outbound_id, auth_user, uuid, outbound_name)
+    let mut idents: Vec<(String, String, String, String)> = vec![(
+        main_id.clone(), name.to_string(), uuid.to_string(),
+        find(&outs, &main_id)
+            .map(|o| o.get("name").map(|v| v.as_str()).unwrap_or("Direct").to_string())
+            .unwrap_or_else(|| "Direct".into()),
+    )];
+    for id in user.get("sub_outbounds")
+        .map(|x| x.as_arr().iter().map(|i| i.as_str().to_string()).collect::<Vec<_>>())
+        .unwrap_or_default() {
         if id == main_id { continue; }
-        let Some(o) = find(&outs, &id) else { continue };
-        links.push(UserLink {
-            outbound_id: id.clone(),
-            inbound_name: alias_name(name, o),
-            uuid: alias_uuid(uuid, &id),
-            remark: remark_for(&p.remark_template, name,
-                               o.get("name").map(|v| v.as_str()).unwrap_or("")),
-            link: String::new(),
-        });
-    }
-    let multi = links.len() > 1;
-    for l in links.iter_mut() {
-        // Multi-link subs need distinguishable remarks.
-        if multi && !p.remark_template.contains("{outbound}") {
-            let oname = find(&outs, &l.outbound_id)
-                .map(|o| o.get("name").map(|v| v.as_str()).unwrap_or("").to_string())
-                .unwrap_or_default();
-            l.remark = format!("{}-{}", l.remark,
-                oname.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' })
-                    .collect::<String>());
+        if let Some(o) = find(&outs, &id) {
+            idents.push((id.clone(), alias_name(name, o),
+                alias_uuid(uuid, &id),
+                o.get("name").map(|v| v.as_str()).unwrap_or("").to_string()));
         }
-        l.link = vless_link(&p, &l.uuid, &l.remark);
     }
+    let inbound_state = crate::inbounds::load(root);
+    let mut inbounds: Vec<J> = crate::inbounds::list(&inbound_state)
+        .into_iter()
+        .filter(|i| i.get("enabled").map(|v| v.as_bool()).unwrap_or(false)
+            && i.get("in_sub").map(|v| v.as_bool()).unwrap_or(true)
+            && i.get("port").map(|v| v.as_f64()).unwrap_or(0.0) > 0.0)
+        .collect();
+    // Explicit sub-settings port/SNI override the primary inbound.
+    for i in inbounds.iter_mut() {
+        if i.get("primary").map(|v| v.as_bool()).unwrap_or(false) {
+            if p.port_explicit && p.port > 0 {
+                i.set("port", J::Num(p.port as f64));
+            }
+            if p.sni_explicit {
+                i.set("sni", J::s(&p.sni));
+            }
+            // Primary public key/short id fall back to reality.json
+            // when inbound state was migrated without them.
+            if i.get("public_key").map(|v| v.as_str()).unwrap_or("").is_empty() {
+                i.set("public_key", J::s(&p.public_key));
+            }
+            if i.get("short_id").map(|v| v.as_str()).unwrap_or("").is_empty() {
+                i.set("short_id", J::s(&p.short_id));
+            }
+        }
+    }
+    if inbounds.is_empty() { return Vec::new(); }
+    let clean = |s: &str| s.chars()
+        .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' })
+        .collect::<String>();
+    let mut links: Vec<UserLink> = Vec::new();
+    for inbound in &inbounds {
+        let protocol = inbound.get("protocol").map(|v| v.as_str()).unwrap_or("");
+        let inbound_name = inbound.get("name").map(|v| v.as_str()).unwrap_or("");
+        // Variant expansion only makes sense on Reality.
+        let (snis, fps): (Vec<String>, Vec<String>) =
+            if protocol == "vless-reality"
+                && (!p.variant_snis.is_empty() || !p.variant_fingerprints.is_empty()) {
+                (if p.variant_snis.is_empty() {
+                    vec![inbound.get("sni").map(|v| v.as_str())
+                        .unwrap_or("www.microsoft.com").to_string()]
+                 } else { p.variant_snis.clone() },
+                 if p.variant_fingerprints.is_empty() {
+                    vec![p.fingerprint.clone()]
+                 } else { p.variant_fingerprints.clone() })
+            } else {
+                (vec![String::new()], vec![p.fingerprint.clone()])
+            };
+        for (outbound_id, auth_name, id_uuid, outbound_name) in &idents {
+            for sni in &snis {
+                for fp in &fps {
+                    if links.len() >= 64 { break; }
+                    let mut remark = p.remark_template
+                        .replace("{user}", name)
+                        .replace("{outbound}", outbound_name)
+                        .replace("{inbound}", inbound_name);
+                    remark = clean(&remark);
+                    let default_sni = inbound.get("sni")
+                        .map(|v| v.as_str()).unwrap_or("");
+                    if !sni.is_empty() && sni != default_sni {
+                        remark = format!("{}-{}", remark,
+                            sni.split('.').next().unwrap_or("sni"));
+                    }
+                    if *fp != p.fingerprint {
+                        remark = format!("{remark}-{fp}");
+                    }
+                    links.push(UserLink {
+                        inbound: inbound.clone(),
+                        outbound_id: outbound_id.clone(),
+                        inbound_name: auth_name.clone(),
+                        uuid: id_uuid.clone(),
+                        remark,
+                        link: String::new(),
+                        sni: sni.clone(),
+                        fingerprint: fp.clone(),
+                    });
+                }
+            }
+        }
+    }
+    // Distinguishable remarks when template lacks placeholders.
+    if links.len() > 1 {
+        let outs_snapshot = outs.clone();
+        for l in links.iter_mut() {
+            if !p.remark_template.contains("{inbound}") && inbounds.len() > 1 {
+                let iname = l.inbound.get("name").map(|v| v.as_str()).unwrap_or("");
+                l.remark = format!("{}-{}", l.remark, clean(iname));
+            }
+            if !p.remark_template.contains("{outbound}") && idents.len() > 1 {
+                let oname = find(&outs_snapshot, &l.outbound_id)
+                    .map(|o| o.get("name").map(|v| v.as_str()).unwrap_or("").to_string())
+                    .unwrap_or_default();
+                l.remark = format!("{}-{}", l.remark, clean(&oname));
+            }
+        }
+    }
+    for l in links.iter_mut() {
+        l.link = crate::inbounds::link(&l.inbound, &p.host, &l.uuid,
+                                       &l.remark, &l.sni, &l.fingerprint);
+    }
+    links.retain(|l| !l.link.is_empty());
     links
 }
 
@@ -930,24 +1450,9 @@ pub fn sub_body(root: &Path, user: &J, format: &str) -> Option<String> {
     Some(match fmt.as_str() {
         "plain" => links.iter().map(|l| l.link.clone()).collect::<Vec<_>>().join("\n") + "\n",
         "singbox" => {
-            let outs: Vec<J> = links.iter().map(|l| {
-                let mut o = obj(vec![
-                    ("type", J::s("vless")), ("tag", J::s(&l.remark)),
-                    ("server", J::s(&p.host)), ("server_port", J::Num(p.port as f64)),
-                    ("uuid", J::s(&l.uuid)),
-                    ("tls", obj(vec![
-                        ("enabled", J::Bool(true)),
-                        ("server_name", J::s(&p.sni)),
-                        ("utls", obj(vec![("enabled", J::Bool(true)),
-                                          ("fingerprint", J::s(&p.fingerprint))])),
-                        ("reality", obj(vec![("enabled", J::Bool(true)),
-                                             ("public_key", J::s(&p.public_key)),
-                                             ("short_id", J::s(&p.short_id))])),
-                    ])),
-                ]);
-                if !p.flow.is_empty() { o.set("flow", J::s(&p.flow)); }
-                o
-            }).collect();
+            let outs: Vec<J> = links.iter().map(|l|
+                crate::inbounds::client_outbound(&l.inbound, &p.host,
+                    &l.uuid, &l.remark, &l.sni, &l.fingerprint)).collect();
             obj(vec![
                 ("log", obj(vec![("level", J::s("warn"))])),
                 ("inbounds", J::Arr(vec![obj(vec![
@@ -960,11 +1465,8 @@ pub fn sub_body(root: &Path, user: &J, format: &str) -> Option<String> {
         "clash" => {
             let mut y = String::from("mixed-port: 7890\nmode: rule\nproxies:\n");
             for l in &links {
-                y += &format!(
-                    "  - name: \"{}\"\n    type: vless\n    server: {}\n    port: {}\n    uuid: {}\n    network: tcp\n    tls: true\n    udp: true\n    flow: {}\n    servername: {}\n    client-fingerprint: {}\n    reality-opts:\n      public-key: {}\n      short-id: \"{}\"\n",
-                    l.remark, p.host, p.port, l.uuid,
-                    if p.flow.is_empty() { "xtls-rprx-vision" } else { &p.flow },
-                    p.sni, p.fingerprint, p.public_key, p.short_id);
+                y += &crate::inbounds::clash_proxy(&l.inbound, &p.host,
+                    &l.uuid, &l.remark, &l.sni, &l.fingerprint);
             }
             y += "proxy-groups:\n  - name: PROXY\n    type: select\n    proxies:\n";
             for l in &links { y += &format!("      - \"{}\"\n", l.remark); }
@@ -1064,10 +1566,11 @@ mod tests {
         let (deduped, remap) = dedupe_state(state);
         let ids: Vec<String> = list(&deduped).iter()
             .map(|o| o.get("id").unwrap().as_str().to_string()).collect();
-        assert_eq!(ids, vec!["direct", "panel-proxy", "warp-2", "tor", "ph"]);
+        // ps (any region) is NOT a duplicate of ph (DE) anymore:
+        // multi-instance, exact duplicates only.
+        assert_eq!(ids, vec!["direct", "panel-proxy", "warp-2", "tor", "ph", "ps"]);
         assert_eq!(active_id(&deduped), "panel-proxy");
         assert!(remap.contains(&("warp".into(), "warp-2".into())));
-        assert!(remap.contains(&("ps".into(), "ph".into())));
         // alias identity by id: same display name, different ids
         let a = mk("warp-2", "warp", "warp", "", 0.0, false, "x", "");
         let b = mk("warp-3", "warp", "warp", "", 0.0, false, "y", "");
@@ -1086,10 +1589,19 @@ mod tests {
         outs.push(tor);
         state.set("outbounds", J::Arr(outs));
         save(&root, &state);
+        // Same type + same region (empty) = exact duplicate.
         let e = api(&root, "POST", "/api/outbounds",
             r#"{"name":"tor2","type":"tor"}"#).unwrap_err();
         assert_eq!(e.0, 409);
         assert!(e.1.contains("duplicate"), "{}", e.1);
+        // Different exit country = distinct instance, allowed.
+        // Disabled so create does not start a real tor in tests.
+        let out = api(&root, "POST", "/api/outbounds",
+            r#"{"name":"Tor NL","type":"tor","region":"NL","enabled":false}"#)
+            .unwrap();
+        assert!(out.contains("\"id\":\"tor-nl\""), "{out}");
+        assert!(out.contains("\"port\":19210"), "{out}");
+        assert!(out.contains("\"control_port\":20210"), "{out}");
         std::env::remove_var("GAK_HOME");
     }
 
@@ -1126,6 +1638,104 @@ mod tests {
         assert!(sb.contains("\"reality\"") && sb.contains("cdn.example.com"));
         let clash = sub_body(&root, &user, "clash").unwrap();
         assert!(clash.contains("reality-opts") && clash.contains("GG-ali-WARP-DE"));
+        std::env::remove_var("GAK_HOME");
+    }
+
+    #[test]
+    fn instance_port_allocation() {
+        let mk = |id: &str, ty: &str, port: f64, region: &str| {
+            let mut o = blank_outbound(id, id, ty);
+            o.set("port", J::Num(port));
+            o.set("region", J::s(region));
+            o
+        };
+        // Legacy tor/psiphon keep ports; new instances get pool
+        // ports; a colliding legacy psiphon port is reallocated.
+        let mut outs = vec![
+            mk("direct", "direct", 0.0, ""),
+            mk("tor", "tor", 19050.0, "DE"),
+            mk("tor-nl", "tor", 0.0, "NL"),
+            mk("ph", "psiphon", 19081.0, "DE"),
+            mk("ps-us", "psiphon", 19081.0, "US"),
+        ];
+        assert!(assign_instance_ports(&mut outs));
+        let port = |id: &str| find(&outs, id).unwrap()
+            .get("port").unwrap().as_f64();
+        assert_eq!(port("tor"), 19050.0);
+        assert_eq!(find(&outs, "tor").unwrap()
+            .get("control_port").unwrap().as_f64(), 19051.0);
+        assert_eq!(port("tor-nl"), 19210.0);
+        assert_eq!(find(&outs, "tor-nl").unwrap()
+            .get("control_port").unwrap().as_f64(), 20210.0);
+        assert_eq!(port("ph"), 19081.0);
+        assert_eq!(port("ps-us"), 19310.0);
+        // Idempotent: second pass changes nothing.
+        assert!(!assign_instance_ports(&mut outs));
+        // Distinct regions are not duplicates; same region is.
+        assert_ne!(dup_key(&outs[1]), dup_key(&outs[2]));
+        assert_eq!(dup_key(&outs[3]),
+                   dup_key(&mk("x", "psiphon", 0.0, "de")));
+    }
+
+    #[test]
+    fn routing_rules_crud_and_validation() {
+        let root = tmp_root("routes");
+        let out = routes_api(&root, "POST", "/api/routes",
+            r#"{"match_type":"domain_suffix","value":".Example.COM","outbound_id":"direct"}"#)
+            .unwrap();
+        assert!(out.contains("\"value\":\"example.com\""), "{out}");
+        routes_api(&root, "POST", "/api/routes",
+            r#"{"match_type":"ip_cidr","value":"203.0.113.0/24","outbound_id":"blocked"}"#)
+            .unwrap();
+        routes_api(&root, "POST", "/api/routes",
+            r#"{"match_type":"port","value":"8000:9000","outbound_id":"direct"}"#)
+            .unwrap();
+        assert_eq!(load_rules(&root).len(), 3);
+        // move first down, toggle, delete
+        let id0 = load_rules(&root)[0].get("id").unwrap().as_str().to_string();
+        routes_api(&root, "POST", "/api/routes/move",
+            &format!(r#"{{"id":"{id0}","dir":1}}"#)).unwrap();
+        assert_eq!(load_rules(&root)[1].get("id").unwrap().as_str(), id0);
+        routes_api(&root, "POST", "/api/routes/toggle",
+            &format!(r#"{{"id":"{id0}","enabled":false}}"#)).unwrap();
+        assert!(!load_rules(&root)[1].get("enabled").unwrap().as_bool());
+        routes_api(&root, "POST", "/api/routes/delete",
+            &format!(r#"{{"id":"{id0}"}}"#)).unwrap();
+        assert_eq!(load_rules(&root).len(), 2);
+        // validation
+        for bad in [
+            r#"{"match_type":"domain_suffix","value":"nodot","outbound_id":"direct"}"#,
+            r#"{"match_type":"ip_cidr","value":"203.0.113.0/33","outbound_id":"direct"}"#,
+            r#"{"match_type":"port","value":"9000:8000","outbound_id":"direct"}"#,
+            r#"{"match_type":"domain_keyword","value":"x","outbound_id":"nope"}"#,
+        ] {
+            assert!(routes_api(&root, "POST", "/api/routes", bad).is_err(), "{bad}");
+        }
+        std::env::remove_var("GAK_HOME");
+    }
+
+    #[test]
+    fn sub_variant_links() {
+        let root = tmp_root("variants");
+        let base = panel_log::base_dir(&root);
+        std::fs::create_dir_all(base.join("etc")).unwrap();
+        std::fs::write(base.join("etc/reality.json"),
+            r#"{"host":"node.example.com","port":28443,"sni":"www.microsoft.com","public_key":"PBK","short_id":"ab12"}"#).unwrap();
+        sub_settings_api(&root, "POST",
+            r#"{"variant_snis":"www.microsoft.com,www.apple.com","variant_fingerprints":"chrome,firefox"}"#)
+            .unwrap();
+        let user = obj(vec![("name", J::s("ali")),
+            ("uuid", J::s("bbbbbbbb-2222-4222-8222-222222222222"))]);
+        let links = user_links(&root, &user);
+        assert_eq!(links.len(), 4);
+        // Same identity for every variant; distinct sni/fp pairs.
+        assert!(links.iter().all(|l| l.uuid == links[0].uuid
+            && l.inbound_name == "ali"));
+        let pairs: Vec<String> = links.iter()
+            .map(|l| format!("{}|{}", l.sni, l.fingerprint)).collect();
+        assert!(pairs.contains(&"www.apple.com|firefox".to_string()));
+        assert!(links.iter().any(|l| l.link.contains("sni=www.apple.com")
+            && l.link.contains("fp=firefox")));
         std::env::remove_var("GAK_HOME");
     }
 }

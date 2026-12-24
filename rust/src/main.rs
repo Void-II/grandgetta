@@ -35,6 +35,7 @@ mod storage;
 mod panel_log;
 mod outbounds;
 mod exitsvc;
+mod inbounds;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -44,7 +45,7 @@ use std::time::{Duration, Instant};
 
 /// Public release version. Cargo.toml carries the SemVer core
 /// (1.0.9); the public four-part version lives here and in VERSION.
-pub(crate) const VERSION: &str = "1.1.3";
+pub(crate) const VERSION: &str = "1.2.0";
 static START: OnceLock<Instant> = OnceLock::new();
 static MEM_TOTAL_KB: OnceLock<u64> = OnceLock::new();
 /// Exact live stats from /proc: process RSS, CPU ticks, system memory, load.
@@ -2592,6 +2593,8 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
             }
         }
     } else if path == "/api/outbounds" || path.starts_with("/api/outbounds/")
+        || path == "/api/routes" || path.starts_with("/api/routes/")
+        || path == "/api/inbounds" || path.starts_with("/api/inbounds/")
         || path == "/api/sub-settings" || path == "/api/logs"
         || path == "/api/traffic" {
         if method == "POST" && !json_content_type(req) {
@@ -2600,7 +2603,11 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
         } else {
             let target = req.split_whitespace().nth(1).unwrap_or(path);
             let query = target.split('?').nth(1).unwrap_or("");
-            let result = if path.starts_with("/api/outbounds") {
+            let result = if path.starts_with("/api/inbounds") {
+                inbounds::api(root, method, path, body)
+            } else if path.starts_with("/api/routes") {
+                outbounds::routes_api(root, method, path, body)
+            } else if path.starts_with("/api/outbounds") {
                 outbounds::api(root, method, path, body)
             } else if path == "/api/sub-settings" {
                 outbounds::sub_settings_api(root, method, body)

@@ -38,6 +38,10 @@ html[dir="ltr"] .bar-val{text-align:right}</style>
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-home"/></svg>
 <span data-i18n="Residential IP">Residential IP</span>
 </button>
+<button class="nav-item" data-page="inbounds">
+<svg class="ic" aria-hidden="true" focusable="false"><use href="#i-route"/></svg>
+<span data-i18n="Inbounds">Inbounds</span><span class="badge num" id="badge-inbounds"></span>
+</button>
 <button class="nav-item" data-page="outbounds">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-waypoints"/></svg>
 <span data-i18n="Outbounds">Outbounds</span>
@@ -226,7 +230,8 @@ stroke-dasharray="351.86" stroke-dashoffset="351.86"/>
 <h1 data-i18n="Routes">Routes</h1>
 <p data-i18n="15 ready-made subscription configs; if one doesn't work on a network, try another.">15 ready-made subscription configs; if one doesn't work on a network, try another.</p>
 </div>
-<div class="card">
+<div id="routes-rules-slot"></div>
+<div class="card" id="routes-legacy-card">
 <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
 <div class="search">
 <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-search"/></svg>
@@ -249,6 +254,13 @@ stroke-dasharray="351.86" stroke-dashoffset="351.86"/>
 <p data-i18n="Exit via VPNGate volunteers; these are real people's home computers, so don't use it for sensitive work.">Exit via VPNGate volunteers; these are real people's home computers, so don't use it for sensitive work.</p>
 </div>
 <div id="vpngate-slot"><div class="card slot-note" data-i18n="Loading residential IP module…">Loading residential IP module…</div></div>
+</section>
+<section class="page" id="page-inbounds">
+<div class="page-head">
+<h1 data-i18n="Inbounds">Inbounds</h1>
+<p data-i18n="One inbound per Altare allocation port. All users sync into every enabled inbound; subscriptions carry one link per inbound x outbound.">One inbound per Altare allocation port. All users sync into every enabled inbound; subscriptions carry one link per inbound x outbound.</p>
+</div>
+<div id="inbounds-slot"><div class="card slot-note" data-i18n="Loading inbounds…">Loading inbounds…</div></div>
 </section>
 <section class="page" id="page-outbounds">
 <div class="page-head">

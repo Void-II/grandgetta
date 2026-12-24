@@ -326,3 +326,52 @@ config editing:
   button rotates to fresh circuits (NEWNYM) without a restart.
   Client DNS is hijacked to encrypted DNS (DoH) in sing-box so
   lookups never time out inside UDP-less exits like Tor/Psiphon.
+- **Multiple Tor / Psiphon outbounds** (v1.2.0): one instance per
+  exit country/region — e.g. Tor DE + Tor NL + Psiphon DE +
+  Psiphon US at the same time. Each instance is its own process
+  with its own loopback SOCKS port (allocated and persisted by
+  the panel; the first Tor/Psiphon keep 19050/19081), data
+  directory, config, log file (`logs/tor-<id>.log`,
+  `logs/psiphon-<id>.log`, shown in the Logs page) and, for Tor,
+  control port (New circuit acts per instance). Exact duplicates
+  (same type + same region) are rejected. Each extra instance
+  costs RAM and its own bootstrap time on the sandbox.
+- **Routing rules** (Routes tab in sandbox mode): match by
+  domain suffix, domain keyword, IP CIDR or port/range and send
+  matching traffic to a chosen outbound (or Block). Rules run in
+  list order **before** per-user outbound assignment, so a rule
+  overrides the user's assigned exit for matching traffic;
+  everything else keeps the per-user assignment, then the active
+  outbound. A rule whose outbound is deleted/disabled/unhealthy
+  blocks matching traffic (fail-closed) and logs the reason.
+  Outside sandbox mode the Routes tab keeps the upstream
+  15-configs list (that profile needs 15 real servers; a sandbox
+  is one server/one allocation port, so it cannot run there).
+- **Sub link variants**: subscription settings accept variant
+  SNI and fingerprint lists; each outbound link is then emitted
+  in every SNI×fingerprint combination over the same Reality
+  inbound — 15-configs-style variety on one server.
+
+### Multiple inbounds (v1.2.0)
+
+Altare lets you add many allocation ports. For each extra port,
+add an inbound in the panel **Inbounds** tab with that exact
+port: VLESS Reality+Vision (own keypair, SNI/dest choice), VLESS
+WS+TLS, VLESS gRPC+TLS, Trojan+TLS, Shadowsocks 2022, AnyTLS,
+Hysteria2 (UDP), TUIC (UDP). The original Reality inbound
+migrates as the primary inbound, unchanged. All users (including
+outbound aliases) sync into every enabled inbound; routing
+rules, outbound assignment and traffic counting work the same on
+every inbound. Subscriptions carry one link per inbound x
+outbound identity; per-inbound "in sub" toggle limits explosion,
+and the remark template supports `{inbound}`.
+
+TLS inbounds use a self-signed certificate, so links carry
+`insecure=1` / `allowInsecure=1` and rows are labeled
+self-signed. Hysteria2/TUIC need a UDP allocation port: the
+panel shows only local "listening" status and labels them
+"needs UDP allocation — test from client"; if Altare forwards
+TCP only they will not connect, and that client test is how you
+find out. The same port number may host one TCP and one UDP
+inbound. Duplicate/reserved ports are rejected and sing-box
+check runs before apply.

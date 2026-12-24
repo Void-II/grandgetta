@@ -13,6 +13,15 @@ static LOG_LOCK: Mutex<()> = Mutex::new(());
 const MAX_BYTES: u64 = 1024 * 1024;
 
 pub fn base_dir(root: &Path) -> PathBuf {
+    // Panel root is <home>/ui in every install; prefer the parent
+    // so a stray GAK_HOME cannot redirect state elsewhere.
+    if root.file_name().map(|n| n == "ui").unwrap_or(false) {
+        if let Some(parent) = root.parent() {
+            if !parent.as_os_str().is_empty() {
+                return parent.to_path_buf();
+            }
+        }
+    }
     if let Ok(p) = std::env::var("GAK_HOME") {
         if !p.is_empty() { return PathBuf::from(p); }
     }
@@ -78,8 +87,9 @@ fn tail_lines(path: &Path, limit: usize) -> Vec<String> {
     lines[start..].iter().map(|s| s.to_string()).collect()
 }
 
-/// GET /api/logs?limit=200&source=panel|singbox|psiphon|tor|panel-service
-/// Returns newest-last lines plus the list of available sources.
+/// GET /api/logs?limit=200&source=panel|singbox|psiphon|tor|...
+/// Returns newest-last lines plus the list of available sources
+/// (discovered from logs/*.log, incl. per-instance exit logs).
 pub fn api(root: &Path, query: &str) -> Result<String, (u16, String)> {
     let mut limit = 200usize;
     let mut source = "panel".to_string();
@@ -93,27 +103,48 @@ pub fn api(root: &Path, query: &str) -> Result<String, (u16, String)> {
         }
     }
     let dir = log_dir(root);
+    // Sources are discovered from logs/*.log so per-instance
+    // Tor/Psiphon logs (tor-tor-nl, psiphon-ps-us, ...) appear
+    // automatically. Names are slug-only (no path traversal).
+    if source.is_empty() || source.len() > 64
+        || !source.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err((400, format!("unknown log source: {source}")));
+    }
     let file = match source.as_str() {
         "panel" => dir.join("panel-events.log"),
-        "singbox" => dir.join("singbox.log"),
-        "psiphon" => dir.join("psiphon.log"),
-        "tor" => dir.join("tor.log"),
         "panel-service" => dir.join("panel.log"),
-        other => return Err((400, format!("unknown log source: {other}"))),
+        other => dir.join(format!("{other}.log")),
     };
-    let mut sources = Vec::new();
-    for name in ["panel", "singbox", "psiphon", "tor", "panel-service"] {
-        let f = match name {
+    if source != "panel" && !file.exists() {
+        return Err((400, format!("unknown log source: {source}")));
+    }
+    let mut names: Vec<String> = vec!["panel".into()];
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let fname = e.file_name().to_string_lossy().to_string();
+            if let Some(stem) = fname.strip_suffix(".log") {
+                let name = match stem {
+                    "panel-events" => continue,
+                    "panel" => "panel-service".to_string(),
+                    other => other.to_string(),
+                };
+                if !names.contains(&name) { names.push(name); }
+            }
+        }
+    }
+    names.sort();
+    let sources: Vec<J> = names.iter().map(|name| {
+        let f = match name.as_str() {
             "panel" => dir.join("panel-events.log"),
             "panel-service" => dir.join("panel.log"),
             n => dir.join(format!("{n}.log")),
         };
-        sources.push(obj(vec![
+        obj(vec![
             ("name", J::s(name)),
             ("exists", J::Bool(f.exists())),
             ("bytes", J::Num(std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0) as f64)),
-        ]));
-    }
+        ])
+    }).collect();
     // Include the rotated backup head when asking for many lines.
     let mut lines = Vec::new();
     if source == "panel" && limit > 200 {

@@ -481,6 +481,23 @@ ensure_tor() {
   fi
 }
 
+# openssl: self-signed certs for TLS inbounds (WS/gRPC/Trojan/
+# AnyTLS/Hysteria2/TUIC). Usually already on Ubuntu.
+ensure_openssl() {
+  command -v openssl >/dev/null 2>&1 && return 0
+  [ "${GAK_NO_PKG_INSTALL:-0}" = 1 ] && return 0
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -qq >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssl >/dev/null 2>&1 \
+      && echo "openssl installed" \
+      || echo "openssl install failed — TLS inbounds need it (apt-get install -y openssl)" >&2
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y openssl >/dev/null 2>&1 || echo "openssl install failed — TLS inbounds need it" >&2
+  elif command -v apk >/dev/null 2>&1; then
+    apk add --no-cache openssl >/dev/null 2>&1 || echo "openssl install failed — TLS inbounds need it" >&2
+  fi
+}
+
 install_user() {
   init
   local panel_file
@@ -512,6 +529,7 @@ EOF
   setup_singbox
   if [ "${GAK_SANDBOX:-0}" = 1 ] || [ -n "${GG_PORT:-${GAK_ALLOCATED_PORT:-}}" ]; then
     ensure_tor
+    ensure_openssl
     setup_psiphon
   fi
   local port="${GAK_PANEL_PORT:-12053}" workers="${GAK_WORKERS:-1}" bind="${GAK_PANEL_BIND:-127.0.0.1}" token="${GAK_PANEL_TOKEN:-}"

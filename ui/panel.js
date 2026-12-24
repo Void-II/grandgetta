@@ -573,6 +573,7 @@ const PAGE_META = {
   routes:   ["Routes", "15 subscription configs"],
   vpngate:  ["Residential IP", "Residential VPNGate exit"],
   proxy:    ["Proxy", "MTProto and SOCKS"],
+  inbounds: ["Inbounds", "Allocation ports and protocols"],
   outbounds:["Outbounds", "Exits, per-user routing, subscription"],
   logs:     ["Logs", "Panel and service logs"],
   ads:      ["Ads", "Subscription page revenue"],
@@ -585,6 +586,8 @@ function showPage(id) {
   $$("#side-nav .nav-item, #bottom-nav button").forEach((b) =>
     b.classList.toggle("active", b.dataset.page === id));
   if (id === "outbounds") { loadOutbounds(); loadSubSettings(); }
+  if (id === "routes") loadRoutesPage();
+  if (id === "inbounds") loadInbounds();
   if (id === "logs") loadLogs();
   $("#top-title").textContent = t(PAGE_META[id][0]);
   $("#top-crumb").textContent = t(PAGE_META[id][1]);
@@ -974,6 +977,115 @@ function renderRoutes() {
 }
 $("#route-search").addEventListener("input", renderRoutes);
 
+/* Sandbox Routes tab = real routing rules (domain/IP/port ->
+   outbound). Non-sandbox keeps the 15-configs list above. */
+let routesState = null;
+async function loadRoutesPage() {
+  try {
+    routesState = await request("/api/routes");
+  } catch (e) { routesState = null; }
+  const slot = byId("routes-rules-slot");
+  const legacy = byId("routes-legacy-card");
+  if (!slot) return;
+  if (!routesState || !routesState.sandbox) {
+    slot.replaceChildren();
+    if (legacy) legacy.hidden = false;
+    return;
+  }
+  if (legacy) legacy.hidden = true;
+  const badge = byId("badge-routes");
+  if (badge) badge.textContent = routesState.rules.length
+    ? faNum(routesState.rules.length) : "";
+  renderRouteRules();
+}
+function renderRouteRules() {
+  const slot = byId("routes-rules-slot");
+  if (!slot || !routesState) return;
+  const box = element("section", "", "card");
+  box.append(element("h2", t("Routing rules")));
+  box.append(element("p", t(
+    "Rules run in order, before per-user outbound assignment: matching traffic goes to the rule outbound (whoever the user is), everything else keeps the user's assigned/active outbound. A rule pointing at a disabled, unhealthy or deleted outbound BLOCKS matching traffic (fail-closed), never direct."),
+    "hint"));
+  const obName = (id) => {
+    if (id === "blocked") return t("Block");
+    const o = (routesState.outbounds || []).find((x) => x.id === id);
+    return o ? o.name + " (" + o.type + ")" : id + " (" + t("deleted") + ")";
+  };
+  const list = element("div", "");
+  (routesState.rules || []).forEach((r, i) => {
+    const row = element("div", "", "switch-row");
+    const info = element("div", "", "switch-text");
+    info.append(
+      element("b", (i + 1) + ". " + (r.name || r.value) +
+        (r.enabled ? "" : " — " + t("disabled"))),
+      element("span", r.match_type + " " + r.value + " → " + obName(r.outbound_id)));
+    const actions = element("div", "", "row-actions");
+    const mkBtn = (label, fn, cls) => {
+      const b = element("button", label, cls || "btn btn-ghost btn-sm");
+      b.type = "button";
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        try { routesState = await fn(); renderRouteRules(); }
+        catch (e) { toast(e.message, true); }
+        finally { b.disabled = false; }
+      });
+      return b;
+    };
+    actions.append(
+      mkBtn("↑", () => obPost("/api/routes/move", { id: r.id, dir: -1 })),
+      mkBtn("↓", () => obPost("/api/routes/move", { id: r.id, dir: 1 })),
+      mkBtn(r.enabled ? t("Disable") : t("Enable"),
+        () => obPost("/api/routes/toggle", { id: r.id, enabled: !r.enabled })),
+      mkBtn(t("Delete"), async () => {
+        if (!confirm(tf("Delete rule “{0}”?", r.name || r.value))) return routesState;
+        return obPost("/api/routes/delete", { id: r.id });
+      }, "btn btn-danger btn-sm"));
+    row.append(info, actions);
+    list.append(row);
+  });
+  if (!(routesState.rules || []).length) {
+    list.append(element("p", t("No routing rules yet. Add one below — e.g. domain_suffix example.com → Tor NL."), "hint"));
+  }
+  box.append(list);
+  box.append(element("h3", t("Add rule")));
+  const mtSel = document.createElement("select");
+  [["domain_suffix", "Domain suffix (example.com)"],
+   ["domain_keyword", "Domain keyword"],
+   ["ip_cidr", "IP CIDR (203.0.113.0/24)"],
+   ["port", "Port (443 or 8000:9000)"]].forEach(([v, n]) => {
+    const o = element("option", t(n)); o.value = v; mtSel.append(o);
+  });
+  const val = document.createElement("input");
+  val.placeholder = "example.com"; val.dir = "ltr";
+  const obSel = document.createElement("select");
+  (routesState.outbounds || []).forEach((o) => {
+    const opt = element("option", o.name + " (" + o.type + ")" +
+      (o.enabled && o.healthy ? "" : " — " + t("unhealthy/disabled")));
+    opt.value = o.id; obSel.append(opt);
+  });
+  const blockOpt = element("option", t("Block")); blockOpt.value = "blocked";
+  obSel.append(blockOpt);
+  const grid = element("div", "", "form-grid");
+  grid.append(obField(t("Match"), mtSel), obField(t("Value"), val),
+              obField(t("Outbound"), obSel));
+  const add = element("button", t("Add rule"), "btn btn-primary");
+  add.type = "button";
+  add.addEventListener("click", async () => {
+    add.disabled = true;
+    try {
+      routesState = await obPost("/api/routes", {
+        match_type: mtSel.value, value: val.value.trim(),
+        outbound_id: obSel.value,
+      });
+      toast(t("Rule saved."));
+      renderRouteRules();
+    } catch (e) { toast(e.message, true); }
+    finally { add.disabled = false; }
+  });
+  box.append(grid, add);
+  slot.replaceChildren(box);
+}
+
 /* ================= render: settings & specs ================= */
 const SETTING_DEFS = [
   ["registration_open", "Open registration", "New users create subscriptions without an invite"],
@@ -1099,6 +1211,102 @@ loadAll();
 const dashboard = document.querySelector("[data-dashboard]");
 const byId = (id) => document.getElementById(id);
 const number = { format: (v) => new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 }).format(v) };
+
+/* ================= inbounds (sandbox multi-port) ================= */
+let inboundState = { inbounds: [], sandbox: false };
+const IN_PROTOCOLS = [
+  ["vless-reality", "VLESS Reality+Vision"], ["vless-ws", "VLESS WS+TLS"],
+  ["vless-grpc", "VLESS gRPC+TLS"], ["trojan", "Trojan+TLS"],
+  ["shadowsocks", "Shadowsocks 2022"], ["anytls", "AnyTLS"],
+  ["hysteria2", "Hysteria2 (UDP)"], ["tuic", "TUIC (UDP)"],
+];
+async function loadInbounds() {
+  try {
+    inboundState = await request("/api/inbounds");
+    renderInbounds();
+  } catch (e) { toast(e.message || t("Loading inbounds failed."), true); }
+}
+function renderInbounds() {
+  const slot = byId("inbounds-slot");
+  if (!slot) return;
+  const badge = byId("badge-inbounds");
+  if (badge) badge.textContent = faNum((inboundState.inbounds || []).length);
+  const box = element("section", "", "card");
+  box.append(element("h2", t("Inbounds")));
+  box.append(element("p", t(
+    "Add an allocation port in Altare first, then add an inbound here with that exact port. "
+    + "TLS inbounds use a self-signed certificate (links carry insecure=1). "
+    + "Hysteria2/TUIC need a UDP allocation — 'listening' only means the local socket is up; "
+    + "if UDP is not forwarded they simply will not connect from clients. Test from a client to find out."),
+    "hint"));
+  if (!inboundState.sandbox) {
+    box.append(element("p", t("Inbounds are managed in sandbox mode; this install uses the engine inbounds."), "hint"));
+  }
+  const protoName = (p) => (IN_PROTOCOLS.find(([v]) => v === p) || [p, p])[1];
+  (inboundState.inbounds || []).forEach((ib) => {
+    const row = element("div", "", "switch-row");
+    const info = element("div", "", "switch-text");
+    const tags = [
+      protoName(ib.protocol), ":" + faNum(ib.port),
+      ib.primary ? t("primary") : "",
+      ib.udp ? t("needs UDP allocation — test from client") : "TCP",
+      ib.self_signed ? t("self-signed cert") : "",
+      ib.enabled ? (ib.listening ? t("listening") : t("not listening")) : t("disabled"),
+      ib.in_sub ? t("in sub") : t("not in sub"),
+      ib.sni || "",
+    ].filter(Boolean).join(" · ");
+    info.append(element("strong", ib.name), element("small", tags));
+    const actions = element("div", "", "row-actions");
+    const mkBtn = (label, fn) => {
+      const b = element("button", label, "btn small ghost");
+      b.type = "button";
+      b.addEventListener("click", async () => {
+        try { inboundState = await fn(); renderInbounds(); }
+        catch (e) { toast(e.message, true); }
+      });
+      return b;
+    };
+    actions.append(mkBtn(ib.enabled ? t("Disable") : t("Enable"),
+      () => obPost("/api/inbounds/toggle", { id: ib.id, enabled: !ib.enabled })));
+    actions.append(mkBtn(ib.in_sub ? t("Hide from sub") : t("Show in sub"),
+      () => obPost("/api/inbounds", { ...ib, in_sub: !ib.in_sub })));
+    if (!ib.primary) {
+      actions.append(mkBtn(t("Delete"), () => {
+        if (!confirm(tf("Delete inbound {0}?", ib.name))) return inboundState;
+        return obPost("/api/inbounds/delete", { id: ib.id });
+      }));
+    }
+    row.append(info, actions);
+    box.append(row);
+  });
+  // add form
+  const form = element("div", "", "form-grid");
+  const nameIn = element("input"); nameIn.placeholder = t("Name, e.g. Hy2");
+  const protoSel = element("select");
+  IN_PROTOCOLS.forEach(([v, label]) => {
+    const opt = element("option", t(label)); opt.value = v; protoSel.append(opt);
+  });
+  const portIn = element("input"); portIn.type = "number";
+  portIn.placeholder = t("Allocation port");
+  const sniIn = element("input"); sniIn.placeholder = "www.microsoft.com";
+  const addBtn = element("button", t("Add inbound"), "btn primary");
+  addBtn.type = "button";
+  addBtn.addEventListener("click", async () => {
+    try {
+      inboundState = await obPost("/api/inbounds", {
+        name: nameIn.value.trim(), protocol: protoSel.value,
+        port: Number(portIn.value), sni: sniIn.value.trim(),
+      });
+      renderInbounds();
+      toast(t("Inbound added — test its link from a client."));
+    } catch (e) { toast(e.message, true); }
+  });
+  form.append(obField(t("Name"), nameIn), obField(t("Protocol"), protoSel),
+    obField(t("Port"), portIn), obField(t("SNI / dest"), sniIn), addBtn);
+  box.append(form);
+  slot.replaceChildren(box);
+}
+
 function element(tag, value, className) { const n=document.createElement(tag); n.textContent=value; if(className)n.className=className; return n; }
 async function request(path){ const r=await GGSession.request(path,{cache:"no-store",timeoutMs:8000},t("Enter the panel token")); if(!r.ok)throw new Error(String(r.status)); return r.json(); }
 // --- VPNGate residential exit (automatic, in-panel) ---
@@ -1751,7 +1959,7 @@ function renderOutbounds() {
     obField(t("WireGuard config (WARP/Firefox/WireGuard)"), wg),
   );
   const hint = element("p", t(
-    "Psiphon: binary downloads automatically, region selectable, tunnel health is a real SOCKS CONNECT. Tor: auto-installed via apt when missing (exit country selectable — pinning a country is the biggest Tor slowdown; empty region = fastest. Use New circuit to rotate a slow circuit). WARP: Auto-register or paste a WireGuard config — location is automatic (nearest Cloudflare PoP, not selectable); use Psiphon region / Tor country / SOCKS / HTTP for location choice. Saving a Tor/Psiphon outbound starts it; Psiphon bootstrap can take up to ~3 min."), "hint");
+    "Psiphon: binary downloads automatically, region selectable, tunnel health is a real SOCKS CONNECT. Tor: auto-installed via apt when missing (exit country selectable — pinning a country is the biggest Tor slowdown; empty region = fastest. Use New circuit to rotate a slow circuit). WARP: Auto-register or paste a WireGuard config — location is automatic (nearest Cloudflare PoP, not selectable); use Psiphon region / Tor country / SOCKS / HTTP for location choice. Saving a Tor/Psiphon outbound starts it; Psiphon bootstrap can take up to ~3 min. Multiple Tor/Psiphon outbounds are allowed — one per exit country/region (Tor DE + Tor NL + Psiphon US…), each its own process with its own port; each extra instance costs RAM and bootstrap time on the sandbox."), "hint");
   const actions = element("div", "", "row");
   const save = element("button", t("Save outbound"), "btn btn-primary");
   save.type = "button";
@@ -1859,7 +2067,14 @@ function renderSubSettings(s) {
     obField(t("Remark template {user} {outbound}"),
       mkInput("sub-remark", s.remark_template || "Grandgetta-{user}")),
     obField(t("Subscription format"), fmtSel),
+    obField(t("Variant SNIs (comma list, optional)"),
+      mkInput("sub-variant-snis", s.variant_snis || "", "www.microsoft.com,www.apple.com")),
+    obField(t("Variant fingerprints (comma list, optional)"),
+      mkInput("sub-variant-fps", s.variant_fingerprints || "", "chrome,firefox")),
   );
+  const variantHint = element("p", t(
+    "Variants add extra links per outbound with alternate SNI/fingerprint over the same Reality inbound (15-configs-style variety on one server). Empty = one link per outbound."),
+    "hint");
   const save = element("button", t("Save subscription settings"), "btn btn-primary");
   save.type = "button";
   save.addEventListener("click", async () => {
@@ -1873,13 +2088,15 @@ function renderSubSettings(s) {
         flow: flowSel.value,
         remark_template: f["sub-remark"].value.trim(),
         format: fmtSel.value,
+        variant_snis: f["sub-variant-snis"].value.trim(),
+        variant_fingerprints: f["sub-variant-fps"].value.trim(),
       });
       toast(t("Subscription settings saved."));
       renderSubSettings(r);
     } catch (e) { toast(e.message, true); }
     finally { save.disabled = false; }
   });
-  box.append(grid, save);
+  box.append(grid, variantHint, save);
   slot.replaceChildren(box);
 }
 function subSettingsSection() { if (byId("sub-settings-slot")) loadSubSettings(); }

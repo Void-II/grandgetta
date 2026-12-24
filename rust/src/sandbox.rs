@@ -274,6 +274,29 @@ fn target_tag(outs: &[J], id: &str) -> String {
 /// sing-box config. `clash` = (port, secret) to inject, or None.
 /// Returns (new_config, new_managed_state, active_label).
 pub fn merge_config(cfg: &J, users: &[J], ob_state: &J,
+                    managed: &J, now: u64, clash: Option<(u16, &str)>) -> Result<(J, J, String), String> {
+    merge_config_rules(cfg, users, ob_state, &[], managed, now, clash)
+}
+
+/// merge_config + panel routing rules (Routes tab). Rule order:
+/// DNS hijack, routing rules, per-user auth_user, manual rules,
+/// route.final. A routing rule therefore overrides the user's
+/// assigned outbound for matching traffic; each rule is emitted
+/// per inbound identity (auth_user) so traffic attribution by
+/// rule string keeps working.
+pub fn merge_config_rules(cfg: &J, users: &[J], ob_state: &J,
+                    route_rules: &[J],
+                    managed: &J, now: u64, clash: Option<(u16, &str)>)
+    -> Result<(J, J, String), String> {
+    merge_config_full(None, cfg, users, ob_state, route_rules, &[],
+                      managed, now, clash)
+}
+
+/// Full merge incl. panel inbounds: every identity syncs into
+/// every enabled inbound; manual inbounds and manual users on
+/// the primary are preserved; disabled inbounds are omitted.
+pub fn merge_config_full(root: Option<&Path>, cfg: &J, users: &[J],
+                    ob_state: &J, route_rules: &[J], inbounds: &[J],
                     managed: &J, now: u64, clash: Option<(u16, &str)>)
     -> Result<(J, J, String), String> {
     let mut cfg = cfg.clone();
@@ -293,10 +316,11 @@ pub fn merge_config(cfg: &J, users: &[J], ob_state: &J,
     let managed_uuids: Vec<String> = managed.get("managed_uuids")
         .map(|v| v.as_arr().iter().map(|x| x.as_str().to_string()).collect())
         .unwrap_or_default();
-    {
-        let inbounds = cfg.get_mut("inbounds")
+    if inbounds.is_empty() {
+        // Legacy single-inbound merge (tests / no inbound state).
+        let inbounds_arr = cfg.get_mut("inbounds")
             .ok_or("sing-box config has no inbounds")?;
-        let inbound = match inbounds {
+        let inbound = match inbounds_arr {
             J::Arr(a) => a.iter_mut()
                 .find(|i| i.get("type").map(|v| v.as_str()) == Some("vless"))
                 .ok_or("sing-box config has no VLESS inbound")?,
@@ -318,6 +342,50 @@ pub fn merge_config(cfg: &J, users: &[J], ob_state: &J,
             ]));
         }
         inbound.set("users", J::Arr(merged));
+    } else {
+        let root = root.ok_or("inbound merge needs panel root")?;
+        let managed_tags: Vec<String> = inbounds.iter()
+            .map(|i| crate::inbounds::tag(i)).collect();
+        let existing: Vec<J> = cfg.get("inbounds")
+            .map(|v| v.as_arr().to_vec()).unwrap_or_default();
+        // Manual users live on the primary Reality inbound.
+        let manual_users: Vec<J> = existing.iter()
+            .find(|i| i.get("tag").map(|t| t.as_str()) == Some("reality-in")
+                || i.get("type").map(|t| t.as_str()) == Some("vless"))
+            .and_then(|i| i.get("users").map(|v| v.as_arr().to_vec()))
+            .unwrap_or_default()
+            .into_iter().filter(|u| {
+                let uuid = u.get("uuid").map(|v| v.as_str()).unwrap_or("");
+                let name = u.get("name").map(|v| v.as_str()).unwrap_or("");
+                !managed_uuids.iter().any(|m| m == uuid)
+                    && !panel_uuids.contains(&uuid)
+                    && !panel_names.contains(&name)
+            }).collect();
+        let mut new_inbounds: Vec<J> = existing.into_iter()
+            .filter(|i| !managed_tags.contains(
+                &i.get("tag").map(|t| t.as_str()).unwrap_or("").to_string()))
+            .collect();
+        for inbound in inbounds {
+            if !inbound.get("enabled").map(|v| v.as_bool()).unwrap_or(false) {
+                continue;
+            }
+            if inbound.get("port").map(|v| v.as_f64()).unwrap_or(0.0) < 1.0 {
+                return Err(format!("inbound '{}' has no port",
+                    inbound.get("name").map(|v| v.as_str()).unwrap_or("")));
+            }
+            let manual = if inbound.get("primary")
+                .map(|v| v.as_bool()).unwrap_or(false) {
+                manual_users.as_slice()
+            } else { &[] };
+            new_inbounds.push(crate::inbounds::inbound_json(
+                root, inbound, &idents, manual).map_err(|e| format!(
+                "inbound '{}': {e}",
+                inbound.get("name").map(|v| v.as_str()).unwrap_or("")))?);
+        }
+        if new_inbounds.is_empty() {
+            return Err("all inbounds disabled: enable at least one".into());
+        }
+        cfg.set("inbounds", J::Arr(new_inbounds));
     }
 
     // ---- outbounds/endpoints: managed tags replaced, manual kept
@@ -359,14 +427,62 @@ pub fn merge_config(cfg: &J, users: &[J], ob_state: &J,
         cfg.set("endpoints", J::Arr(endpoints));
     }
 
-    // ---- route: per-user auth_user rules first, manual rules kept
+    // ---- route: DNS, routing rules, auth_user, manual kept
     let mut route = cfg.get("route").cloned().unwrap_or_else(|| obj(vec![]));
+    // Previously generated routing rules are tracked by exact
+    // render in managed state so re-merge replaces, never
+    // duplicates, and operator manual rules survive.
+    let managed_rule_keys: Vec<String> = managed.get("managed_rules")
+        .map(|v| v.as_arr().iter().map(|x| x.as_str().to_string()).collect())
+        .unwrap_or_default();
     let manual_rules: Vec<J> = route.get("rules")
         .map(|v| v.as_arr().iter()
             .filter(|r| r.get("auth_user").is_none()
-                && r.get("action").map(|a| a.as_str()) != Some("hijack-dns"))
+                && r.get("action").map(|a| a.as_str()) != Some("hijack-dns")
+                && !managed_rule_keys.contains(&r.render()))
             .cloned().collect())
         .unwrap_or_default();
+    // Build panel routing rules (enabled only). Target resolves
+    // fail-closed: deleted/disabled/unhealthy outbound -> blocked.
+    let mut panel_rules: Vec<J> = Vec::new();
+    for rule in route_rules {
+        if !rule.get("enabled").map(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let mt = rule.get("match_type").map(|v| v.as_str()).unwrap_or("");
+        let value = rule.get("value").map(|v| v.as_str()).unwrap_or("");
+        let ob_id = rule.get("outbound_id").map(|v| v.as_str()).unwrap_or("");
+        let target = if ob_id == "blocked" { "blocked".to_string() }
+            else { target_tag(&outs, ob_id) };
+        let mut base_rule = obj(vec![("outbound", J::s(&target))]);
+        match mt {
+            "domain_suffix" => base_rule.set("domain_suffix",
+                J::Arr(vec![J::s(value)])),
+            "domain_keyword" => base_rule.set("domain_keyword",
+                J::Arr(vec![J::s(value)])),
+            "ip_cidr" => base_rule.set("ip_cidr",
+                J::Arr(vec![J::s(value)])),
+            "port" => {
+                if value.contains(':') {
+                    base_rule.set("port_range", J::Arr(vec![J::s(value)]));
+                } else if let Ok(p) = value.parse::<f64>() {
+                    base_rule.set("port", J::Num(p));
+                } else { continue; }
+            }
+            _ => continue,
+        }
+        if idents.is_empty() {
+            panel_rules.push(base_rule);
+        } else {
+            for (name, _, _) in &idents {
+                let mut r = base_rule.clone();
+                r.set("auth_user", J::Arr(vec![J::s(name)]));
+                panel_rules.push(r);
+            }
+        }
+    }
+    let panel_rule_keys: Vec<String> =
+        panel_rules.iter().map(|r| r.render()).collect();
     // DNS first: client DNS (UDP/TCP 53) must not be routed into
     // a SOCKS exit — Tor/Psiphon have no UDP, so queries timed
     // out and every lookup felt like a slow tunnel. Hijack to
@@ -375,6 +491,7 @@ pub fn merge_config(cfg: &J, users: &[J], ob_state: &J,
         ("port", J::Num(53.0)),
         ("action", J::s("hijack-dns")),
     ])];
+    rules.extend(panel_rules);
     rules.extend(idents.iter().map(|(name, _, ob_id)| obj(vec![
         ("auth_user", J::Arr(vec![J::s(name)])),
         ("outbound", J::s(&target_tag(&outs, ob_id))),
@@ -414,6 +531,8 @@ pub fn merge_config(cfg: &J, users: &[J], ob_state: &J,
         ("managed_outbound", J::Bool(true)),
         ("outbound", J::s(&active_label)),
         ("active_id", J::s(&active)),
+        ("managed_rules", J::Arr(panel_rule_keys.iter()
+            .map(|k| J::s(k)).collect())),
         ("synced_at", J::Num(now as f64)),
     ]);
     if let Some(h) = managed.get("applied_hash") {
@@ -473,12 +592,37 @@ fn sync_locked_force(root: &Path, force_restart: bool) -> Result<Outcome, String
     let cfg = parse_json(&cfg_text).map_err(|e| format!("sing-box config invalid JSON: {e}"))?;
     let users = load_users(root)?;
     let ob_state = outbounds::load(root);
+    crate::exitsvc::cleanup_orphans(root, &outbounds::list(&ob_state));
+    let route_rules = outbounds::load_rules(root);
+    for rule in &route_rules {
+        if !rule.get("enabled").map(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let ob_id = rule.get("outbound_id").map(|v| v.as_str()).unwrap_or("");
+        if ob_id == "blocked" { continue; }
+        let outs = outbounds::list(&ob_state);
+        match outbounds::find(&outs, ob_id) {
+            Some(o) if outbounds::usable(o) => {}
+            Some(o) => panel_log::error(root, "route", &format!(
+                "rule {} {} -> '{}' is disabled/unhealthy: matching traffic BLOCKED (fail-closed)",
+                rule.get("match_type").map(|v| v.as_str()).unwrap_or(""),
+                rule.get("value").map(|v| v.as_str()).unwrap_or(""),
+                o.get("name").map(|v| v.as_str()).unwrap_or(ob_id))),
+            None => panel_log::error(root, "route", &format!(
+                "rule {} {} -> deleted outbound '{ob_id}': matching traffic BLOCKED (fail-closed)",
+                rule.get("match_type").map(|v| v.as_str()).unwrap_or(""),
+                rule.get("value").map(|v| v.as_str()).unwrap_or(""))),
+        }
+    }
     let managed = load_json(&state_path(root)).unwrap_or_else(|| obj(vec![]));
     let now = now_s();
     let active = users.iter().filter(|u| user_active(u, now)).count();
     let secret = clash_secret(root);
-    let (merged, new_managed, label) = merge_config(
-        &cfg, &users, &ob_state, &managed, now, Some((clash_port(), &secret)))?;
+    let inbound_list = crate::inbounds::list(&crate::inbounds::load(root));
+    let (merged, new_managed, label) = merge_config_full(
+        Some(root), &cfg, &users, &ob_state, &route_rules,
+        &inbound_list, &managed, now,
+        Some((clash_port(), &secret)))?;
     let new_text = format!("{}\n", merged.render());
     let old_norm = format!("{}\n", cfg.render());
     // Applied = the RUNNING singbox was restarted with this exact
@@ -1147,6 +1291,48 @@ mod tests {
             .unwrap();
         assert_eq!(ali_rule.get("outbound").unwrap().as_str(), "blocked");
         assert_eq!(cfg2.get("route").unwrap().get("final").unwrap().as_str(), "blocked");
+    }
+
+    #[test]
+    fn routing_rules_precedence_and_fail_closed() {
+        let mut ali = user("ali", "bbbbbbbb-2222-4222-8222-222222222222", false, 9999999999.0);
+        ali.set("outbound_id", J::s("socks1"));
+        let tor = obj(vec![("id", J::s("tor-nl")), ("name", J::s("Tor NL")),
+            ("type", J::s("tor")), ("enabled", J::Bool(true)),
+            ("healthy", J::Bool(true)), ("host", J::s("127.0.0.1")),
+            ("port", J::Num(19210.0)), ("region", J::s("NL"))]);
+        let state = ob_state(vec![direct_ob(), socks_ob("socks1", true), tor],
+                             "socks1");
+        let rule = |mt: &str, v: &str, ob: &str, en: bool| obj(vec![
+            ("id", J::s("r")), ("match_type", J::s(mt)),
+            ("value", J::s(v)), ("outbound_id", J::s(ob)),
+            ("enabled", J::Bool(en))]);
+        let rules_in = vec![
+            rule("domain_suffix", "example.com", "tor-nl", true),
+            rule("ip_cidr", "203.0.113.0/24", "gone", true),
+            rule("port", "8000:9000", "direct", false),
+        ];
+        let (cfg, managed, _) = merge_config_rules(&cfg0(), &[ali.clone()],
+            &state, &rules_in, &obj(vec![]), 1000, None).unwrap();
+        let rules = cfg.get("route").unwrap().get("rules").unwrap().as_arr();
+        // DNS, domain rule (auth_user ali -> tor), cidr rule
+        // (deleted outbound -> blocked), then ali assignment.
+        assert_eq!(rules[0].get("action").unwrap().as_str(), "hijack-dns");
+        assert_eq!(rules[1].get("domain_suffix").unwrap().as_arr()[0].as_str(),
+                   "example.com");
+        assert_eq!(rules[1].get("auth_user").unwrap().as_arr()[0].as_str(), "ali");
+        assert_eq!(rules[1].get("outbound").unwrap().as_str(), "out-tor-nl");
+        assert_eq!(rules[2].get("ip_cidr").unwrap().as_arr()[0].as_str(),
+                   "203.0.113.0/24");
+        assert_eq!(rules[2].get("outbound").unwrap().as_str(), "blocked");
+        assert_eq!(rules[3].get("auth_user").unwrap().as_arr()[0].as_str(), "ali");
+        assert_eq!(rules[3].get("outbound").unwrap().as_str(), "out-socks1");
+        assert_eq!(rules.len(), 4); // disabled port rule absent
+        // Re-merge: generated rules replaced, not duplicated.
+        let (cfg2, _, _) = merge_config_rules(&cfg, &[ali], &state,
+            &rules_in, &managed, 1000, None).unwrap();
+        assert_eq!(cfg2.get("route").unwrap().get("rules").unwrap()
+            .as_arr().len(), 4);
     }
 
     #[test]
