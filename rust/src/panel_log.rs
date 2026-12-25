@@ -87,6 +87,29 @@ fn tail_lines(path: &Path, limit: usize) -> Vec<String> {
     lines[start..].iter().map(|s| s.to_string()).collect()
 }
 
+/// Named log tail for the SSH API (`gak-api logs`):
+/// panel = logs/panel.log (panel service stdout/stderr),
+/// singbox = logs/singbox.log, events = logs/panel-events.log
+/// (rotated backup merged in when limit > 200, like the panel
+/// Logs page). None = unknown name; missing file = empty lines.
+pub fn tail_named(root: &Path, which: &str, limit: usize)
+    -> Option<(PathBuf, Vec<String>)> {
+    let dir = log_dir(root);
+    let file = match which {
+        "panel" => dir.join("panel.log"),
+        "singbox" => dir.join("singbox.log"),
+        "events" => dir.join("panel-events.log"),
+        _ => return None,
+    };
+    let mut lines = Vec::new();
+    if which == "events" && limit > 200 {
+        lines.extend(tail_lines(&dir.join("panel-events.log.1"), limit));
+    }
+    lines.extend(tail_lines(&file, limit));
+    if lines.len() > limit { lines.drain(..lines.len() - limit); }
+    Some((file, lines))
+}
+
 /// GET /api/logs?limit=200&source=panel|singbox|psiphon|tor|...
 /// Returns newest-last lines plus the list of available sources
 /// (discovered from logs/*.log, incl. per-instance exit logs).

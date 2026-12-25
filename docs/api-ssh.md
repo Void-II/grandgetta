@@ -28,7 +28,10 @@ Root detection: `--root DIR`, `$GAK_ROOT`, `$GAK_HOME/ui`,
 
 | Command | Notes |
 |---|---|
-| `status` / `health` | version, sandbox, counts, active outbound, traffic |
+| `status` / `health` | version, sandbox, counts, active outbound, traffic, `services` snapshot (panel/singbox running+pid from pidfiles, stopped flag) |
+| `logs [--which panel\|singbox\|events] [--lines N]` | tail `logs/panel.log` / `logs/singbox.log` / `logs/panel-events.log`; default `panel`, 200 lines, max 2000; `{ok,which,path,exists,lines:[...]}`; missing file = `exists:false`, empty lines, `note` (not an error) |
+| `services <restart\|stop\|start> [panel\|singbox\|all]` | default target `all`. singbox = exact panel logic (stopped flag + script). panel/all via `gak_user_mode.sh`: `all stop` = nuclear-stop, `all restart` = nuclear-restart, `all start` = plain start (no sweep-kill). Anything stopping the panel runs **detached** (`scheduled:true`, output → `logs/services.log`) so the API response is never eaten; poll `services status` |
+| `services status` | `{ok,version,services:{panel:{running,pid,stopped_flag},singbox:{...},stopped:[...]}}` |
 | `users list` | full public records (no token hashes) |
 | `users get <name>` | |
 | `users add --name N [--days D] [--volume-gb G] [--uuid U] [--outbound-id ID] [--sub-outbounds id1,id2,...] [--sub-enabled true\|false] [--disabled]` | returns `token` once + `uuid` |
@@ -66,6 +69,10 @@ ssh root@<node>.altare.global -p <ssh-port> \
   '~/.gak-panel/bin/gak-api sub fetch ali --format plain'
 ssh root@<node>.altare.global -p <ssh-port> \
   '~/.gak-panel/bin/gak-api outbounds create --name PS-DE --type psiphon --region DE'
+ssh root@<node>.altare.global -p <ssh-port> \
+  '~/.gak-panel/bin/gak-api logs --which singbox --lines 100'
+ssh root@<node>.altare.global -p <ssh-port> \
+  '~/.gak-panel/bin/gak-api services restart all'   # detached; then poll services status
 ```
 
 GitHub Actions (example only — no workflow ships in this repo;

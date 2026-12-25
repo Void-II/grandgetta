@@ -30,6 +30,9 @@ Panel does not need to be running. Exit: 0 ok, 1 failed, 2 usage.
 Errors: {"ok":false,"error":"...","code":400} on stdout.
 
 status | health
+logs [--which panel|singbox|events] [--lines N]   (default panel, 200, max 2000)
+services <restart|stop|start> [panel|singbox|all]   (default all)
+services status
 users list
 users get <name>
 users add --name N [--days D] [--volume-gb G] [--uuid U]
@@ -210,7 +213,7 @@ fn body_of(a: &Args) -> Result<J, (u16, String)> {
         match k.as_str() {
             "root" | "json" | "stdin" | "secrets" | "format"
             | "wg_config_file" | "reset_used" | "regen_uuid"
-            | "regen_token" | "help" => {}
+            | "regen_token" | "help" | "which" | "lines" => {}
             "disabled" => {
                 let b = v.as_deref().map(|x| x != "false").unwrap_or(true);
                 body.set("disabled", J::Bool(b));
@@ -272,6 +275,162 @@ fn resolve_user(root: &Path, sel: &str) -> Result<J, (u16, String)> {
     }).ok_or_else(|| err(404, "no such user (name, uuid or token)"))
 }
 
+/// `logs [--which panel|singbox|events] [--lines N]`
+/// (positional which also accepted: `logs singbox`).
+fn logs_cmd(root: &Path, a: &Args) -> Res {
+    let which = a.flag("which").map(|s| s.to_string())
+        .or_else(|| a.pos.get(1).cloned())
+        .unwrap_or_else(|| "panel".to_string());
+    if !matches!(which.as_str(), "panel" | "singbox" | "events") {
+        return Err(err(400, "--which must be panel|singbox|events"));
+    }
+    let lines = match a.flag("lines") {
+        None => 200,
+        Some(v) => v.parse::<usize>()
+            .map_err(|_| err(400, "--lines must be a number"))?
+            .clamp(1, 2000),
+    };
+    let (path, tail) = crate::panel_log::tail_named(root, &which, lines)
+        .expect("which validated above");
+    let exists = path.exists();
+    let mut out = obj(vec![
+        ("ok", J::Bool(true)),
+        ("which", J::s(&which)),
+        ("path", J::s(&path.display().to_string())),
+        ("exists", J::Bool(exists)),
+        ("lines", J::Arr(tail.iter().map(|l| J::s(l)).collect())),
+    ]);
+    if !exists {
+        out.set("note", J::s("log file does not exist yet"));
+    }
+    Ok(out)
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Run a gak_user_mode.sh command detached (own process group,
+/// 1s delay) so stopping/restarting the panel can never kill
+/// this API process or eat its JSON response. Output appends to
+/// logs/services.log; poll `services status` for the result.
+fn spawn_detached(root: &Path, script: &Path, args: &[&str])
+    -> Result<(), (u16, String)> {
+    use std::os::unix::process::CommandExt;
+    let _ = std::fs::create_dir_all(crate::panel_log::log_dir(root));
+    let log = crate::panel_log::log_dir(root).join("services.log");
+    let cmdline = format!("sleep 1; exec bash {} {} >> {} 2>&1",
+        shell_quote(&script.display().to_string()),
+        args.join(" "),
+        shell_quote(&log.display().to_string()));
+    std::process::Command::new("sh")
+        .args(["-c", &cmdline])
+        .env("GAK_HOME", crate::panel_log::base_dir(root))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| err(500, format!("schedule service action: {e}")))?;
+    Ok(())
+}
+
+/// `services <restart|stop|start> [panel|singbox|all]` and
+/// `services status`. singbox goes through the exact panel
+/// logic (services::action: stopped flag + script start/stop).
+/// panel/all go through gak_user_mode.sh — nuclear-stop /
+/// nuclear-restart for `all` (orphan sweep + stopped flag),
+/// plain start for `all start` (no sweep-kill of running
+/// services). Anything that stops the panel is detached.
+fn services_cmd(root: &Path, a: &Args) -> Res {
+    let act = a.pos.get(1).map(|s| s.as_str()).unwrap_or("");
+    if act == "status" {
+        return Ok(obj(vec![
+            ("ok", J::Bool(true)),
+            ("version", J::s(crate::VERSION)),
+            ("services", crate::services::snapshot(root)),
+        ]));
+    }
+    if !matches!(act, "restart" | "stop" | "start") {
+        return Err(err(400,
+            "usage: services <restart|stop|start> [panel|singbox|all]"));
+    }
+    let target = a.pos.get(2).map(|s| s.as_str()).unwrap_or("all");
+    if !matches!(target, "panel" | "singbox" | "all") {
+        return Err(err(400, "target must be panel|singbox|all"));
+    }
+    crate::panel_log::info(root, "services",
+        &format!("api services {act} {target}"));
+    if target == "singbox" {
+        let body = obj(vec![("action", J::s(act)),
+                            ("service", J::s("singbox"))]).render();
+        let out = crate::services::action(root, &body)?;
+        let mut j = parse_json(&out).map_err(|e| err(500, e))?;
+        if j.get("ok").map(|v| v.as_bool()) == Some(false) {
+            let msg = j.get("message").map(|v| v.as_str().to_string())
+                .unwrap_or_else(|| format!("{act} singbox failed"));
+            return Err(err(500, msg));
+        }
+        j.set("target", J::s(target));
+        j.set("scheduled", J::Bool(false));
+        j.set("services", crate::services::snapshot(root));
+        return Ok(j);
+    }
+    let script = crate::panel_log::base_dir(root).join("gak_user_mode.sh");
+    if !script.exists() {
+        return Err(err(500, format!(
+            "no {} on this host; panel/all control needs the sandbox \
+             service script (singbox-only control still works)",
+            script.display())));
+    }
+    let (script_args, detached): (Vec<&str>, bool) = match (act, target) {
+        ("start", "panel") => (vec!["start", "panel"], false),
+        ("stop", "panel") => (vec!["stop", "panel"], true),
+        ("restart", "panel") => (vec!["restart", "panel"], true),
+        ("start", "all") => (vec!["start"], false),
+        ("stop", "all") => (vec!["nuclear-stop"], true),
+        ("restart", "all") => (vec!["nuclear-restart"], true),
+        _ => unreachable!("act/target validated above"),
+    };
+    if detached {
+        spawn_detached(root, &script, &script_args)?;
+        return Ok(obj(vec![
+            ("ok", J::Bool(true)),
+            ("action", J::s(act)),
+            ("target", J::s(target)),
+            ("scheduled", J::Bool(true)),
+            ("detail", J::s(&format!(
+                "gak_user_mode.sh {} scheduled detached (output: \
+                 logs/services.log); poll `services status`",
+                script_args.join(" ")))),
+            ("services", crate::services::snapshot(root)),
+        ]));
+    }
+    let out = std::process::Command::new("bash")
+        .arg(&script).args(&script_args)
+        .env("GAK_HOME", crate::panel_log::base_dir(root))
+        .output()
+        .map_err(|e| err(500, format!("run gak_user_mode.sh: {e}")))?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout),
+                       String::from_utf8_lossy(&out.stderr));
+    let detail: String = text.trim().lines().rev().take(5)
+        .collect::<Vec<_>>().into_iter().rev()
+        .collect::<Vec<_>>().join("\n");
+    if !out.status.success() {
+        return Err(err(500, format!(
+            "gak_user_mode.sh {} failed: {detail}",
+            script_args.join(" "))));
+    }
+    Ok(obj(vec![
+        ("ok", J::Bool(true)),
+        ("action", J::s(act)),
+        ("target", J::s(target)),
+        ("scheduled", J::Bool(false)),
+        ("detail", J::s(&detail)),
+        ("services", crate::services::snapshot(root)),
+    ]))
+}
+
 fn dispatch(root: &Path, a: &Args) -> Res {
     let cmd: Vec<&str> = a.pos.iter().map(|s| s.as_str()).collect();
     match cmd.as_slice() {
@@ -288,8 +447,11 @@ fn dispatch(root: &Path, a: &Args) -> Res {
                 ("outbounds", J::Num(outs.get("outbounds").map(|v| v.as_arr().len()).unwrap_or(0) as f64)),
                 ("inbounds", J::Num(ins.get("inbounds").map(|v| v.as_arr().len()).unwrap_or(0) as f64)),
                 ("traffic", parse_json(&sandbox::traffic_status(root)).unwrap_or(J::Null)),
+                ("services", crate::services::snapshot(root)),
             ]))
         }
+        ["logs", ..] => logs_cmd(root, a),
+        ["services", ..] => services_cmd(root, a),
         ["users", "list"] => panel_get(root, "users", "/api/users"),
         ["users", "get", ..] => {
             let u = resolve_user(root, &need_pos(a, 2, "user name")?)?;
@@ -547,5 +709,67 @@ mod tests {
         cli(&root, &["users", "remove", "ali"]).unwrap();
         assert!(cli(&root, &["sub", "check", "ali"]).is_err());
         std::env::remove_var("GAK_HOME");
+    }
+
+    #[test]
+    fn logs_and_services_args() {
+        let root = tmp_root("logs");
+        let base = root.parent().unwrap().to_path_buf();
+        let logs = base.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("panel.log"),
+            "p1\np2\np3\np4\np5\n").unwrap();
+        std::fs::write(logs.join("singbox.log"), "s1\ns2\ns3\n").unwrap();
+        std::fs::write(logs.join("panel-events.log"), "e1\ne2\n").unwrap();
+        // default: panel, 200 lines
+        let out = cli(&root, &["logs"]).unwrap();
+        assert_eq!(out.get("which").unwrap().as_str(), "panel");
+        assert_eq!(out.get("lines").unwrap().as_arr().len(), 5);
+        assert!(out.get("path").unwrap().as_str().ends_with("logs/panel.log"));
+        // --which + --lines tail
+        let out = cli(&root, &["logs", "--which", "singbox",
+            "--lines", "2"]).unwrap();
+        let lines = out.get("lines").unwrap().as_arr();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].as_str(), "s2");
+        assert_eq!(lines[1].as_str(), "s3");
+        // positional which; oversized --lines clamps to 2000
+        let out = cli(&root, &["logs", "events",
+            "--lines", "99999"]).unwrap();
+        assert_eq!(out.get("lines").unwrap().as_arr().len(), 2);
+        // bad args are structured 400s
+        assert_eq!(cli(&root, &["logs", "--which", "nope"])
+            .unwrap_err().0, 400);
+        assert_eq!(cli(&root, &["logs", "--lines", "abc"])
+            .unwrap_err().0, 400);
+        // missing file: ok, empty lines, note — never a crash
+        std::fs::remove_file(logs.join("singbox.log")).unwrap();
+        let out = cli(&root, &["logs", "--which", "singbox"]).unwrap();
+        assert_eq!(out.get("exists").unwrap().as_bool(), false);
+        assert_eq!(out.get("lines").unwrap().as_arr().len(), 0);
+        assert!(out.get("note").is_some());
+        // services status: version + pidfile snapshot, nothing running
+        let out = cli(&root, &["services", "status"]).unwrap();
+        assert_eq!(out.get("version").unwrap().as_str(), crate::VERSION);
+        let svc = out.get("services").unwrap();
+        assert_eq!(svc.get("panel").unwrap()
+            .get("running").unwrap().as_bool(), false);
+        assert_eq!(svc.get("singbox").unwrap()
+            .get("running").unwrap().as_bool(), false);
+        // status/health carries version + services snapshot too
+        let out = cli(&root, &["status"]).unwrap();
+        assert_eq!(out.get("version").unwrap().as_str(), crate::VERSION);
+        assert!(out.get("services").is_some());
+        // bad action/target: 400; panel control without the
+        // service script: structured 500, nothing executed
+        assert_eq!(cli(&root, &["services", "bogus"]).unwrap_err().0, 400);
+        assert_eq!(cli(&root, &["services", "restart", "bogus"])
+            .unwrap_err().0, 400);
+        assert_eq!(cli(&root, &["services", "restart", "panel"])
+            .unwrap_err().0, 500);
+        assert_eq!(shell_quote("/a b/c"), "'/a b/c'");
+        assert_eq!(shell_quote("/a'b"), "'/a'\\''b'");
+        std::env::remove_var("GAK_HOME");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

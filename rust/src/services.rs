@@ -371,6 +371,27 @@ fn data_json(up: u64, down: u64, open: u64, since: u64) -> J {
     ])
 }
 
+/// Compact panel/singbox snapshot for the SSH API. Unlike
+/// status() (which runs inside the panel process and reports
+/// itself), this reads pidfiles, so it is truthful when run
+/// from `gak-api` while the panel is down.
+pub fn snapshot(root: &Path) -> J {
+    let one = |name: &str| {
+        let pid = pidfile_pid(root, name);
+        obj(vec![
+            ("running", J::Bool(pid.is_some())),
+            ("pid", J::Num(pid.unwrap_or(0) as f64)),
+            ("stopped_flag", J::Bool(is_stopped(root, name))),
+        ])
+    };
+    obj(vec![
+        ("panel", one("panel")),
+        ("singbox", one("singbox")),
+        ("stopped", J::Arr(stopped_set(root).iter()
+            .map(|s| J::s(s)).collect())),
+    ])
+}
+
 pub fn status(root: &Path) -> J {
     let procs = our_processes(root);
     let (ob_data, ob_since) = crate::sandbox::outbound_traffic(root);
