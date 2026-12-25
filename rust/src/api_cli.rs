@@ -53,6 +53,11 @@ outbounds create --name N --type direct|socks|http|warp|tor|psiphon|firefox|wire
           [--region DE] [--wg-config-file F | --wg-config '<conf>']
           [--sleep-after-minutes M] [--enabled true|false]
 outbounds edit <id> [same flags as create; blank secrets are kept]
+          wireguard/warp/firefox multi-profile: --stdin JSON
+          {"profiles":[{"name":"NL-1","wg_config":"<conf>"},...]}
+          (max 32; list shows profile_count/profile_names,
+          get --secrets returns profiles with configs,
+          test returns per-profile delay verdicts)
 outbounds remove <id> | test <id> | activate <id>
 outbounds toggle <id> [--enabled true|false] | sleep <id> | wake <id>
 outbounds warp-register [--name N]

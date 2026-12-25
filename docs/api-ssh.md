@@ -49,6 +49,7 @@ Root detection: `--root DIR`, `$GAK_ROOT`, `$GAK_HOME/ui`,
 | `outbounds toggle <id> [--enabled true\|false]` | |
 | `outbounds warp-register [--name N]` | free WARP registration |
 | `outbounds export --secrets` | backup JSON incl. secrets/rules/assignments |
+| multi-profile WireGuard | `create`/`edit --stdin` with `{"name":"Proton","type":"wireguard","profiles":[{"name":"NL-1","wg_config":"<conf>"},{"name":"DE-1","wg_config":"<conf>"}]}` (max 32; single `wg_config` still works). sing-box gets one endpoint per profile (`out-<id>-p1..pN`) + a `urltest` group on the outbound tag (30s interval, tolerance 50, `interrupt_exist_connections:false`): each new connection uses the fastest-pinging alive profile and keeps that exit IP for its whole life; after it ends the next connection re-picks. `list` rows carry `profile_count` + `profile_names` (no secrets); `get --secrets` returns `profiles:[{name,wg_config}]`; `wg_config` mirrors profile 1. `test` returns status JSON plus `test_ok` and `test:{ok,method:"clash-delay"|"exit-test",profiles:[{name,tag,ok,delay_ms,exit_ip,error}]}` |
 | `inbounds list` / `inbounds get <id\|name> [--secrets]` | |
 | `inbounds create --name N --protocol vless-reality\|vless-ws\|vless-grpc\|trojan\|shadowsocks\|anytls\|hysteria2\|tuic --port P [--sni H] [--path /ws] [--service-name S] [--enabled ...] [--in-sub ...]` | port = Altare allocation port; conflicts/SSH-port refused with holder named; failed sync reverts |
 | `inbounds edit <id> [--name N] [--port P] [--sni H] ...` | |

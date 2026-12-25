@@ -63,7 +63,8 @@ fn blank_outbound(id: &str, name: &str, ty: &str) -> J {
         ("enabled", J::Bool(true)),
         ("host", J::s("")), ("port", J::Num(0.0)),
         ("username", J::s("")), ("password", J::s("")),
-        ("wg_config", J::s("")), ("region", J::s("")),
+        ("wg_config", J::s("")), ("profiles", J::Arr(Vec::new())),
+        ("region", J::s("")),
         ("control_port", J::Num(0.0)),
         ("internal_port", J::Num(0.0)),
         ("sleep_after_minutes", J::Num(match ty {
@@ -99,17 +100,42 @@ fn read_json(p: &Path) -> Option<J> {
 /// coexist; a second Tor-DE is a duplicate. WireGuard types key
 /// on the profile; a warp entry with no profile is a dead legacy
 /// placeholder (127.0.0.1:1080) and keys as such.
+/// WireGuard profiles of a record: explicit `profiles` array, or
+/// the legacy single `wg_config` as one profile. (name, config)
+pub fn profiles(o: &J) -> Vec<(String, String)> {
+    let arr = o.get("profiles").map(|v| v.as_arr()).unwrap_or(&[]);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (i, p) in arr.iter().enumerate() {
+        let cfg = p.get("wg_config").map(|v| v.as_str()).unwrap_or("");
+        if cfg.trim().is_empty() { continue; }
+        let name = p.get("name").map(|v| v.as_str().trim()).unwrap_or("");
+        out.push((if name.is_empty() { format!("profile-{}", i + 1) }
+                  else { name.to_string() }, cfg.to_string()));
+    }
+    if out.is_empty() {
+        let wg = o.get("wg_config").map(|v| v.as_str()).unwrap_or("");
+        if !wg.trim().is_empty() {
+            let name = o.get("name").map(|v| v.as_str().trim()).unwrap_or("");
+            out.push((if name.is_empty() { "profile-1".into() }
+                      else { name.to_string() }, wg.to_string()));
+        }
+    }
+    out
+}
+
 pub fn dup_key(o: &J) -> String {
  let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
  let host = o.get("host").map(|v| v.as_str()).unwrap_or("");
  let port = o.get("port").map(|v| v.as_f64() as u64).unwrap_or(0);
- let wg = o.get("wg_config").map(|v| v.as_str()).unwrap_or("");
+ let profs = profiles(o);
  match ty {
         "direct" => "direct".into(),
         "tor" | "psiphon" => format!("{ty}:{}", o.get("region")
             .map(|v| v.as_str().to_ascii_uppercase()).unwrap_or_default()),
-        "warp" | "wireguard" | "firefox" if !wg.is_empty() =>
- format!("wg:{}", crate::crypto::sha256_hex(wg.as_bytes())),
+        "warp" | "wireguard" | "firefox" if !profs.is_empty() =>
+ format!("wg:{}", crate::crypto::sha256_hex(
+     profs.iter().map(|(_, c)| c.as_str()).collect::<Vec<_>>()
+         .join("\n---\n").as_bytes())),
         "warp" => "warp-placeholder".into(),
         _ => format!("{ty}:{host}:{port}:{}",
  o.get("username").map(|v| v.as_str()).unwrap_or("")),
@@ -482,10 +508,15 @@ pub fn usable(o: &J) -> bool {
 
 fn public(o: &J, active: &str) -> J {
  let mut out = o.clone();
- let has_wg = !out.get("wg_config").map(|v| v.as_str()).unwrap_or("").is_empty();
+ let profs = profiles(o);
+ let has_wg = !profs.is_empty();
  let has_pw = !out.get("password").map(|v| v.as_str()).unwrap_or("").is_empty();
  out.set("wg_config", J::s(""));
  out.set("password", J::s(""));
+ out.set("profiles", J::Arr(profs.iter().map(|(n, _)| obj(vec![
+     ("name", J::s(n)), ("has_wg_config", J::Bool(true))])).collect()));
+ out.set("profile_count", J::Num(profs.len() as f64));
+ out.set("profile_names", J::Arr(profs.iter().map(|(n, _)| J::s(n)).collect()));
  out.set("has_wg_config", J::Bool(has_wg));
  out.set("has_password", J::Bool(has_pw));
     // Pre-validation WireGuard records (bad key paste) must read
@@ -493,8 +524,9 @@ fn public(o: &J, active: &str) -> J {
  let ty = out.get("type").map(|v| v.as_str()).unwrap_or("");
  if matches!(ty, "warp" | "wireguard")
         || (ty == "firefox" && has_wg) {
- if let Some(e) = crate::sandbox::wg_config_error(
- o.get("wg_config").map(|v| v.as_str()).unwrap_or("")) {
+ let bad = profs.iter().find_map(|(n, c)|
+     crate::sandbox::wg_config_error(c).map(|e| format!("profile '{n}': {e}")));
+ if let Some(e) = bad {
  out.set("healthy", J::Bool(false));
  out.set("last_error", J::s(&e));
         }
@@ -596,6 +628,46 @@ pub fn probe(host: &str, port: u16) -> Result<f64, String> {
  Err(last)
 }
 
+/// Parse+normalize a profiles array from an API body. Entries:
+/// {name, wg_config} objects or bare config strings.
+fn parse_profiles(body: &J) -> Result<Option<Vec<(String, String)>>, (u16, String)> {
+    let Some(v) = body.get("profiles") else { return Ok(None) };
+    let arr = v.as_arr();
+    if arr.is_empty() { return Ok(None); }
+    if arr.len() > 32 {
+        return Err((400, "profiles: max 32 WireGuard profiles per outbound".into()));
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (i, p) in arr.iter().enumerate() {
+        let (name, cfg) = if p.as_str().trim().is_empty() {
+            (p.get("name").map(|x| x.as_str().trim()).unwrap_or(""),
+             p.get("wg_config").map(|x| x.as_str()).unwrap_or(""))
+        } else { ("", p.as_str()) };
+        if cfg.trim().is_empty() {
+            return Err((400, format!("profiles[{}]: wg_config is required", i)));
+        }
+        let canon = crate::sandbox::normalize_wg_config(cfg)
+            .map_err(|e| (400u16, format!("profiles[{}]: {e}", i)))?;
+        let mut nm = if name.is_empty() { format!("profile-{}", i + 1) }
+                     else { name.to_string() };
+        if nm.chars().count() > 64 || nm.chars().any(|c| c.is_control()) {
+            return Err((400, format!("profiles[{}]: name max 64 chars", i)));
+        }
+        let base = nm.clone();
+        let mut n = 2;
+        while out.iter().any(|(x, _)| *x == nm) { nm = format!("{base} ({n})"); n += 1; }
+        out.push((nm, canon));
+    }
+    Ok(Some(out))
+}
+
+fn set_profiles(o: &mut J, profs: &[(String, String)]) {
+    o.set("profiles", J::Arr(profs.iter().map(|(n, c)| obj(vec![
+        ("name", J::s(n)), ("wg_config", J::s(c))])).collect()));
+    // wg_config mirrors the first profile for old readers.
+    o.set("wg_config", J::s(profs.first().map(|(_, c)| c.as_str()).unwrap_or("")));
+}
+
 /// Validate + normalize an outbound from an API body. `existing`
 /// supplies secrets the client left blank on edit.
 fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
@@ -631,9 +703,10 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
  let mut host = body.get("host").map(|v| v.as_str().trim()).unwrap_or("").to_string();
  let mut port = body.get("port").map(|v| v.as_f64()).unwrap_or(0.0);
  match ty {
-        "direct" => { host.clear(); port = 0.0; o.set("wg_config", J::s("")); }
+        "direct" => { host.clear(); port = 0.0; o.set("wg_config", J::s(""));
+                      o.set("profiles", J::Arr(Vec::new())); }
         "tor" | "psiphon" => {
- o.set("wg_config", J::s(""));
+ o.set("wg_config", J::s("")); o.set("profiles", J::Arr(Vec::new()));
  host = "127.0.0.1".into();
  let region = o.get("region").map(|v| v.as_str()).unwrap_or("");
  if !region.is_empty()
@@ -643,28 +716,35 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
             }
         }
         "warp" | "wireguard" | "firefox" => {
- let wg = o.get("wg_config").map(|v| v.as_str()).unwrap_or("")
-                .to_string();
- if wg.trim().is_empty() {
+            // Precedence: explicit profiles array > wg_config
+            // paste (single) > existing profiles (edit, blank=keep).
+ let body_wg = body.get("wg_config").map(|v| v.as_str()).unwrap_or("");
+ let profs = match parse_profiles(body)? {
+ Some(p) => p,
+ None if !body_wg.trim().is_empty() => {
+ let canon = crate::sandbox::normalize_wg_config(body_wg)
+                        .map_err(|e| (400u16, e))?;
+ vec![(name.to_string(), canon)]
+                }
+ None => existing.map(|e| profiles(e)).unwrap_or_default(),
+            };
+ if profs.is_empty() {
                 // Firefox may be a legacy host:port adapter exit.
  if ty == "firefox" && valid_host(&host)
                     && (1.0..=65535.0).contains(&port) {
  o.set("wg_config", J::s(""));
+ o.set("profiles", J::Arr(Vec::new()));
                 } else {
  return Err(err(
                         "WireGuard config is required: paste the whole .conf file ([Interface] PrivateKey/Address + [Peer] PublicKey/Endpoint); keys are 44-char base64 ending in '='"));
                 }
             } else {
-                // Reject malformed keys HERE, field named, before
-                // the record (and sing-box check) ever sees them.
- let canon = crate::sandbox::normalize_wg_config(&wg)
-                    .map_err(|e| (400u16, e))?;
- o.set("wg_config", J::s(&canon));
+ set_profiles(&mut o, &profs);
  host.clear(); port = 0.0;
             }
         }
         _ => { // socks | http
- o.set("wg_config", J::s(""));
+ o.set("wg_config", J::s("")); o.set("profiles", J::Arr(Vec::new()));
  if !valid_host(&host) { return Err(err("host is invalid")); }
  if !(1.0..=65535.0).contains(&port) { return Err(err("port must be 1-65535")); }
         }
@@ -1247,8 +1327,8 @@ fn refresh_health(root: &Path, o: &mut J) {
  match ty.as_str() {
         "direct" => { o.set("healthy", J::Bool(true)); o.set("last_error", J::s("")); }
         "warp" | "wireguard" => {
- match crate::sandbox::wg_config_error(
- o.get("wg_config").map(|v| v.as_str()).unwrap_or("")) {
+ match profiles(o).iter().find_map(|(n, c)|
+     crate::sandbox::wg_config_error(c).map(|e| format!("profile '{n}': {e}"))) {
  Some(e) => {
  o.set("healthy", J::Bool(false));
  o.set("last_error", J::s(&e));
@@ -1260,9 +1340,9 @@ fn refresh_health(root: &Path, o: &mut J) {
                 }
             }
         }
-        "firefox" if !o.get("wg_config").map(|v| v.as_str()).unwrap_or("").is_empty() => {
- match crate::sandbox::wg_config_error(
- o.get("wg_config").map(|v| v.as_str()).unwrap_or("")) {
+        "firefox" if !profiles(o).is_empty() => {
+ match profiles(o).iter().find_map(|(n, c)|
+     crate::sandbox::wg_config_error(c).map(|e| format!("profile '{n}': {e}"))) {
  Some(e) => {
  o.set("healthy", J::Bool(false));
  o.set("last_error", J::s(&e));
@@ -1520,7 +1600,7 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
  let mut outs = list(&state);
  let id = new_id(name, &outs);
  let mut o = blank_outbound(&id, name, "warp");
- o.set("wg_config", J::s(&profile));
+ set_profiles(&mut o, &[(name.to_string(), profile)]);
  o.set("healthy", J::Bool(true));
  o.set("last_error", J::s("registered; run Test to verify UDP egress"));
  outs.push(o);
@@ -1564,6 +1644,91 @@ pub fn test_one(root: &Path, id: &str) -> Result<String, (u16, String)> {
  panel_log::error(root, &ty, &format!("test '{name}': {e}"));
  return Err((502, e));
         }
+    }
+    // Multi-profile WireGuard: per-profile verdicts. Prefer
+    // clash_api delay per endpoint tag (live sing-box); if the
+    // controller is unreachable, fall back to a real exit test
+    // per profile. Overall ok = at least one profile alive;
+    // exit_ip/probe_ms come from the fastest alive profile.
+ let profs = profiles(&outs[idx]);
+ if matches!(ty.as_str(), "warp" | "wireguard" | "firefox") && profs.len() > 1 {
+ let tag = tag(&outs[idx]);
+ let mut rows: Vec<J> = Vec::new();
+ let mut clash_down = false;
+ for (i, (pname, cfg)) in profs.iter().enumerate() {
+ let ptag = format!("{tag}-p{}", i + 1);
+ let started = Instant::now();
+ let (ok, delay, exit_ip, error) = if clash_down {
+ (false, 0.0, String::new(), String::new())
+            } else {
+ match crate::sandbox::clash_delay(root, &ptag) {
+ Ok(ms) => (true, ms, String::new(), String::new()),
+ Err((true, _)) => { clash_down = true;
+ (false, 0.0, String::new(), String::new()) }
+ Err((false, e)) => (false, 0.0, String::new(), e),
+                }
+            };
+ let (ok, delay, exit_ip, error) = if clash_down && !ok && error.is_empty() {
+                // Fallback: temp sing-box exit test for this profile.
+ match crate::sandbox::parse_wg_config(cfg) {
+ Ok(mut ep) => {
+ ep.set("tag", J::s(&ptag));
+ match crate::sandbox::test_outbound(root, &ep) {
+ Ok(info) => (true, started.elapsed().as_secs_f64() * 1000.0,
+ info.get("exit_ip").map(|v| v.as_str()).unwrap_or("").to_string(),
+ info.get("note").map(|v| v.as_str()).unwrap_or("").to_string()),
+ Err(e) => (false, 0.0, String::new(), e),
+                        }
+                    }
+ Err(e) => (false, 0.0, String::new(), e),
+                }
+            } else { (ok, delay, exit_ip, error) };
+ rows.push(obj(vec![
+                ("name", J::s(pname)), ("tag", J::s(&ptag)),
+                ("ok", J::Bool(ok)),
+                ("delay_ms", if ok { J::Num(delay) } else { J::Null }),
+                ("exit_ip", J::s(&exit_ip)),
+                ("error", J::s(&error)),
+            ]));
+        }
+ let alive: Vec<&J> = rows.iter()
+            .filter(|r| r.get("ok").map(|v| v.as_bool()).unwrap_or(false)).collect();
+ let fastest = alive.iter().min_by(|a, b|
+ a.get("delay_ms").map(|v| v.as_f64()).unwrap_or(f64::MAX)
+                .partial_cmp(&b.get("delay_ms").map(|v| v.as_f64())
+                    .unwrap_or(f64::MAX)).unwrap());
+ let test_ok = fastest.is_some();
+ outs[idx].set("last_test_at", J::Num(now_s() as f64));
+ outs[idx].set("healthy", J::Bool(test_ok));
+ if let Some(f) = fastest {
+ outs[idx].set("probe_ms", f.get("delay_ms").cloned().unwrap_or(J::Num(0.0)));
+ let ip = f.get("exit_ip").map(|v| v.as_str()).unwrap_or("");
+ if !ip.is_empty() { outs[idx].set("exit_ip", J::s(ip)); }
+ outs[idx].set("last_error", J::s(&format!(
+                "{}/{} profiles alive; fastest '{}'",
+ alive.len(), profs.len(),
+ f.get("name").map(|v| v.as_str()).unwrap_or(""))));
+        } else {
+ outs[idx].set("last_error", J::s(&format!(
+                "no profile alive (0/{}): {}", profs.len(),
+ rows.iter().map(|r| format!("{}: {}",
+ r.get("name").map(|v| v.as_str()).unwrap_or(""),
+ r.get("error").map(|v| v.as_str()).unwrap_or("")))
+                    .collect::<Vec<_>>().join("; "))));
+        }
+ panel_log::info(root, "outbound", &format!(
+            "test '{name}' multi-profile ok={test_ok} alive={}/{}",
+ alive.len(), profs.len()));
+ state.set("outbounds", J::Arr(outs));
+ save(root, &state);
+ let mut resp = parse_json(&status_json(root)).unwrap_or_else(|_| obj(vec![]));
+ resp.set("test_ok", J::Bool(test_ok));
+ resp.set("test", obj(vec![
+            ("ok", J::Bool(test_ok)),
+            ("method", J::s(if clash_down { "exit-test" } else { "clash-delay" })),
+            ("profiles", J::Arr(rows)),
+        ]));
+ return Ok(resp.render());
     }
  let outbound = match crate::sandbox::outbound_json(&outs[idx]) {
  Ok(o) => o,
@@ -1629,7 +1794,7 @@ const BACKUP_KIND: &str = "grandgetta-outbounds-backup";
 fn backup_record(o: &J) -> J {
     let mut r = obj(vec![]);
     for k in ["id", "name", "type", "enabled", "host", "port",
-              "username", "password", "wg_config", "region",
+              "username", "password", "wg_config", "profiles", "region",
               "control_port"] {
         if let Some(v) = o.get(k) { r.set(k, v.clone()); }
     }
@@ -2735,6 +2900,48 @@ mod tests {
             .replace("\"wireguard\"", "\"firefox\"")
             .replace("\"pr\"", "\"ff\"")).unwrap_err();
  assert!(e.1.contains("PrivateKey"), "{}", e.1);
+ std::env::remove_var("GAK_HOME");
+    }
+
+    #[test]
+ fn multi_profile_wireguard_create_public_and_backcompat() {
+ let root = tmp_root("wg-multi");
+ let (privk, pubk) = crate::crypto::wg_keypair();
+ let conf = |host: &str| format!(
+            "[Interface]\nPrivateKey = {privk}\nAddress = 10.2.0.2/32\n[Peer]\nPublicKey = {pubk}\nEndpoint = {host}:51820\n");
+ let body = obj(vec![
+            ("name", J::s("Proton")), ("type", J::s("wireguard")),
+            ("profiles", J::Arr(vec![
+ obj(vec![("name", J::s("NL-1")), ("wg_config", J::s(&conf("nl.example.com")))]),
+ obj(vec![("name", J::s("DE-1")), ("wg_config", J::s(&conf("de.example.com")))]),
+            ]))]).render();
+ let out = api(&root, "POST", "/api/outbounds", &body).unwrap();
+        // Public list: count+names, no secrets.
+ assert!(out.contains("\"profile_count\":2"), "{out}");
+ assert!(out.contains("\"NL-1\"") && out.contains("\"DE-1\""), "{out}");
+ assert!(!out.contains(&privk), "secret leaked in list: {out}");
+ let state = load(&root);
+ let stored = list(&state).into_iter()
+            .find(|o| o.get("name").map(|v| v.as_str()) == Some("Proton")).unwrap();
+ assert_eq!(profiles(&stored).len(), 2);
+ assert!(stored.get("wg_config").unwrap().as_str().contains("nl.example.com"),
+            "wg_config mirrors first profile");
+        // Bad profile rejected, index named, nothing stored.
+ let bad = obj(vec![
+            ("name", J::s("Bad")), ("type", J::s("wireguard")),
+            ("profiles", J::Arr(vec![
+ obj(vec![("name", J::s("x")), ("wg_config", J::s(&conf("x.example.com")))]),
+ obj(vec![("name", J::s("y")), ("wg_config", J::s("[Interface]\nPrivateKey = nope\n"))]),
+            ]))]).render();
+ let e = api(&root, "POST", "/api/outbounds", &bad).unwrap_err();
+ assert_eq!(e.0, 400);
+ assert!(e.1.contains("profiles[1]"), "{}", e.1);
+        // Back-compat: legacy single wg_config record = 1 profile.
+ let legacy = obj(vec![("id", J::s("old")), ("name", J::s("Old WG")),
+            ("type", J::s("wireguard")), ("wg_config", J::s(&conf("old.example.com")))]);
+ let profs = profiles(&legacy);
+ assert_eq!(profs.len(), 1);
+ assert_eq!(profs[0].0, "Old WG");
  std::env::remove_var("GAK_HOME");
     }
 

@@ -442,19 +442,66 @@ fn proxy_outbound(ty: &str, tag: &str, host: &str, port: f64, user: &str, pass: 
  o
 }
 
+pub const URLTEST_URL: &str = "https://www.gstatic.com/generate_204";
+
+/// All sing-box objects for one outbound record: normally one;
+/// a multi-profile WireGuard outbound yields one endpoint per
+/// profile (`<tag>-p1..pN`) plus a urltest group carrying the
+/// outbound's own tag, so route rules/assignments are unchanged.
+/// urltest picks the fastest-pinging alive profile for each NEW
+/// connection; interrupt_exist_connections=false means a live
+/// connection keeps its profile (and exit IP) until it ends,
+/// then the next connection re-picks.
+pub fn outbound_parts(o: &J) -> Result<Vec<J>, String> {
+ let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
+ let profs = outbounds::profiles(o);
+ if matches!(ty, "warp" | "wireguard" | "firefox") && profs.len() > 1 {
+ let tag = outbounds::tag(o);
+ let mut parts: Vec<J> = Vec::new();
+ let mut tags: Vec<J> = Vec::new();
+ for (i, (name, cfg)) in profs.iter().enumerate() {
+ let ptag = format!("{tag}-p{}", i + 1);
+ let mut ep = parse_wg_config(cfg)
+                .map_err(|e| format!("profile '{name}': {e}"))?;
+ ep.set("tag", J::s(&ptag));
+ tags.push(J::s(&ptag));
+ parts.push(ep);
+        }
+ parts.push(obj(vec![
+            ("type", J::s("urltest")), ("tag", J::s(&tag)),
+            ("outbounds", J::Arr(tags)),
+            ("url", J::s(URLTEST_URL)),
+            ("interval", J::s("30s")),
+            ("tolerance", J::Num(50.0)),
+            ("idle_timeout", J::s("5m")),
+            ("interrupt_exist_connections", J::Bool(false)),
+        ]));
+ return Ok(parts);
+    }
+ Ok(vec![outbound_json(o)?])
+}
+
 /// sing-box outbound/endpoint JSON for one unified outbound record.
+/// Multi-profile WireGuard returns just the urltest group (use
+/// outbound_parts for config generation).
 pub fn outbound_json(o: &J) -> Result<J, String> {
  let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
  let tag = outbounds::tag(o);
  match ty {
         "direct" => Ok(obj(vec![("type", J::s("direct")), ("tag", J::s("direct"))])),
         "warp" | "wireguard" => {
+ if outbounds::profiles(o).len() > 1 {
+ return Ok(outbound_parts(o)?.pop().unwrap());
+            }
  let wg = o.get("wg_config").map(|v| v.as_str()).unwrap_or("");
  let mut out = parse_wg_config(wg)?;
  out.set("tag", J::s(&tag));
  Ok(out)
         }
-        "firefox" if !o.get("wg_config").map(|v| v.as_str()).unwrap_or("").is_empty() => {
+        "firefox" if !outbounds::profiles(o).is_empty() => {
+ if outbounds::profiles(o).len() > 1 {
+ return Ok(outbound_parts(o)?.pop().unwrap());
+            }
  let mut out = parse_wg_config(o.get("wg_config").map(|v| v.as_str()).unwrap_or(""))?;
  out.set("tag", J::s(&tag));
  Ok(out)
@@ -721,12 +768,14 @@ pub fn merge_config_full(root: Option<&Path>, cfg: &J, users: &[J],
         // Even unhealthy enabled outbounds are written (health is a
         // routing decision, below); a malformed one is a hard error
         // with the outbound named, never a silent skip.
- let json = outbound_json(o).map_err(|e| format!(
+ let parts = outbound_parts(o).map_err(|e| format!(
             "outbound '{}': {e}", o.get("name").map(|v| v.as_str()).unwrap_or("")))?;
+ for json in parts {
  if json.get("type").map(|v| v.as_str()) == Some("wireguard") {
  endpoints.push(json);
-        } else {
+            } else {
  new_outs.push(json);
+            }
         }
     }
  cfg.set("outbounds", J::Arr(new_outs));
@@ -1427,6 +1476,37 @@ fn clash_get(root: &Path) -> Result<J, String> {
     }).map_err(|e| format!("clash_api bad response: {e}"))
 }
 
+/// Per-tag delay via clash_api /proxies/<tag>/delay.
+/// Err((true, _)) = clash_api unreachable (caller may fall back);
+/// Err((false, _)) = reachable but this tag failed/timed out.
+pub fn clash_delay(root: &Path, tag: &str) -> Result<f64, (bool, String)> {
+ let port = clash_port();
+ let secret = clash_secret(root);
+ let enc = |s: &str| s.bytes().map(|b| match b {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~'
+            => (b as char).to_string(),
+        _ => format!("%{b:02X}"),
+    }).collect::<String>();
+ let mut s = TcpStream::connect_timeout(
+        &format!("127.0.0.1:{port}").parse().unwrap(), Duration::from_secs(3))
+        .map_err(|e| (true, format!("clash_api unreachable: {e}")))?;
+ s.set_read_timeout(Some(Duration::from_secs(8))).ok();
+ let req = format!(
+        "GET /proxies/{}/delay?timeout=5000&url={} HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {secret}\r\n\r\n",
+        enc(tag), enc(URLTEST_URL));
+ s.write_all(req.as_bytes()).map_err(|e| (true, e.to_string()))?;
+ let mut raw = String::new();
+ s.read_to_string(&mut raw).map_err(|e| (true, e.to_string()))?;
+ let body = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+ let j = parse_json(body).map_err(|_| (false,
+        format!("clash_api delay bad response: {}", body.trim())))?;
+ match j.get("delay") {
+ Some(d) => Ok(d.as_f64()),
+ None => Err((false, j.get("message").map(|v| v.as_str().to_string())
+            .unwrap_or_else(|| "delay test failed".into()))),
+    }
+}
+
 fn store_users(root: &Path, users: &[J]) -> Result<(), String> {
  let f = users_file(root);
  let _lock = crate::helpers::lock_file_for(&f)?;
@@ -2090,6 +2170,40 @@ mod tests {
  assert_eq!(ep.get("tag").unwrap().as_str(), "out-warp1");
  assert_eq!(cfg.get("route").unwrap().get("final").unwrap().as_str(), "out-warp1");
  assert!(parse_wg_config("[Interface]\nPrivateKey = x\n").is_err());
+    }
+
+    #[test]
+ fn multi_profile_wg_urltest_group_keeps_connections() {
+ let (privk, pubk) = crate::crypto::wg_keypair();
+ let conf = |host: &str| format!(
+            "[Interface]\nPrivateKey = {privk}\nAddress = 10.2.0.2/32\n[Peer]\nPublicKey = {pubk}\nEndpoint = {host}:51820\n");
+ let proton = obj(vec![
+            ("id", J::s("proton")), ("name", J::s("Proton")),
+            ("type", J::s("wireguard")), ("enabled", J::Bool(true)),
+            ("healthy", J::Bool(true)),
+            ("profiles", J::Arr(vec![
+ obj(vec![("name", J::s("NL-1")), ("wg_config", J::s(&conf("nl.example.com")))]),
+ obj(vec![("name", J::s("DE-1")), ("wg_config", J::s(&conf("de.example.com")))]),
+            ]))]);
+ let state = ob_state(vec![direct_ob(), proton], "proton");
+ let (cfg, _, _) = merge_config(&cfg0(), &[], &state,
+            &obj(vec![]), 1000, None).unwrap();
+ let eps = cfg.get("endpoints").unwrap().as_arr();
+ assert_eq!(eps.len(), 2);
+ assert_eq!(eps[0].get("tag").unwrap().as_str(), "out-proton-p1");
+ assert_eq!(eps[1].get("tag").unwrap().as_str(), "out-proton-p2");
+ let group = cfg.get("outbounds").unwrap().as_arr().iter()
+            .find(|o| o.get("tag").map(|v| v.as_str()) == Some("out-proton"))
+            .expect("urltest group carries outbound tag");
+ assert_eq!(group.get("type").unwrap().as_str(), "urltest");
+ assert_eq!(group.get("interrupt_exist_connections").unwrap().as_bool(), false,
+            "live connection must keep its profile/IP");
+ assert_eq!(group.get("interval").unwrap().as_str(), "30s");
+ let members: Vec<&str> = group.get("outbounds").unwrap().as_arr()
+            .iter().map(|v| v.as_str()).collect();
+ assert_eq!(members, vec!["out-proton-p1", "out-proton-p2"]);
+ assert_eq!(cfg.get("route").unwrap().get("final").unwrap().as_str(),
+            "out-proton", "route target unchanged");
     }
 
     #[test]
