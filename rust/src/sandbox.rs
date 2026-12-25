@@ -907,6 +907,149 @@ fn restart_singbox(root: &Path) -> Result<bool, String> {
     }
 }
 
+
+/// Regenerate etc/client-link.txt (+ etc/reality.json,
+/// etc/panel-user-links.txt) from the CURRENT primary Reality
+/// inbound and a UUID that is actually in it.
+///
+/// Regression (2026-12-25, nl-ams05): installer only wrote
+/// client-link.txt on fresh generation; after reinstall + panel
+/// user sync the seed/manual UUID was gone from the inbound but
+/// the file still carried it -> sing-box "unknown UUID", client
+/// ping timeout, while panel/sub links worked. Sync must refresh
+/// this artifact every time, including no-change syncs (the
+/// stale-file case is exactly a no-change config).
+/// Choice order: keep existing link UUID if still in inbound
+/// (manual user preserved), else first active panel user, else
+/// first inbound user, else a clear comment (never a dead link).
+pub fn refresh_link_artifacts(root: &Path, cfg: &J, users: &[J], now: u64) {
+    let base = base(root);
+    let Some(primary) = cfg.get("inbounds")
+        .and_then(|v| v.as_arr().iter()
+            .find(|i| i.get("tag").map(|t| t.as_str()) == Some("reality-in"))
+            .or_else(|| v.as_arr().iter().find(|i|
+                i.get("type").map(|t| t.as_str()) == Some("vless")
+                && i.get("tls").and_then(|t| t.get("reality")).is_some()))
+            .cloned())
+    else { return };
+    let port = primary.get("listen_port").map(|v| v.as_f64()).unwrap_or(0.0) as u16;
+    if port == 0 { return; }
+    let tls = primary.get("tls").cloned().unwrap_or_else(|| obj(vec![]));
+    let reality = tls.get("reality").cloned().unwrap_or_else(|| obj(vec![]));
+    let sni = tls.get("server_name").map(|v| v.as_str().to_string())
+        .filter(|x| !x.is_empty())
+        .or_else(|| reality.get("handshake")
+            .and_then(|h| h.get("server")).map(|v| v.as_str().to_string()))
+        .unwrap_or_else(|| "www.microsoft.com".into());
+    let sid = reality.get("short_id")
+        .and_then(|v| v.as_arr().first().map(|x| x.as_str().to_string()))
+        .unwrap_or_default();
+    // Public key derived from the inbound private key so a stale
+    // reality.json/client-link can never disagree with sing-box.
+    let pbk = {
+        let privk = reality.get("private_key").map(|v| v.as_str()).unwrap_or("");
+        let derived = crate::crypto::b64_decode(privk)
+            .filter(|b| b.len() == 32)
+            .map(|b| {
+                let mut scalar = [0u8; 32];
+                scalar.copy_from_slice(&b);
+                let mut base_pt = [0u8; 32]; base_pt[0] = 9;
+                crate::crypto::b64(&crate::crypto::x25519(&scalar, &base_pt))
+                    .replace('+', "-").replace('/', "_")
+                    .trim_end_matches('=').to_string()
+            })
+            .unwrap_or_default();
+        if !derived.is_empty() { derived } else {
+            load_json(&base.join("etc/reality.json"))
+                .and_then(|r| r.get("public_key").map(|v| v.as_str().to_string()))
+                .unwrap_or_default()
+        }
+    };
+    let inbound_users: Vec<(String, String)> = primary.get("users")
+        .map(|u| u.as_arr().iter().map(|x| (
+            x.get("name").map(|v| v.as_str()).unwrap_or("").to_string(),
+            x.get("uuid").map(|v| v.as_str()).unwrap_or("").to_string(),
+        )).filter(|(_, u)| !u.is_empty()).collect())
+        .unwrap_or_default();
+    let in_inbound = |uuid: &str| inbound_users.iter().any(|(_, u)| u == uuid);
+    // Host: env (installer GAK_HOST) > sub-settings > reality.json
+    // > existing link. Port/SNI always from the live inbound.
+    let eff = outbounds::effective_params(root);
+    let old_link = std::fs::read_to_string(base.join("etc/client-link.txt"))
+        .unwrap_or_default();
+    let old_uuid = old_link.trim().strip_prefix("vless://")
+        .and_then(|r| r.split('@').next()).unwrap_or("").to_string();
+    let old_host = old_link.trim().split('@').nth(1)
+        .and_then(|r| r.split(':').next()).unwrap_or("").to_string();
+    let host = std::env::var("GAK_PUBLIC_HOST").ok()
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| if !eff.host.is_empty() { eff.host.clone() }
+            else { old_host.clone() });
+    if host.is_empty() { return; }
+    let fingerprint = if eff.fingerprint.is_empty() {
+        "chrome".to_string() } else { eff.fingerprint.clone() };
+    let make_link = |uuid: &str, remark: &str| format!(
+        "vless://{uuid}@{host}:{port}?encryption=none&flow=xtls-rprx-vision&security=reality&sni={sni}&fp={fingerprint}&pbk={pbk}&sid={sid}&type=tcp#{remark}");
+    let clean = |x: &str| x.chars()
+        .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' })
+        .collect::<String>();
+    let chosen: Option<(String, String)> =
+        if in_inbound(&old_uuid) {
+            Some((old_uuid.clone(), "Grandgetta-NoRoot".into()))
+        } else if let Some(u) = users.iter()
+            .filter(|u| user_active(u, now))
+            .find(|u| in_inbound(u.get("uuid").map(|v| v.as_str()).unwrap_or(""))) {
+            Some((u.get("uuid").map(|v| v.as_str()).unwrap_or("").to_string(),
+                  format!("Grandgetta-{}",
+                      clean(u.get("name").map(|v| v.as_str()).unwrap_or("user")))))
+        } else {
+            inbound_users.first().map(|(n, u)| (u.clone(),
+                if n.is_empty() { "Grandgetta-NoRoot".into() }
+                else { format!("Grandgetta-{}", clean(n)) }))
+        };
+    let _ = std::fs::create_dir_all(base.join("etc"));
+    match &chosen {
+        Some((uuid, remark)) => {
+            let link = make_link(uuid, remark);
+            if old_link.trim() != link {
+                if write_secret_file(&base.join("etc/client-link.txt"),
+                        &format!("{link}\n")).is_ok() {
+                    panel_log::info(root, "sync",
+                        "client-link.txt regenerated from current primary Reality inbound (stale UUID/host/port cannot survive sync)");
+                }
+            }
+        }
+        None => {
+            let _ = write_secret_file(&base.join("etc/client-link.txt"),
+                "# no valid user in the Reality inbound yet — add/enable a panel user, then re-copy from the panel subscription\n");
+        }
+    }
+    // reality.json mirrors the live primary (sub links read it).
+    let mut r = load_json(&base.join("etc/reality.json"))
+        .unwrap_or_else(|| obj(vec![]));
+    r.set("host", J::s(&host));
+    r.set("port", J::Num(port as f64));
+    r.set("sni", J::s(&sni));
+    if !pbk.is_empty() { r.set("public_key", J::s(&pbk)); }
+    if !sid.is_empty() { r.set("short_id", J::s(&sid)); }
+    r.set("flow", J::s("xtls-rprx-vision"));
+    let _ = write_secret_file(&base.join("etc/reality.json"),
+        &format!("{}\n", r.render()));
+    // panel-user-links.txt: one main link per active panel user,
+    // regenerated (never appended) so deleted/rotated users vanish.
+    let mut lines: Vec<String> = Vec::new();
+    for u in users.iter().filter(|u| user_active(u, now)) {
+        let uuid = u.get("uuid").map(|v| v.as_str()).unwrap_or("");
+        if uuid.is_empty() || !in_inbound(uuid) { continue; }
+        let name = u.get("name").map(|v| v.as_str()).unwrap_or("user");
+        lines.push(format!("{name} {}",
+            make_link(uuid, &format!("Grandgetta-{}", clean(name)))));
+    }
+    let _ = write_secret_file(&base.join("etc/panel-user-links.txt"),
+        &if lines.is_empty() { String::new() }
+         else { format!("{}\n", lines.join("\n")) });
+}
+
 /// Full sync against the live files. No-op when sandbox mode is off.
 pub fn sync(root: &Path) -> Result<Outcome, String> {
  if !enabled() {
@@ -1002,6 +1145,9 @@ fn sync_locked_force(root: &Path, force_restart: bool) -> Result<Outcome, String
  }
  if !disk_changed && !force_restart && !singbox_down
         && applied_hash == new_hash {
+        // Config unchanged, but link artifacts can still be stale
+        // (reinstall / user rotation) — refresh them anyway.
+ refresh_link_artifacts(root, &merged, &users, now);
  let _ = write_secret_file(&state_path(root), &new_managed.render());
  return Ok(Outcome { configured: true, changed: false, restarted: false,
  active_users: active, outbound: label });
@@ -1072,6 +1218,7 @@ fn sync_locked_force(root: &Path, force_restart: bool) -> Result<Outcome, String
  running singbox may still use the old config (alias links / traffic \
  counting inactive until singbox restarts)");
     }
+ refresh_link_artifacts(root, &merged, &users, now);
  write_secret_file(&state_path(root), &new_managed.render())?;
  panel_log::info(root, "sync", &format!(
         "config updated: {active} panel users, active outbound {label}, restarted={restarted}"));
@@ -2037,6 +2184,78 @@ mod tests {
  let e = normalize_wg_config("[Interface]\nAddress = 10.0.0.2/32\n")
             .unwrap_err();
  assert!(e.contains("PrivateKey") && e.contains("Endpoint"), "{e}");
+    }
+
+
+    #[test]
+    fn stale_client_link_uuid_regenerated_on_sync() {
+        // Regression 2026-12-25: client-link.txt carried a UUID no
+        // longer in the inbound -> "unknown UUID" / ping timeout.
+        let dir = std::env::temp_dir()
+            .join(format!("gg-stale-link-{}-{}", std::process::id(),
+                crate::crypto::token_urlsafe(6)));
+        let root = dir.join("ui");
+        std::fs::create_dir_all(dir.join("etc")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let (privk, pubk) = crate::crypto::wg_keypair();
+        let mut cfg = cfg0();
+        // Real private key so pbk derivation is exercised.
+        let mut ins = cfg.get("inbounds").unwrap().as_arr().to_vec();
+        let mut tls = ins[0].get("tls").unwrap().clone();
+        let mut reality = tls.get("reality").unwrap().clone();
+        reality.set("private_key", J::s(&privk));
+        tls.set("reality", reality);
+        ins[0].set("tls", tls);
+        ins[0].set("listen_port", J::Num(28253.0));
+        cfg.set("inbounds", J::Arr(ins));
+        let ali = user("ali", "bbbbbbbb-2222-4222-8222-222222222222",
+            false, 9999999999.0);
+        let state = ob_state(vec![direct_ob()], "direct");
+        let (merged, _, _) = merge_config(&cfg, &[ali.clone()],
+            &state, &obj(vec![]), 1000, None).unwrap();
+        // Stale artifacts: dead UUID, wrong host/port/sni/pbk.
+        std::fs::write(dir.join("etc/client-link.txt"),
+            "vless://99999999-9999-4999-8999-999999999999@old.example:11111?encryption=none&flow=xtls-rprx-vision&security=reality&sni=old.example&fp=chrome&pbk=STALE&sid=zz&type=tcp#Grandgetta-NoRoot\n").unwrap();
+        std::fs::write(dir.join("etc/reality.json"),
+            "{\"host\":\"old.example\",\"port\":11111,\"sni\":\"old.example\",\"public_key\":\"STALE\",\"short_id\":\"zz\"}\n").unwrap();
+        std::env::set_var("GAK_PUBLIC_HOST", "nl-ams05.altare.global");
+        refresh_link_artifacts(&root, &merged, &[ali], 1000);
+        std::env::remove_var("GAK_PUBLIC_HOST");
+        let link = std::fs::read_to_string(
+            dir.join("etc/client-link.txt")).unwrap();
+        let uuid = link.trim().strip_prefix("vless://").unwrap()
+            .split('@').next().unwrap().to_string();
+        let inbound_uuids: Vec<String> = merged.get("inbounds").unwrap()
+            .as_arr()[0].get("users").unwrap().as_arr().iter()
+            .map(|u| u.get("uuid").unwrap().as_str().to_string()).collect();
+        assert!(inbound_uuids.contains(&uuid),
+            "link uuid {uuid} must be in inbound {inbound_uuids:?}");
+        assert!(link.contains("@nl-ams05.altare.global:28253?"), "{link}");
+        assert!(link.contains("sni=www.microsoft.com"), "{link}");
+        assert!(link.contains(&format!("pbk={}",
+            pubk.replace('+', "-").replace('/', "_")
+                .trim_end_matches('='))), "{link}");
+        assert!(!link.contains("STALE") && !link.contains("old.example"));
+        let r = load_json(&dir.join("etc/reality.json")).unwrap();
+        assert_eq!(r.get("host").unwrap().as_str(), "nl-ams05.altare.global");
+        assert_eq!(r.get("port").unwrap().as_f64(), 28253.0);
+        let pul = std::fs::read_to_string(
+            dir.join("etc/panel-user-links.txt")).unwrap();
+        assert!(pul.contains("ali vless://bbbbbbbb-"), "{pul}");
+        // No valid user -> clear comment, never a dead link.
+        let empty = merge_config(&cfg0(), &[], &state,
+            &obj(vec![]), 1000, None).unwrap().0;
+        let mut ins2 = empty.get("inbounds").unwrap().as_arr().to_vec();
+        ins2[0].set("users", J::Arr(vec![]));
+        let mut empty2 = empty.clone();
+        empty2.set("inbounds", J::Arr(ins2));
+        std::env::set_var("GAK_PUBLIC_HOST", "nl-ams05.altare.global");
+        refresh_link_artifacts(&root, &empty2, &[], 1000);
+        std::env::remove_var("GAK_PUBLIC_HOST");
+        let link2 = std::fs::read_to_string(
+            dir.join("etc/client-link.txt")).unwrap();
+        assert!(link2.starts_with("# no valid user"), "{link2}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
