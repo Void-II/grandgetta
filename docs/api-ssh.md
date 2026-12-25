@@ -31,6 +31,10 @@ Root detection: `--root DIR`, `$GAK_ROOT`, `$GAK_HOME/ui`,
 | `status` / `health` | version, sandbox, counts, active outbound, traffic, `services` snapshot (panel/singbox running+pid from pidfiles, stopped flag) |
 | `logs [--which panel\|singbox\|events] [--lines N]` | tail `logs/panel.log` / `logs/singbox.log` / `logs/panel-events.log`; default `panel`, 200 lines, max 2000; `{ok,which,path,exists,lines:[...]}`; missing file = `exists:false`, empty lines, `note` (not an error) |
 | `services <restart\|stop\|start> [panel\|singbox\|all]` | default target `all`. singbox = exact panel logic (stopped flag + script). panel/all via `gak_user_mode.sh`: `all stop` = nuclear-stop, `all restart` = nuclear-restart, `all start` = plain start (no sweep-kill). Anything stopping the panel runs **detached** (`scheduled:true`, output → `logs/services.log`) so the API response is never eaten; poll `services status` |
+| `update [--check]` | one-click reinstall from `Void-II/grandgetta` main, **detached** (own process group, SIGHUP ignored; survives panel/singbox restart + SSH disconnect). Installer env rebuilt from `services.conf`: `GAK_ENGINE_PORT`→`GG_PORT`, `GAK_PUBLIC_HOST`→`GAK_HOST`, `GAK_SANDBOX=1` if sandbox, `GAK_REPO=Void-II/grandgetta`, `GAK_REPO_REF=main`, `GAK_ALLOW_UNVERIFIED=1`. Missing port/host = structured 400 (never guessed); already running = 409. Returns `{ok,scheduled:true,version,engine_port,public_host,sandbox,update:{...},detail}` immediately |
+| `update --check` | no side effects: `{ok,version,engine_port,public_host,sandbox,update:{running,pid,started_at,finished_at,exit_code,log_tail:[...last 50 of logs/update.log]}}` from `~/.gak-panel/update-state.json`; `running` = unfinished + wrapper pid alive |
+| `sub-settings get` | `{ok,settings:{host,port,sni,fingerprint,flow,remark_template,format,default_outbound_id,variant_snis,variant_fingerprints},effective_host,effective_port,effective_sni}` |
+| `sub-settings set [--host H] [--port P] [--sni H] [--fingerprint F] [--flow F] [--remark-template T] [--format base64\|plain\|singbox\|clash] [--default-outbound-id ID] [--variant-snis a,b] [--variant-fingerprints a,b]` | partial update, exact panel validation/save (`ui/sub-settings.json`); invalid = 400, no partial save; unknown field = 400. Empty string clears host/sni/flow/variants/default outbound, `--port 0` = auto, `--fingerprint ""` resets to `chrome`; `sing-box` accepted, stored as `singbox`. `--stdin`/`--json` partial object also accepted. Defaults: host/sni `""`, port `0`, fingerprint `chrome`, flow `xtls-rprx-vision`, remark_template `Grandgetta-{user}`, format `base64` |
 | `services status` | `{ok,version,services:{panel:{running,pid,stopped_flag},singbox:{...},stopped:[...]}}` |
 | `users list` | full public records (no token hashes) |
 | `users get <name>` | |
@@ -73,6 +77,10 @@ ssh root@<node>.altare.global -p <ssh-port> \
   '~/.gak-panel/bin/gak-api logs --which singbox --lines 100'
 ssh root@<node>.altare.global -p <ssh-port> \
   '~/.gak-panel/bin/gak-api services restart all'   # detached; then poll services status
+ssh root@<node>.altare.global -p <ssh-port> \
+  '~/.gak-panel/bin/gak-api update'            # detached reinstall; poll update --check
+ssh root@<node>.altare.global -p <ssh-port> \
+  '~/.gak-panel/bin/gak-api sub-settings set --format singbox --sni www.microsoft.com'
 ```
 
 GitHub Actions (example only — no workflow ships in this repo;

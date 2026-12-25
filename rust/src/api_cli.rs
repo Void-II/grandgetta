@@ -33,6 +33,8 @@ status | health
 logs [--which panel|singbox|events] [--lines N]   (default panel, 200, max 2000)
 services <restart|stop|start> [panel|singbox|all]   (default all)
 services status
+update [--check]   (detached reinstall from Void-II/grandgetta main;
+          --check polls state + logs/update.log tail)
 users list
 users get <name>
 users add --name N [--days D] [--volume-gb G] [--uuid U]
@@ -64,6 +66,12 @@ inbounds edit <id> [--name N] [--port P] [--sni H] [...]
 inbounds remove <id> | enable <id> | disable <id>
 sub fetch <name|uuid|token> [--format base64|plain|singbox|clash]
 sub check <name|uuid|token>
+sub-settings get
+sub-settings set [--host H] [--port P] [--sni H] [--fingerprint F]
+          [--flow F] [--remark-template T] [--format base64|plain|singbox|clash]
+          [--default-outbound-id ID] [--variant-snis a,b] [--variant-fingerprints a,b]
+          (partial; empty string clears host/sni/flow/variants, port 0 = auto;
+           --stdin/--json partial object also accepted)
 
 Any create/edit also accepts --json '<obj>' (merged, flags win)
 or --stdin (JSON object on stdin) for full panel-API fields.
@@ -96,7 +104,8 @@ fn parse_args(raw: &[String]) -> Args {
             if let Some((k, v)) = f.split_once('=') {
                 flags.push((k.replace('-', "_"), Some(v.to_string())));
             } else if matches!(f, "secrets" | "stdin" | "reset-used"
-                | "regen-uuid" | "regen-token" | "disabled" | "help") {
+                | "regen-uuid" | "regen-token" | "disabled" | "help"
+                | "check") {
                 flags.push((f.replace('-', "_"), None));
             } else if i + 1 < raw.len() {
                 flags.push((f.replace('-', "_"), Some(raw[i + 1].clone())));
@@ -213,7 +222,7 @@ fn body_of(a: &Args) -> Result<J, (u16, String)> {
         match k.as_str() {
             "root" | "json" | "stdin" | "secrets" | "format"
             | "wg_config_file" | "reset_used" | "regen_uuid"
-            | "regen_token" | "help" | "which" | "lines" => {}
+            | "regen_token" | "help" | "which" | "lines" | "check" => {}
             "disabled" => {
                 let b = v.as_deref().map(|x| x != "false").unwrap_or(true);
                 body.set("disabled", J::Bool(b));
@@ -431,6 +440,274 @@ fn services_cmd(root: &Path, a: &Args) -> Res {
     ]))
 }
 
+
+/// Saved install config for `update`: services.conf panel line
+/// (GAK_ENGINE_PORT/GAK_PUBLIC_HOST/GAK_SANDBOX), env as fallback.
+struct InstallCfg {
+    engine_port: Option<u16>,
+    public_host: Option<String>,
+    sandbox: bool,
+}
+
+fn install_cfg(root: &Path) -> InstallCfg {
+    let mut map: Vec<(String, String)> = Vec::new();
+    let base = crate::panel_log::base_dir(root);
+    if let Ok(conf) = std::fs::read_to_string(base.join("services.conf")) {
+        for line in conf.lines() {
+            let Some(rest) = line.strip_prefix("panel|") else { continue };
+            for tok in rest.split_whitespace() {
+                if tok.contains("/bin/grandgetta") { break; }
+                if let Some((k, v)) = tok.split_once('=') {
+                    if k.starts_with("GAK_") {
+                        map.push((k.to_string(), v.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    let get = |k: &str| map.iter().rev().find(|(n, _)| n == k)
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var(k).ok().filter(|v| !v.is_empty()));
+    InstallCfg {
+        engine_port: get("GAK_ENGINE_PORT")
+            .and_then(|v| v.parse::<u16>().ok()).filter(|p| *p > 0),
+        public_host: get("GAK_PUBLIC_HOST"),
+        sandbox: matches!(get("GAK_SANDBOX").as_deref(),
+            Some("1") | Some("true") | Some("yes")),
+    }
+}
+
+/// Installer env for a one-click update. Pure builder (unit
+/// tested); caller guarantees port/host are present.
+fn update_env(cfg: &InstallCfg) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("GAK_REPO".into(), "Void-II/grandgetta".into()),
+        ("GAK_REPO_REF".into(), "main".into()),
+        ("GAK_ALLOW_UNVERIFIED".into(), "1".into()),
+        ("GG_PORT".into(),
+            cfg.engine_port.map(|p| p.to_string()).unwrap_or_default()),
+        ("GAK_HOST".into(), cfg.public_host.clone().unwrap_or_default()),
+    ];
+    if cfg.sandbox {
+        env.push(("GAK_SANDBOX".into(), "1".into()));
+    }
+    env
+}
+
+fn update_state_path(root: &Path) -> PathBuf {
+    crate::panel_log::base_dir(root).join("update-state.json")
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn pid_alive(pid: u64) -> bool {
+    pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Read update-state.json; running = unfinished and (wrapper pid
+/// alive, or just scheduled with no pid recorded yet and started
+/// <10 min ago — covers the spawn race without wedging forever
+/// if the wrapper died before writing its pid).
+fn update_state(root: &Path) -> J {
+    let st = std::fs::read_to_string(update_state_path(root)).ok()
+        .and_then(|t| parse_json(&t).ok());
+    let log = crate::panel_log::log_dir(root).join("update.log");
+    let tail: Vec<J> = std::fs::read_to_string(&log).unwrap_or_default()
+        .lines().rev().take(50).collect::<Vec<_>>()
+        .into_iter().rev().map(J::s).collect();
+    let (mut running, mut pid, mut started, mut finished, mut code) =
+        (false, J::Null, J::Null, J::Null, J::Null);
+    if let Some(st) = st {
+        pid = st.get("pid").cloned().unwrap_or(J::Null);
+        started = st.get("started_at").cloned().unwrap_or(J::Null);
+        finished = st.get("finished_at").cloned().unwrap_or(J::Null);
+        code = st.get("exit_code").cloned().unwrap_or(J::Null);
+        if finished == J::Null {
+            let p = pid.as_f64() as u64;
+            let started_unix = st.get("started_at_unix")
+                .map(|v| v.as_f64() as u64).unwrap_or(0);
+            running = pid_alive(p)
+                || (p == 0 && started_unix > 0
+                    && now_unix().saturating_sub(started_unix) < 600);
+        }
+    }
+    obj(vec![
+        ("running", J::Bool(running)),
+        ("pid", pid),
+        ("started_at", started),
+        ("finished_at", finished),
+        ("exit_code", code),
+        ("log_tail", J::Arr(tail)),
+    ])
+}
+
+fn update_report(root: &Path, cfg: &InstallCfg) -> J {
+    obj(vec![
+        ("ok", J::Bool(true)),
+        ("version", J::s(crate::VERSION)),
+        ("engine_port", cfg.engine_port
+            .map(|p| J::Num(p as f64)).unwrap_or(J::Null)),
+        ("public_host", cfg.public_host.as_deref()
+            .map(J::s).unwrap_or(J::Null)),
+        ("sandbox", J::Bool(cfg.sandbox)),
+        ("update", update_state(root)),
+    ])
+}
+
+/// `update [--check]`: one-click reinstall from the fork's main,
+/// detached (own process group, SIGHUP ignored) so it survives
+/// panel/singbox restart and SSH disconnect. Installer env is
+/// rebuilt from services.conf — never guessed: missing engine
+/// port/host is a structured error. GAK_UPDATE_INSTALL_CMD
+/// overrides the install command (tests/stubbing only).
+fn update_cmd(root: &Path, a: &Args) -> Res {
+    if a.pos.len() > 1 {
+        return Err(err(400, "usage: update [--check]"));
+    }
+    let cfg = install_cfg(root);
+    if a.has("check") {
+        return Ok(update_report(root, &cfg));
+    }
+    let mut missing: Vec<&str> = Vec::new();
+    if cfg.engine_port.is_none() { missing.push("engine port (GAK_ENGINE_PORT in services.conf)"); }
+    if cfg.public_host.is_none() { missing.push("public host (GAK_PUBLIC_HOST in services.conf)"); }
+    if !missing.is_empty() {
+        return Err(err(400, format!(
+            "cannot update: missing {}; reinstall once manually with \
+             GG_PORT/GAK_HOST so they are saved, then update works",
+            missing.join(" and "))));
+    }
+    if update_state(root).get("running").map(|v| v.as_bool()) == Some(true) {
+        return Err(err(409,
+            "update already running; poll `gak-api update --check`"));
+    }
+    let base = crate::panel_log::base_dir(root);
+    let _ = std::fs::create_dir_all(crate::panel_log::log_dir(root));
+    let state = update_state_path(root);
+    let log = crate::panel_log::log_dir(root).join("update.log");
+    let started = now_unix();
+    // Pre-write state so an immediate --check / second update
+    // sees it as running; the wrapper overwrites with its pid.
+    let pre = obj(vec![
+        ("pid", J::Null),
+        ("started_at", J::s(&crate::panel_log::iso_utc(started))),
+        ("started_at_unix", J::Num(started as f64)),
+        ("finished_at", J::Null),
+        ("exit_code", J::Null),
+        ("version_from", J::s(crate::VERSION)),
+    ]);
+    std::fs::write(&state, pre.render())
+        .map_err(|e| err(500, format!("write update state: {e}")))?;
+    {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true).append(true).open(&log) {
+            let _ = writeln!(f, "=== gak-api update from v{} at {} \
+                (GG_PORT={} GAK_HOST={} sandbox={}) ===",
+                crate::VERSION, crate::panel_log::iso_utc(started),
+                cfg.engine_port.unwrap_or(0),
+                cfg.public_host.as_deref().unwrap_or(""), cfg.sandbox);
+        }
+    }
+    let install_cmd = std::env::var("GAK_UPDATE_INSTALL_CMD")
+        .ok().filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "set -o pipefail; curl -fsSL \
+            https://raw.githubusercontent.com/Void-II/grandgetta/main/install.sh \
+            | bash".to_string());
+    // Wrapper: record pid, run installer appending to update.log,
+    // record finish + exit code. State writes go through a tmp
+    // file + mv so --check never reads a torn JSON.
+    let wrapper = format!(
+        "trap '' HUP; S=$(date -u +%Y-%m-%dT%H:%M:%SZ); \
+         write_state() {{ printf '%s' \"$1\" > {state}.tmp.$$ && mv {state}.tmp.$$ {state}; }}; \
+         write_state \"{{\\\"pid\\\":$$,\\\"started_at\\\":\\\"$S\\\",\\\"started_at_unix\\\":{started},\\\"finished_at\\\":null,\\\"exit_code\\\":null,\\\"version_from\\\":\\\"{version}\\\"}}\"; \
+         {{ {install_cmd}; }} >> {log} 2>&1; rc=$?; \
+         write_state \"{{\\\"pid\\\":$$,\\\"started_at\\\":\\\"$S\\\",\\\"started_at_unix\\\":{started},\\\"finished_at\\\":\\\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\\\",\\\"exit_code\\\":$rc,\\\"version_from\\\":\\\"{version}\\\"}}\"; \
+         echo \"=== gak-api update finished rc=$rc ===\" >> {log}; \
+         exit $rc",
+        state = shell_quote(&state.display().to_string()),
+        log = shell_quote(&log.display().to_string()),
+        started = started,
+        version = crate::VERSION,
+        install_cmd = install_cmd,
+    );
+    use std::os::unix::process::CommandExt;
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", &wrapper])
+        .env("GAK_HOME", &base)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    for (k, v) in update_env(&cfg) { cmd.env(k, v); }
+    cmd.spawn().map_err(|e| err(500, format!("schedule update: {e}")))?;
+    crate::panel_log::info(root, "system",
+        &format!("api update scheduled from v{}", crate::VERSION));
+    let mut out = update_report(root, &cfg);
+    out.set("scheduled", J::Bool(true));
+    out.set("detail", J::s(
+        "update scheduled detached (output: logs/update.log); \
+         poll `gak-api update --check`"));
+    Ok(out)
+}
+
+
+/// `sub-settings get|set`: panel subscription settings via the
+/// exact panel logic (outbounds::sub_settings_api validation +
+/// save; invalid => 400, no partial save). Reshaped to
+/// {ok, settings:{...}, effective_host/port/sni}.
+fn sub_settings_cmd(root: &Path, a: &Args) -> Res {
+    const FIELDS: &[&str] = &["host", "port", "sni", "fingerprint",
+        "flow", "remark_template", "format", "default_outbound_id",
+        "variant_snis", "variant_fingerprints"];
+    let reshape = |text: String| -> Res {
+        let j = parse_json(&text).map_err(|e| err(500, e))?;
+        let mut settings = obj(vec![]);
+        for f in FIELDS {
+            settings.set(f, j.get(f).cloned().unwrap_or(J::Null));
+        }
+        Ok(obj(vec![
+            ("ok", J::Bool(true)),
+            ("settings", settings),
+            ("effective_host", j.get("effective_host").cloned().unwrap_or(J::Null)),
+            ("effective_port", j.get("effective_port").cloned().unwrap_or(J::Null)),
+            ("effective_sni", j.get("effective_sni").cloned().unwrap_or(J::Null)),
+        ]))
+    };
+    match a.pos.get(1).map(|s| s.as_str()) {
+        Some("get") => reshape(outbounds::sub_settings_api(root, "GET", "")?),
+        Some("set") => {
+            let mut body = body_of(a)?;
+            // body_of skips --format (sub fetch); here it is a field.
+            if let Some(f) = a.flag("format") {
+                body.set("format", J::s(f));
+            }
+            let mut clean = obj(vec![]);
+            if let J::Obj(m) = body {
+                for (k, v) in m {
+                    if !FIELDS.contains(&k.as_str()) {
+                        return Err(err(400, format!(
+                            "unknown sub-settings field: {k}")));
+                    }
+                    // Panel spelling is "singbox"; accept the
+                    // hyphenated form panel users may type.
+                    let v = if k == "format" && v.as_str() == "sing-box" {
+                        J::s("singbox")
+                    } else { v };
+                    clean.set(&k, v);
+                }
+            }
+            reshape(outbounds::sub_settings_api(
+                root, "POST", &clean.render())?)
+        }
+        _ => Err(err(400, "usage: sub-settings get|set [flags]")),
+    }
+}
+
 fn dispatch(root: &Path, a: &Args) -> Res {
     let cmd: Vec<&str> = a.pos.iter().map(|s| s.as_str()).collect();
     match cmd.as_slice() {
@@ -452,6 +729,8 @@ fn dispatch(root: &Path, a: &Args) -> Res {
         }
         ["logs", ..] => logs_cmd(root, a),
         ["services", ..] => services_cmd(root, a),
+        ["update", ..] => update_cmd(root, a),
+        ["sub-settings", ..] => sub_settings_cmd(root, a),
         ["users", "list"] => panel_get(root, "users", "/api/users"),
         ["users", "get", ..] => {
             let u = resolve_user(root, &need_pos(a, 2, "user name")?)?;
@@ -769,6 +1048,150 @@ mod tests {
             .unwrap_err().0, 500);
         assert_eq!(shell_quote("/a b/c"), "'/a b/c'");
         assert_eq!(shell_quote("/a'b"), "'/a'\\''b'");
+        std::env::remove_var("GAK_HOME");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn update_check_and_schedule() {
+        let root = tmp_root("update");
+        let base = root.parent().unwrap().to_path_buf();
+        std::env::remove_var("GAK_ENGINE_PORT");
+        std::env::remove_var("GAK_PUBLIC_HOST");
+        // --check with no state/conf: ok, nulls, not running
+        let out = cli(&root, &["update", "--check"]).unwrap();
+        assert_eq!(out.get("version").unwrap().as_str(), crate::VERSION);
+        assert_eq!(out.get("engine_port").unwrap(), &J::Null);
+        assert_eq!(out.get("update").unwrap()
+            .get("running").unwrap().as_bool(), false);
+        assert_eq!(out.get("update").unwrap()
+            .get("log_tail").unwrap().as_arr().len(), 0);
+        // plain update without saved port/host: structured error
+        let e = cli(&root, &["update"]).unwrap_err();
+        assert_eq!(e.0, 400);
+        assert!(e.1.contains("GAK_ENGINE_PORT"), "{}", e.1);
+        assert!(e.1.contains("GAK_PUBLIC_HOST"), "{}", e.1);
+        // bogus positional: usage error
+        assert_eq!(cli(&root, &["update", "now"]).unwrap_err().0, 400);
+        // env builder: exact installer env, sandbox flag only if set
+        let cfg = InstallCfg { engine_port: Some(25338),
+            public_host: Some("nl-ams03.altare.global".into()),
+            sandbox: true };
+        let env = update_env(&cfg);
+        let get = |k: &str| env.iter().find(|(n, _)| n == k)
+            .map(|(_, v)| v.as_str());
+        assert_eq!(get("GAK_REPO"), Some("Void-II/grandgetta"));
+        assert_eq!(get("GAK_REPO_REF"), Some("main"));
+        assert_eq!(get("GAK_ALLOW_UNVERIFIED"), Some("1"));
+        assert_eq!(get("GG_PORT"), Some("25338"));
+        assert_eq!(get("GAK_HOST"), Some("nl-ams03.altare.global"));
+        assert_eq!(get("GAK_SANDBOX"), Some("1"));
+        let cfg2 = InstallCfg { sandbox: false, ..InstallCfg {
+            engine_port: Some(1), public_host: Some("h".into()),
+            sandbox: false } };
+        assert!(update_env(&cfg2).iter().all(|(n, _)| n != "GAK_SANDBOX"));
+        // saved config + stub installer: schedule, refuse double,
+        // poll to completion, log + state transitions visible
+        std::fs::write(base.join("services.conf"), format!(
+            "panel|env GAK_SANDBOX=1 GAK_HOME={} GAK_ENGINE_PORT=25338 \
+             GAK_PUBLIC_HOST=nl-ams03.altare.global {}/bin/grandgetta serve\n",
+            base.display(), base.display())).unwrap();
+        std::env::set_var("GAK_UPDATE_INSTALL_CMD",
+            "echo stub-install GG_PORT=$GG_PORT GAK_HOST=$GAK_HOST; sleep 1");
+        let out = cli(&root, &["update"]).unwrap();
+        assert_eq!(out.get("scheduled").unwrap().as_bool(), true);
+        assert_eq!(out.get("engine_port").unwrap().as_f64(), 25338.0);
+        assert_eq!(out.get("public_host").unwrap().as_str(),
+            "nl-ams03.altare.global");
+        assert_eq!(out.get("sandbox").unwrap().as_bool(), true);
+        // already running: refused
+        assert_eq!(cli(&root, &["update"]).unwrap_err().0, 409);
+        let mut done = None;
+        for _ in 0..100 {
+            let out = cli(&root, &["update", "--check"]).unwrap();
+            let u = out.get("update").unwrap().clone();
+            if !u.get("running").unwrap().as_bool()
+                && u.get("exit_code").unwrap() != &J::Null {
+                done = Some(u);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let u = done.expect("update stub should finish");
+        assert_eq!(u.get("exit_code").unwrap().as_f64(), 0.0);
+        assert!(u.get("finished_at").unwrap() != &J::Null);
+        let tail = u.get("log_tail").unwrap().render();
+        assert!(tail.contains("stub-install GG_PORT=25338"), "{tail}");
+        assert!(tail.contains("finished rc=0"), "{tail}");
+        std::env::remove_var("GAK_UPDATE_INSTALL_CMD");
+        std::env::remove_var("GAK_HOME");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn sub_settings_get_set() {
+        let root = tmp_root("subset");
+        let base = root.parent().unwrap().to_path_buf();
+        std::env::remove_var("GAK_PUBLIC_HOST");
+        std::env::remove_var("GAK_ENGINE_PORT");
+        // defaults
+        let out = cli(&root, &["sub-settings", "get"]).unwrap();
+        let s = out.get("settings").unwrap();
+        assert_eq!(s.get("host").unwrap().as_str(), "");
+        assert_eq!(s.get("port").unwrap().as_f64(), 0.0);
+        assert_eq!(s.get("sni").unwrap().as_str(), "");
+        assert_eq!(s.get("fingerprint").unwrap().as_str(), "chrome");
+        assert_eq!(s.get("flow").unwrap().as_str(), "xtls-rprx-vision");
+        assert_eq!(s.get("remark_template").unwrap().as_str(),
+            "Grandgetta-{user}");
+        assert_eq!(s.get("format").unwrap().as_str(), "base64");
+        assert_eq!(s.get("default_outbound_id").unwrap().as_str(), "");
+        assert_eq!(s.get("variant_snis").unwrap().as_str(), "");
+        assert_eq!(s.get("variant_fingerprints").unwrap().as_str(), "");
+        // partial set via flags; sing-box alias normalized
+        let out = cli(&root, &["sub-settings", "set",
+            "--host", "nl-ams03.altare.global", "--port", "25338",
+            "--sni", "www.microsoft.com", "--format", "sing-box",
+            "--remark-template", "GG-{user}-{outbound}"]).unwrap();
+        let s = out.get("settings").unwrap();
+        assert_eq!(s.get("host").unwrap().as_str(),
+            "nl-ams03.altare.global");
+        assert_eq!(s.get("port").unwrap().as_f64(), 25338.0);
+        assert_eq!(s.get("format").unwrap().as_str(), "singbox");
+        assert_eq!(out.get("effective_host").unwrap().as_str(),
+            "nl-ams03.altare.global");
+        assert_eq!(out.get("effective_port").unwrap().as_f64(), 25338.0);
+        // untouched fields kept; persisted to ui/sub-settings.json
+        assert_eq!(s.get("fingerprint").unwrap().as_str(), "chrome");
+        assert!(root.join("sub-settings.json").exists());
+        let out = cli(&root, &["sub-settings", "get"]).unwrap();
+        assert_eq!(out.get("settings").unwrap()
+            .get("remark_template").unwrap().as_str(),
+            "GG-{user}-{outbound}");
+        // partial set via --json; empty string clears override
+        let out = cli(&root, &["sub-settings", "set",
+            "--json", "{\"host\":\"\",\"port\":0,\"flow\":\"\"}"]).unwrap();
+        let s = out.get("settings").unwrap();
+        assert_eq!(s.get("host").unwrap().as_str(), "");
+        assert_eq!(s.get("port").unwrap().as_f64(), 0.0);
+        assert_eq!(s.get("flow").unwrap().as_str(), "");
+        assert_eq!(s.get("sni").unwrap().as_str(), "www.microsoft.com");
+        // invalid values: 400 and NO partial save (host in the
+        // same call as a bad format must not stick)
+        for args in [
+            vec!["sub-settings", "set", "--host", "ok.example.com",
+                 "--format", "yaml"],
+            vec!["sub-settings", "set", "--fingerprint", "netscape"],
+            vec!["sub-settings", "set", "--port", "70000"],
+            vec!["sub-settings", "set", "--host", "bad host!"],
+            vec!["sub-settings", "set", "--remark-template", ""],
+            vec!["sub-settings", "set", "--bogus-field", "x"],
+            vec!["sub-settings", "bogus"],
+        ] {
+            assert_eq!(cli(&root, &args).unwrap_err().0, 400, "{args:?}");
+        }
+        let out = cli(&root, &["sub-settings", "get"]).unwrap();
+        assert_eq!(out.get("settings").unwrap()
+            .get("host").unwrap().as_str(), "");
         std::env::remove_var("GAK_HOME");
         let _ = std::fs::remove_dir_all(&base);
     }
