@@ -2240,7 +2240,7 @@ function renderSubSettings(s) {
     obField(t("Fingerprint"), fpSel),
     obField(t("Flow"), flowSel),
     obField(t("Remark template {user} {outbound}"),
-      mkInput("sub-remark", s.remark_template || "Grandgetta-{user}")),
+      mkInput("sub-remark", s.remark_template ?? "Grandgetta-{user}", "empty = outbound name")),
     obField(t("Subscription format"), fmtSel),
     obField(t("Variant SNIs (comma list, optional)"),
       mkInput("sub-variant-snis", s.variant_snis || "", "www.microsoft.com,www.apple.com")),

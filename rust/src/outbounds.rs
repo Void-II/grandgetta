@@ -2503,9 +2503,11 @@ pub fn sub_settings_api(root: &Path, method: &str, body: &str)
  s.set("flow", J::s(flow));
     }
  if let Some(v) = j.get("remark_template") {
+        // Empty is allowed: link generation falls back to the
+        // outbound name. Only a large sanity cap remains.
  let t = v.as_str().trim();
- if t.is_empty() || t.chars().count() > 80 || t.chars().any(|c| c.is_control()) {
- return Err(err("remark_template required (max 80 chars); placeholders {user} {outbound}"));
+ if t.chars().count() > 1000 {
+ return Err(err("remark_template too long (max 1000 chars)"));
         }
  s.set("remark_template", J::s(t));
     }
@@ -2621,7 +2623,18 @@ pub struct UserLink {
 
 fn remark_for(template: &str, user: &str, outbound_name: &str) -> String {
  let r = template.replace("{user}", user).replace("{outbound}", outbound_name);
- r.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect()
+ let r: String = r.chars()
+        .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' })
+        .collect();
+ if r.trim_matches('-').is_empty() {
+        // Empty template (or placeholders resolved empty): fall
+        // back to outbound name, then user name.
+ let fb = if outbound_name.trim().is_empty() { user } else { outbound_name };
+ let fb: String = fb.chars()
+            .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' })
+            .collect();
+ if fb.trim_matches('-').is_empty() { "Grandgetta".into() } else { fb }
+    } else { r }
 }
 
 fn vless_link(p: &Params, uuid: &str, remark: &str,
@@ -2724,6 +2737,17 @@ pub fn user_links(root: &Path, user: &J) -> Vec<UserLink> {
                         .replace("{outbound}", outbound_name)
                         .replace("{inbound}", inbound_name);
  remark = clean(&remark);
+ if remark.trim_matches('-').is_empty() {
+                    // Empty remark_template: name the config after
+                    // its outbound (then user) instead of "".
+ let fb = if outbound_name.trim().is_empty() {
+ name
+                    } else { outbound_name.as_str() };
+ remark = clean(fb);
+ if remark.trim_matches('-').is_empty() {
+ remark = "Grandgetta".into();
+                    }
+                }
  let default_sni = inbound.get("sni")
                         .map(|v| v.as_str()).unwrap_or("");
  if !sni.is_empty() && sni != default_sni {
@@ -2752,14 +2776,18 @@ pub fn user_links(root: &Path, user: &J) -> Vec<UserLink> {
  let outs_snapshot = outs.clone();
  for l in links.iter_mut() {
  if !p.remark_template.contains("{inbound}") && inbounds.len() > 1 {
- let iname = l.inbound.get("name").map(|v| v.as_str()).unwrap_or("");
- l.remark = format!("{}-{}", l.remark, clean(iname));
+ let iname = clean(l.inbound.get("name").map(|v| v.as_str()).unwrap_or(""));
+ if !iname.is_empty() && !l.remark.ends_with(&iname) {
+ l.remark = format!("{}-{}", l.remark, iname);
+                }
             }
  if !p.remark_template.contains("{outbound}") && idents.len() > 1 {
- let oname = find(&outs_snapshot, &l.outbound_id)
+ let oname = clean(&find(&outs_snapshot, &l.outbound_id)
                     .map(|o| o.get("name").map(|v| v.as_str()).unwrap_or("").to_string())
-                    .unwrap_or_default();
- l.remark = format!("{}-{}", l.remark, clean(&oname));
+                    .unwrap_or_default());
+ if !oname.is_empty() && !l.remark.ends_with(&oname) {
+ l.remark = format!("{}-{}", l.remark, oname);
+                }
             }
         }
     }
@@ -3205,6 +3233,19 @@ mod tests {
  assert!(sb.contains("\"reality\"") && sb.contains("cdn.example.com"));
  let clash = sub_body(&root, &user, "clash").unwrap();
  assert!(clash.contains("reality-opts") && clash.contains("GG-ali-WARP-DE"));
+        // Empty remark_template is accepted; remarks fall back
+        // to outbound names instead of empty fragments.
+ sub_settings_api(&root, "POST", r#"{"remark_template":""}"#).unwrap();
+ let links = user_links(&root, &user);
+ assert_eq!(links.len(), 2);
+ assert!(links[0].link.ends_with("#Direct"), "{}", links[0].link);
+ assert!(links[1].link.ends_with("#WARP-DE"), "{}", links[1].link);
+        // Long templates are fine too (no 80-char cap).
+ let long = "X".repeat(200);
+ sub_settings_api(&root, "POST",
+            &format!(r#"{{"remark_template":"{long}-{{user}}"}}"#)).unwrap();
+ let links = user_links(&root, &user);
+ assert!(links[0].remark.starts_with(&long), "{}", links[0].remark);
  std::env::remove_var("GAK_HOME");
     }
 
