@@ -58,6 +58,13 @@ outbounds edit <id> [same flags as create; blank secrets are kept]
           (max 32; list shows profile_count/profile_names,
           get --secrets returns profiles with configs,
           test returns per-profile delay verdicts)
+          edit profiles is the full list: wg_config "__SAVED__"
+          or "" keeps the stored config (by name, else index;
+          no match = 400 profiles[i]), omitted = removed.
+          {"append_profiles":[{name,wg_config},...]} appends new
+          profiles without touching existing (names deduped
+          " (2)", cap 32 total; on create = profiles; with
+          profiles, profiles applies first, then append)
 outbounds remove <id> | test <id> | activate <id>
 outbounds toggle <id> [--enabled true|false] | sleep <id> | wake <id>
 outbounds warp-register [--name N]

@@ -628,34 +628,93 @@ pub fn probe(host: &str, port: u16) -> Result<f64, String> {
  Err(last)
 }
 
-/// Parse+normalize a profiles array from an API body. Entries:
-/// {name, wg_config} objects or bare config strings.
-fn parse_profiles(body: &J) -> Result<Option<Vec<(String, String)>>, (u16, String)> {
-    let Some(v) = body.get("profiles") else { return Ok(None) };
+/// Placeholder a client sends for a stored profile config it was
+/// never shown (the public list masks secrets): "keep the saved
+/// config". An empty `wg_config` in a `profiles` entry means the
+/// same. Never stored.
+pub(crate) const SAVED_WG_CONFIG: &str = "__SAVED__";
+
+/// Parse+normalize a profile list (`profiles` or
+/// `append_profiles`) from an API body. Entries: {name,
+/// wg_config} objects or bare config strings. An empty array is
+/// treated as omitted (None).
+///
+/// `profiles` (`allow_saved`): an entry whose wg_config is
+/// "__SAVED__" or empty keeps the stored config, matched by
+/// (explicit) name first, else by the same index; no stored
+/// match is a 400 naming `profiles[i]`. The kept config is
+/// stored exactly as-is. The list is the full new list, so a
+/// stored profile omitted from it is removed.
+///
+/// `append_profiles` (!allow_saved): every entry must carry a
+/// real, valid config ("__SAVED__"/empty is a 400 naming
+/// `append_profiles[i]`); entries append after `taken` (the
+/// profiles already in the final list). Names dedupe against
+/// `taken` and earlier entries with the usual " (2)" suffix;
+/// unnamed entries get `profile-<position in final list>`.
+///
+/// Either way the final total is capped at 32 (400, checked
+/// before any entry is validated/stored).
+fn parse_profile_list(body: &J, key: &str,
+                      stored: &[(String, String)], allow_saved: bool,
+                      taken: &[(String, String)])
+    -> Result<Option<Vec<(String, String)>>, (u16, String)>
+{
+    let Some(v) = body.get(key) else { return Ok(None) };
     let arr = v.as_arr();
     if arr.is_empty() { return Ok(None); }
-    if arr.len() > 32 {
-        return Err((400, "profiles: max 32 WireGuard profiles per outbound".into()));
+    if taken.len() + arr.len() > 32 {
+        return Err((400, format!(
+            "{key}: max 32 WireGuard profiles per outbound (would be {} total)",
+            taken.len() + arr.len())));
     }
     let mut out: Vec<(String, String)> = Vec::new();
     for (i, p) in arr.iter().enumerate() {
-        let (name, cfg) = if p.as_str().trim().is_empty() {
+        let (name, cfg, saved_name) = if p.as_str().trim().is_empty() {
             (p.get("name").map(|x| x.as_str().trim()).unwrap_or(""),
-             p.get("wg_config").map(|x| x.as_str()).unwrap_or(""))
-        } else { ("", p.as_str()) };
-        if cfg.trim().is_empty() {
-            return Err((400, format!("profiles[{}]: wg_config is required", i)));
-        }
-        let canon = crate::sandbox::normalize_wg_config(cfg)
-            .map_err(|e| (400u16, format!("profiles[{}]: {e}", i)))?;
-        let mut nm = if name.is_empty() { format!("profile-{}", i + 1) }
+             p.get("wg_config").map(|x| x.as_str()).unwrap_or(""),
+             p.get("saved_name").map(|x| x.as_str().trim()).unwrap_or(""))
+        } else { ("", p.as_str(), "") };
+        let keep_saved = cfg.trim().is_empty() || cfg.trim() == SAVED_WG_CONFIG;
+        let (canon, default_name) = if keep_saved {
+            if !allow_saved {
+                return Err((400, format!(
+                    "{key}[{i}]: wg_config is required (appended profiles \
+                     must carry a real config; \"{SAVED_WG_CONFIG}\"/empty \
+                     cannot be appended)")));
+            }
+            // saved_name (original name before a client-side rename)
+            // wins, then explicit name, then same index.
+            let matched = if saved_name.is_empty() { None }
+                else { stored.iter().find(|(n, _)| n == saved_name) }
+                .or_else(|| if name.is_empty() { None }
+                    else { stored.iter().find(|(n, _)| n == name) })
+                .or_else(|| stored.get(i));
+            match matched {
+                Some((stored_name, stored_cfg)) =>
+                    (stored_cfg.clone(), stored_name.clone()),
+                None => return Err((400, format!(
+                    "{key}[{i}]: wg_config is \"{SAVED_WG_CONFIG}\"/empty but \
+                     there is no saved profile to keep{}",
+                    if name.is_empty() { String::new() }
+                    else { format!(" (no stored profile named '{name}' \
+                                     or at index {i})") }))),
+            }
+        } else {
+            let canon = crate::sandbox::normalize_wg_config(cfg)
+                .map_err(|e| (400u16, format!("{key}[{i}]: {e}")))?;
+            (canon, format!("profile-{}", taken.len() + i + 1))
+        };
+        let mut nm = if name.is_empty() { default_name }
                      else { name.to_string() };
         if nm.chars().count() > 64 || nm.chars().any(|c| c.is_control()) {
-            return Err((400, format!("profiles[{}]: name max 64 chars", i)));
+            return Err((400, format!("{key}[{i}]: name max 64 chars")));
         }
         let base = nm.clone();
         let mut n = 2;
-        while out.iter().any(|(x, _)| *x == nm) { nm = format!("{base} ({n})"); n += 1; }
+        while taken.iter().chain(out.iter()).any(|(x, _)| *x == nm) {
+            nm = format!("{base} ({n})"); n += 1;
+        }
         out.push((nm, canon));
     }
     Ok(Some(out))
@@ -716,18 +775,31 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
             }
         }
         "warp" | "wireguard" | "firefox" => {
-            // Precedence: explicit profiles array > wg_config
-            // paste (single) > existing profiles (edit, blank=keep).
+            // Base precedence: explicit profiles array (full new
+            // list; "__SAVED__"/empty entries keep the stored
+            // config, omitted stored profiles are removed) >
+            // wg_config paste (single; "__SAVED__"/blank = keep)
+            // > existing profiles (edit, blank=keep; empty on
+            // create). Then append_profiles, if sent, appends to
+            // that base without touching it — so on create (empty
+            // base) append_profiles alone acts as profiles, and
+            // profiles+append_profiles applies profiles first.
+ let stored = existing.map(|e| profiles(e)).unwrap_or_default();
  let body_wg = body.get("wg_config").map(|v| v.as_str()).unwrap_or("");
- let profs = match parse_profiles(body)? {
+ let body_wg = if body_wg.trim() == SAVED_WG_CONFIG { "" } else { body_wg };
+ let mut profs = match parse_profile_list(body, "profiles", &stored, true, &[])? {
  Some(p) => p,
  None if !body_wg.trim().is_empty() => {
  let canon = crate::sandbox::normalize_wg_config(body_wg)
                         .map_err(|e| (400u16, e))?;
  vec![(name.to_string(), canon)]
                 }
- None => existing.map(|e| profiles(e)).unwrap_or_default(),
+ None => stored,
             };
+ if let Some(extra) =
+                parse_profile_list(body, "append_profiles", &[], false, &profs)? {
+ profs.extend(extra);
+            }
  if profs.is_empty() {
                 // Firefox may be a legacy host:port adapter exit.
  if ty == "firefox" && valid_host(&host)
@@ -2942,6 +3014,160 @@ mod tests {
  let profs = profiles(&legacy);
  assert_eq!(profs.len(), 1);
  assert_eq!(profs[0].0, "Old WG");
+ std::env::remove_var("GAK_HOME");
+    }
+
+    #[test]
+ fn saved_placeholder_and_append_profiles() {
+ let root = tmp_root("wg-saved-append");
+ let (privk, pubk) = crate::crypto::wg_keypair();
+ let conf = |host: &str| format!(
+            "[Interface]\nPrivateKey = {privk}\nAddress = 10.2.0.2/32\n[Peer]\nPublicKey = {pubk}\nEndpoint = {host}:51820\n");
+ let prof = |name: &str, cfg: &str| obj(vec![
+            ("name", J::s(name)), ("wg_config", J::s(cfg))]);
+ let stored = |root: &Path, name: &str| {
+ let state = load(root);
+ list(&state).into_iter()
+                .find(|o| o.get("name").map(|v| v.as_str()) == Some(name))
+                .unwrap()
+        };
+ let edit = |root: &Path, fields: Vec<(&str, J)>| {
+ let mut f = vec![("id", J::s("proton")), ("name", J::s("Proton")),
+                             ("type", J::s("wireguard"))];
+ f.extend(fields);
+ api(root, "POST", "/api/outbounds", &obj(f).render())
+        };
+ api(&root, "POST", "/api/outbounds", &obj(vec![
+            ("name", J::s("Proton")), ("type", J::s("wireguard")),
+            ("profiles", J::Arr(vec![
+                prof("NL-1", &conf("nl.example.com")),
+                prof("DE-1", &conf("de.example.com")),
+            ]))]).render()).unwrap();
+ let orig = profiles(&stored(&root, "Proton"));
+ assert_eq!(orig.len(), 2);
+
+        // Edit: "__SAVED__" placeholders + one new profile keep the
+        // stored configs exactly; mirror = first profile config.
+ edit(&root, vec![("profiles", J::Arr(vec![
+            prof("NL-1", SAVED_WG_CONFIG),
+            prof("DE-1", SAVED_WG_CONFIG),
+            prof("FR-1", &conf("fr.example.com")),
+        ]))]).unwrap();
+ let now = profiles(&stored(&root, "Proton"));
+ assert_eq!(now.len(), 3);
+ assert_eq!(now[0], orig[0], "kept config must be exact");
+ assert_eq!(now[1], orig[1], "kept config must be exact");
+ assert_eq!(now[2].0, "FR-1");
+ assert!(now[2].1.contains("fr.example.com"), "{}", now[2].1);
+ assert_eq!(stored(&root, "Proton").get("wg_config").unwrap().as_str(),
+            now[0].1, "wg_config mirrors first profile");
+ let fr = now[2].clone();
+
+        // Empty wg_config keeps by index (rename at [0] has no name
+        // match; unnamed [1] keeps the stored name too).
+ edit(&root, vec![("profiles", J::Arr(vec![
+            prof("NL-renamed", ""),
+            prof("", ""),
+            prof("FR-1", SAVED_WG_CONFIG),
+        ]))]).unwrap();
+ let now = profiles(&stored(&root, "Proton"));
+ assert_eq!(now[0], ("NL-renamed".to_string(), orig[0].1.clone()));
+ assert_eq!(now[1], orig[1]);
+ assert_eq!(now[2], fr);
+
+        // Append mode: existing profiles untouched, duplicate name
+        // deduped with the " (2)" suffix, unnamed gets profile-<n>.
+ let before = now;
+ edit(&root, vec![("append_profiles", J::Arr(vec![
+            prof("NL-renamed", &conf("be.example.com")),
+            prof("", &conf("es.example.com")),
+        ]))]).unwrap();
+ let now = profiles(&stored(&root, "Proton"));
+ assert_eq!(now.len(), 5);
+ assert_eq!(&now[..3], &before[..], "append must not touch existing");
+ assert_eq!(now[3].0, "NL-renamed (2)");
+ assert!(now[3].1.contains("be.example.com"), "{}", now[3].1);
+ assert_eq!(now[4].0, "profile-5");
+ assert_eq!(stored(&root, "Proton").get("wg_config").unwrap().as_str(),
+            now[0].1, "wg_config mirrors first profile after append");
+
+        // Explicit removal: a stored profile omitted from the full
+        // profiles list is gone.
+ edit(&root, vec![("profiles", J::Arr(vec![
+            prof("NL-renamed", SAVED_WG_CONFIG),
+            prof("FR-1", SAVED_WG_CONFIG),
+        ]))]).unwrap();
+ let now = profiles(&stored(&root, "Proton"));
+ assert_eq!(now, vec![before[0].clone(), fr.clone()]);
+
+        // "__SAVED__" with no stored match (name or index): 400
+        // naming profiles[i], nothing stored.
+ let e = edit(&root, vec![("profiles", J::Arr(vec![
+            prof("NL-renamed", SAVED_WG_CONFIG),
+            prof("FR-1", SAVED_WG_CONFIG),
+            prof("ZZ-9", SAVED_WG_CONFIG),
+        ]))]).unwrap_err();
+ assert_eq!(e.0, 400);
+ assert!(e.1.contains("profiles[2]"), "{}", e.1);
+ assert_eq!(profiles(&stored(&root, "Proton")), now);
+        // Same on create: no saved profile exists at all.
+ let e = api(&root, "POST", "/api/outbounds", &obj(vec![
+            ("name", J::s("Ghost")), ("type", J::s("wireguard")),
+            ("profiles", J::Arr(vec![prof("G-1", SAVED_WG_CONFIG)])),
+        ]).render()).unwrap_err();
+ assert_eq!(e.0, 400);
+ assert!(e.1.contains("profiles[0]"), "{}", e.1);
+ assert!(!status_json(&root).contains("\"Ghost\""));
+
+        // Append errors store nothing: bad config, placeholder,
+        // and exceeding the 32 total cap.
+ let e = edit(&root, vec![("append_profiles", J::Arr(vec![
+            prof("bad", "[Interface]\nPrivateKey = nope\n"),
+        ]))]).unwrap_err();
+ assert_eq!(e.0, 400);
+ assert!(e.1.contains("append_profiles[0]"), "{}", e.1);
+ let e = edit(&root, vec![("append_profiles", J::Arr(vec![
+            prof("NL-renamed", SAVED_WG_CONFIG),
+        ]))]).unwrap_err();
+ assert_eq!(e.0, 400);
+ assert!(e.1.contains("append_profiles[0]"), "{}", e.1);
+ let many: Vec<J> = (0..31)
+            .map(|i| prof(&format!("A{i}"), &conf(&format!("h{i}.example.com"))))
+            .collect();
+ let e = edit(&root, vec![("append_profiles", J::Arr(many))]).unwrap_err();
+ assert_eq!(e.0, 400);
+ assert!(e.1.contains("append_profiles") && e.1.contains("max 32"),
+            "{}", e.1);
+ assert_eq!(profiles(&stored(&root, "Proton")), now,
+            "failed appends must store nothing");
+
+        // append_profiles on create acts as profiles.
+ api(&root, "POST", "/api/outbounds", &obj(vec![
+            ("name", J::s("AppendOnly")), ("type", J::s("wireguard")),
+            ("append_profiles", J::Arr(vec![
+                prof("IT-1", &conf("it.example.com")),
+            ]))]).render()).unwrap();
+ let created = profiles(&stored(&root, "AppendOnly"));
+ assert_eq!(created.len(), 1);
+ assert_eq!(created[0].0, "IT-1");
+ assert_eq!(stored(&root, "AppendOnly").get("wg_config").unwrap().as_str(),
+            created[0].1, "wg_config mirrors first profile");
+
+        // Both sent: profiles applies first (FR-1 kept by name,
+        // NL-renamed removed), then append dedupes against it.
+ edit(&root, vec![
+            ("profiles", J::Arr(vec![prof("FR-1", SAVED_WG_CONFIG)])),
+            ("append_profiles", J::Arr(vec![
+                prof("FR-1", &conf("ch.example.com")),
+            ])),
+        ]).unwrap();
+ let now = profiles(&stored(&root, "Proton"));
+ assert_eq!(now.len(), 2);
+ assert_eq!(now[0], fr);
+ assert_eq!(now[1].0, "FR-1 (2)");
+ assert!(now[1].1.contains("ch.example.com"), "{}", now[1].1);
+ assert_eq!(stored(&root, "Proton").get("wg_config").unwrap().as_str(),
+            fr.1, "wg_config mirrors first profile after edit+append");
  std::env::remove_var("GAK_HOME");
     }
 
