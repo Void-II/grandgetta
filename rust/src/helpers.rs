@@ -55,6 +55,23 @@ pub fn esc(o: &mut String, s: &str) {
         }
     }
 }
+/// RFC 3986 percent-encoding (unreserved bytes only pass through).
+/// Used for share-link fragments: emoji/space/# in a remark encode
+/// as UTF-8 %XX and decode back to the exact display name.
+pub fn percent_encode(s: &str) -> String {
+    s.bytes().map(|b| match b {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' =>
+            (b as char).to_string(),
+        _ => format!("%{b:02X}"),
+    }).collect()
+}
+/// YAML double-quoted scalar (emoji kept verbatim, quotes/control escaped).
+pub fn yaml_dquote(s: &str) -> String {
+    let mut o = String::from("\"");
+    esc(&mut o, s);
+    o.push('"');
+    o
+}
 pub fn obj(pairs: Vec<(&str, J)>) -> J { J::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()) }
 pub fn arr_str(items: &[&str]) -> J { J::Arr(items.iter().map(|s| J::s(s)).collect()) }
 
@@ -3052,7 +3069,7 @@ pub fn configs15_clash(links: &[String]) -> Result<String, String> {
     let assigned = assign_configs15(links)?;
     let renamed: Vec<String> = assigned.iter().map(|(cfg, link, _)| {
         let base = link.split('#').next().unwrap_or(link);
-        format!("{base}#{}", cfg.name_fa)
+        format!("{base}#{}", percent_encode(cfg.name_fa))
     }).collect();
     let mismatches = configs15_mismatches(&assigned);
     let mut out = String::new();

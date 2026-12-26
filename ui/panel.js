@@ -1340,7 +1340,7 @@ function renderInbounds() {
   });
   // add form
   const form = element("div", "", "form-grid");
-  const nameIn = element("input"); nameIn.placeholder = t("Name, e.g. Hy2");
+  const nameIn = element("input"); nameIn.placeholder = t("Name, e.g. 🇳🇱 Hy2 ⚡");
   const protoSel = element("select");
   IN_PROTOCOLS.forEach(([v, label]) => {
     const opt = element("option", t(label)); opt.value = v; protoSel.append(opt);
@@ -2041,7 +2041,7 @@ function renderOutbounds() {
   f["ob-wg"] = wg;
   const grid = element("div", "", "form-grid");
   grid.append(
-    obField(t("Name"), mkInput("ob-name", "e.g. WARP DE")),
+    obField(t("Name"), mkInput("ob-name", "e.g. 🇳🇱 WARP DE ⚡")),
     obField(t("Type"), typeSel),
     obField(t("Host"), mkInput("ob-host", "127.0.0.1")),
     obField(t("Port"), mkInput("ob-port", "1080", "number")),
@@ -2240,7 +2240,7 @@ function renderSubSettings(s) {
     obField(t("Fingerprint"), fpSel),
     obField(t("Flow"), flowSel),
     obField(t("Remark template {user} {outbound}"),
-      mkInput("sub-remark", s.remark_template ?? "Grandgetta-{user}", "empty = outbound name")),
+      mkInput("sub-remark", s.remark_template ?? "Grandgetta-{user}", "⚡ {user} {outbound} — empty = outbound name")),
     obField(t("Subscription format"), fmtSel),
     obField(t("Variant SNIs (comma list, optional)"),
       mkInput("sub-variant-snis", s.variant_snis || "", "www.microsoft.com,www.apple.com")),

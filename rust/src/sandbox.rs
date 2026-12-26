@@ -31,7 +31,7 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::helpers::{obj, parse_json, write_secret_file, J};
+use crate::helpers::{obj, parse_json, percent_encode, write_secret_file, J};
 use crate::outbounds;
 use crate::panel_log;
 
@@ -1038,10 +1038,8 @@ pub fn refresh_link_artifacts(root: &Path, cfg: &J, users: &[J], now: u64) {
     let fingerprint = if eff.fingerprint.is_empty() {
         "chrome".to_string() } else { eff.fingerprint.clone() };
     let make_link = |uuid: &str, remark: &str| format!(
-        "vless://{uuid}@{host}:{port}?encryption=none&flow=xtls-rprx-vision&security=reality&sni={sni}&fp={fingerprint}&pbk={pbk}&sid={sid}&type=tcp#{remark}");
-    let clean = |x: &str| x.chars()
-        .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' })
-        .collect::<String>();
+        "vless://{uuid}@{host}:{port}?encryption=none&flow=xtls-rprx-vision&security=reality&sni={sni}&fp={fingerprint}&pbk={pbk}&sid={sid}&type=tcp#{}",
+        percent_encode(remark));
     let chosen: Option<(String, String)> =
         if in_inbound(&old_uuid) {
             Some((old_uuid.clone(), "Grandgetta-NoRoot".into()))
@@ -1050,11 +1048,11 @@ pub fn refresh_link_artifacts(root: &Path, cfg: &J, users: &[J], now: u64) {
             .find(|u| in_inbound(u.get("uuid").map(|v| v.as_str()).unwrap_or(""))) {
             Some((u.get("uuid").map(|v| v.as_str()).unwrap_or("").to_string(),
                   format!("Grandgetta-{}",
-                      clean(u.get("name").map(|v| v.as_str()).unwrap_or("user")))))
+                      u.get("name").map(|v| v.as_str()).unwrap_or("user"))))
         } else {
             inbound_users.first().map(|(n, u)| (u.clone(),
                 if n.is_empty() { "Grandgetta-NoRoot".into() }
-                else { format!("Grandgetta-{}", clean(n)) }))
+                else { format!("Grandgetta-{n}") }))
         };
     let _ = std::fs::create_dir_all(base.join("etc"));
     match &chosen {
@@ -1092,7 +1090,7 @@ pub fn refresh_link_artifacts(root: &Path, cfg: &J, users: &[J], now: u64) {
         if uuid.is_empty() || !in_inbound(uuid) { continue; }
         let name = u.get("name").map(|v| v.as_str()).unwrap_or("user");
         lines.push(format!("{name} {}",
-            make_link(uuid, &format!("Grandgetta-{}", clean(name)))));
+            make_link(uuid, &format!("Grandgetta-{name}"))));
     }
     let _ = write_secret_file(&base.join("etc/panel-user-links.txt"),
         &if lines.is_empty() { String::new() }
@@ -1301,8 +1299,7 @@ pub fn reality_link(root: &Path, user: &J) -> Option<String> {
  let uuid = user.get("uuid").map(|v| v.as_str()).unwrap_or("");
  if uuid.is_empty() { return None; }
  let name = user.get("name").map(|v| v.as_str()).unwrap_or("user");
- let remark: String = format!("Grandgetta-{name}").chars()
-        .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
+ let remark = percent_encode(&format!("Grandgetta-{name}"));
  let tpl = std::fs::read_to_string(base(root).join("etc/client-link.txt")).ok()?;
  let tpl = tpl.trim();
  let at = tpl.find('@')?;

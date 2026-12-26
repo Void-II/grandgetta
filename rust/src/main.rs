@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 
 /// Public release version. Cargo.toml carries the SemVer core
 /// (1.0.9); the public four-part version lives here and in VERSION.
-pub(crate) const VERSION: &str = "1.3.2";
+pub(crate) const VERSION: &str = "1.3.3";
 static START: OnceLock<Instant> = OnceLock::new();
 static MEM_TOTAL_KB: OnceLock<u64> = OnceLock::new();
 /// Exact live stats from /proc: process RSS, CPU ticks, system memory, load.
@@ -1634,8 +1634,7 @@ pub(crate) fn sub_raw_body_fmt(root: &Path, u: &helpers::J, host: &str, format: 
         .and_then(|v| v.parse().ok()).unwrap_or(10443);
     let uuid = u.get("uuid").map(|v| v.as_str()).unwrap_or("");
     let name = u.get("name").map(|v| v.as_str()).unwrap_or("user");
-    let remark: String = format!("Grandgetta-{name}").chars()
-        .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
+    let remark = helpers::percent_encode(&format!("Grandgetta-{name}"));
     let link = format!("vless://{uuid}@{host}:{port}?encryption=none&security=none&type=tcp#{remark}");
     crypto::b64(format!("{link}\n").as_bytes())
 }

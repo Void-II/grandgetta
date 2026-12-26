@@ -1002,6 +1002,47 @@ mod tests {
         std::env::remove_var("GAK_HOME");
     }
 
+
+    #[test]
+    fn emoji_names_via_api() {
+        let root = tmp_root("emoji");
+        let base = crate::panel_log::base_dir(&root);
+        std::fs::create_dir_all(base.join("etc")).unwrap();
+        std::fs::write(base.join("etc/reality.json"),
+            r#"{"host":"node.example.com","port":28443,"sni":"www.microsoft.com","public_key":"PBK","short_id":"ab12"}"#).unwrap();
+        cli(&root, &["users", "add", "--name", "ali"]).unwrap();
+        let created = cli(&root, &["outbounds", "create", "--json",
+            "{\"name\":\"🇳🇱 Proton ⚡\",\"type\":\"socks\",\"host\":\"p.example.com\",\"port\":1080}"]).unwrap();
+        assert!(created.render().contains("🇳🇱 Proton ⚡"), "{}", created.render());
+        let list = cli(&root, &["outbounds", "list"]).unwrap();
+        assert!(list.render().contains("\"name\":\"🇳🇱 Proton ⚡\""), "{}", list.render());
+        let got = cli(&root, &["outbounds", "get", "🇳🇱 Proton ⚡"]).unwrap();
+        assert_eq!(got.get("outbound").unwrap().get("name").unwrap().as_str(),
+                   "🇳🇱 Proton ⚡");
+        assert_eq!(got.get("outbound").unwrap().get("id").unwrap().as_str(), "proton");
+        cli(&root, &["users", "edit", "ali", "--outbound-id", "proton"]).unwrap();
+        cli(&root, &["sub-settings", "set", "--remark-template",
+                     "⚡ {user} {outbound}"]).unwrap();
+        // Sub bodies with remarks are the sandbox path.
+        std::env::set_var("GAK_SANDBOX", "1");
+        let plain = cli(&root, &["sub", "fetch", "ali", "--format", "plain"]).unwrap();
+        let body = plain.get("body").unwrap().as_str();
+        assert!(body.contains("%E2%9A%A1%20ali%20"), "{body}");
+        for fmt in ["singbox", "clash"] {
+            let s = cli(&root, &["sub", "fetch", "ali", "--format", fmt]).unwrap();
+            assert!(s.get("body").unwrap().as_str().contains("⚡ ali 🇳🇱 Proton ⚡"),
+                    "{fmt}: {}", s.render());
+        }
+        std::env::remove_var("GAK_SANDBOX");
+        // Inbound emoji name: char-count cap, ASCII id.
+        cli(&root, &["inbounds", "create", "--name", "🇳🇱 Hy2 ⚡",
+                     "--protocol", "hysteria2", "--port", "28444",
+                     "--enabled", "false"]).unwrap();
+        let got = cli(&root, &["inbounds", "get", "🇳🇱 Hy2 ⚡"]).unwrap();
+        assert_eq!(got.get("inbound").unwrap().get("id").unwrap().as_str(), "hy2");
+        std::env::remove_var("GAK_HOME");
+    }
+
     #[test]
     fn logs_and_services_args() {
         let root = tmp_root("logs");
@@ -1195,7 +1236,6 @@ mod tests {
             vec!["sub-settings", "set", "--fingerprint", "netscape"],
             vec!["sub-settings", "set", "--port", "70000"],
             vec!["sub-settings", "set", "--host", "bad host!"],
-            vec!["sub-settings", "set", "--remark-template", ""],
             vec!["sub-settings", "set", "--bogus-field", "x"],
             vec!["sub-settings", "bogus"],
         ] {
@@ -1204,6 +1244,17 @@ mod tests {
         let out = cli(&root, &["sub-settings", "get"]).unwrap();
         assert_eq!(out.get("settings").unwrap()
             .get("host").unwrap().as_str(), "");
+        // Empty remark_template accepted (link gen falls back to
+        // outbound name); 200 chars accepted (no 80 cap).
+        let out = cli(&root, &["sub-settings", "set",
+            "--remark-template", ""]).unwrap();
+        assert_eq!(out.get("settings").unwrap()
+            .get("remark_template").unwrap().as_str(), "");
+        let long = "Y".repeat(200);
+        let out = cli(&root, &["sub-settings", "set",
+            "--remark-template", &long]).unwrap();
+        assert_eq!(out.get("settings").unwrap()
+            .get("remark_template").unwrap().as_str(), long);
         std::env::remove_var("GAK_HOME");
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -16,7 +16,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::helpers::{obj, parse_json, write_secret_file, J};
+use crate::helpers::{obj, parse_json, percent_encode, write_secret_file,
+                    yaml_dquote, J};
 use crate::panel_log;
 
 static OP_LOCK: Mutex<()> = Mutex::new(());
@@ -40,7 +41,8 @@ pub fn slug(s: &str) -> String {
  if c.is_ascii_alphanumeric() { out.push(c.to_ascii_lowercase()); }
  else if !out.ends_with('-') && !out.is_empty() { out.push('-'); }
     }
- out.trim_matches('-').chars().take(40).collect()
+ out.trim_matches('-').chars().take(40).collect::<String>()
+     .trim_matches('-').to_string()
 }
 
 fn new_id(name: &str, existing: &[J]) -> String {
@@ -1664,6 +1666,10 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
         ("POST", "/api/outbounds/warp-register") => {
  let j = parse(body)?;
  let name = j.get("name").map(|v| v.as_str().trim()).unwrap_or("WARP");
+ let name = if name.is_empty() { "WARP" } else { name };
+ if name.chars().count() > 64 || name.chars().any(|c| c.is_control()) {
+ return Err((400, "name is required (max 64 chars)".into()));
+    }
  let profile = crate::bridge::warp_register_profile()
                 .and_then(|p| crate::sandbox::normalize_wg_config(&p))
                 .map_err(|e| { panel_log::error(root, "outbound",
@@ -2320,6 +2326,9 @@ fn validate_rule_in(body: &J, existing: Option<&J>, outs: &[J])
         }
     }
  let name = body.get("name").map(|v| v.as_str().trim()).unwrap_or("");
+ if name.chars().count() > 64 || name.chars().any(|c| c.is_control()) {
+ return Err(err("rule name max 64 chars"));
+    }
  let mut r = existing.cloned().unwrap_or_else(|| obj(vec![
         ("id", J::s("")), ("created_at", J::Num(now_s() as f64))]));
  r.set("name", J::s(if name.is_empty() { &value } else { name }));
@@ -2506,8 +2515,8 @@ pub fn sub_settings_api(root: &Path, method: &str, body: &str)
         // Empty is allowed: link generation falls back to the
         // outbound name. Only a large sanity cap remains.
  let t = v.as_str().trim();
- if t.chars().count() > 1000 {
- return Err(err("remark_template too long (max 1000 chars)"));
+ if t.chars().count() > 1000 || t.chars().any(|c| c.is_control()) {
+ return Err(err("remark_template too long (max 1000 chars, no control chars)"));
         }
  s.set("remark_template", J::s(t));
     }
@@ -2622,18 +2631,13 @@ pub struct UserLink {
 }
 
 fn remark_for(template: &str, user: &str, outbound_name: &str) -> String {
+    // Display remark is verbatim (emoji/spaces kept); only the
+    // link fragment percent-encodes it. Empty falls back to the
+    // outbound name, then the user name.
  let r = template.replace("{user}", user).replace("{outbound}", outbound_name);
- let r: String = r.chars()
-        .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' })
-        .collect();
- if r.trim_matches('-').is_empty() {
-        // Empty template (or placeholders resolved empty): fall
-        // back to outbound name, then user name.
+ if r.trim().is_empty() {
  let fb = if outbound_name.trim().is_empty() { user } else { outbound_name };
- let fb: String = fb.chars()
-            .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' })
-            .collect();
- if fb.trim_matches('-').is_empty() { "Grandgetta".into() } else { fb }
+ if fb.trim().is_empty() { "Grandgetta".into() } else { fb.to_string() }
     } else { r }
 }
 
@@ -2641,8 +2645,9 @@ fn vless_link(p: &Params, uuid: &str, remark: &str,
  sni: &str, fingerprint: &str) -> String {
  let flow = if p.flow.is_empty() { String::new() }
  else { format!("&flow={}", p.flow) };
- format!("vless://{uuid}@{}:{}?encryption=none{flow}&security=reality&sni={}&fp={}&pbk={}&sid={}&type=tcp#{remark}",
- p.host, p.port, sni, fingerprint, p.public_key, p.short_id)
+ format!("vless://{uuid}@{}:{}?encryption=none{flow}&security=reality&sni={}&fp={}&pbk={}&sid={}&type=tcp#{}",
+ p.host, p.port, sni, fingerprint, p.public_key, p.short_id,
+ percent_encode(remark))
 }
 
 /// All links for a user: every enabled in-sub inbound x every
@@ -2707,9 +2712,8 @@ pub fn user_links(root: &Path, user: &J) -> Vec<UserLink> {
         }
     }
  if inbounds.is_empty() { return Vec::new(); }
- let clean = |s: &str| s.chars()
-        .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' })
-        .collect::<String>();
+ // Remarks are verbatim display names (emoji kept); encoding
+ // happens only in the link fragment / YAML quoting.
  let mut links: Vec<UserLink> = Vec::new();
  for inbound in &inbounds {
  let protocol = inbound.get("protocol").map(|v| v.as_str()).unwrap_or("");
@@ -2736,15 +2740,14 @@ pub fn user_links(root: &Path, user: &J) -> Vec<UserLink> {
                         .replace("{user}", name)
                         .replace("{outbound}", outbound_name)
                         .replace("{inbound}", inbound_name);
- remark = clean(&remark);
- if remark.trim_matches('-').is_empty() {
+ if remark.trim().is_empty() {
                     // Empty remark_template: name the config after
                     // its outbound (then user) instead of "".
  let fb = if outbound_name.trim().is_empty() {
  name
                     } else { outbound_name.as_str() };
- remark = clean(fb);
- if remark.trim_matches('-').is_empty() {
+ remark = fb.to_string();
+ if remark.trim().is_empty() {
  remark = "Grandgetta".into();
                     }
                 }
@@ -2776,15 +2779,15 @@ pub fn user_links(root: &Path, user: &J) -> Vec<UserLink> {
  let outs_snapshot = outs.clone();
  for l in links.iter_mut() {
  if !p.remark_template.contains("{inbound}") && inbounds.len() > 1 {
- let iname = clean(l.inbound.get("name").map(|v| v.as_str()).unwrap_or(""));
+ let iname = l.inbound.get("name").map(|v| v.as_str()).unwrap_or("").to_string();
  if !iname.is_empty() && !l.remark.ends_with(&iname) {
  l.remark = format!("{}-{}", l.remark, iname);
                 }
             }
  if !p.remark_template.contains("{outbound}") && idents.len() > 1 {
- let oname = clean(&find(&outs_snapshot, &l.outbound_id)
+ let oname = find(&outs_snapshot, &l.outbound_id)
                     .map(|o| o.get("name").map(|v| v.as_str()).unwrap_or("").to_string())
-                    .unwrap_or_default());
+                    .unwrap_or_default();
  if !oname.is_empty() && !l.remark.ends_with(&oname) {
  l.remark = format!("{}-{}", l.remark, oname);
                 }
@@ -2829,7 +2832,7 @@ pub fn sub_body(root: &Path, user: &J, format: &str) -> Option<String> {
                     &l.uuid, &l.remark, &l.sni, &l.fingerprint);
             }
  y += "proxy-groups:\n  - name: PROXY\n type: select\n proxies:\n";
- for l in &links { y += &format!("      - \"{}\"\n", l.remark); }
+ for l in &links { y += &format!("      - {}\n", yaml_dquote(&l.remark)); }
  y += "rules:\n  - MATCH,PROXY\n";
  y
         }
@@ -3232,14 +3235,15 @@ mod tests {
  let sb = sub_body(&root, &user, "singbox").unwrap();
  assert!(sb.contains("\"reality\"") && sb.contains("cdn.example.com"));
  let clash = sub_body(&root, &user, "clash").unwrap();
- assert!(clash.contains("reality-opts") && clash.contains("GG-ali-WARP-DE"));
+ assert!(clash.contains("reality-opts") && clash.contains("GG-ali-WARP DE"));
         // Empty remark_template is accepted; remarks fall back
         // to outbound names instead of empty fragments.
  sub_settings_api(&root, "POST", r#"{"remark_template":""}"#).unwrap();
  let links = user_links(&root, &user);
  assert_eq!(links.len(), 2);
  assert!(links[0].link.ends_with("#Direct"), "{}", links[0].link);
- assert!(links[1].link.ends_with("#WARP-DE"), "{}", links[1].link);
+ assert!(links[1].link.ends_with("#WARP%20DE"), "{}", links[1].link);
+ assert_eq!(links[1].remark, "WARP DE");
         // Long templates are fine too (no 80-char cap).
  let long = "X".repeat(200);
  sub_settings_api(&root, "POST",
@@ -3408,6 +3412,65 @@ mod tests {
             &format!(r#"{{"mode":"merge","backup":{bad}}}"#)).unwrap();
         assert!(out.contains("Bad WG"), "{out}");
         std::env::remove_var("GAK_HOME");
+    }
+
+
+    #[test]
+    fn emoji_outbound_name_and_sub_remarks() {
+ let root = tmp_root("emoji");
+ let base = panel_log::base_dir(&root);
+ std::fs::create_dir_all(base.join("etc")).unwrap();
+ std::fs::write(base.join("etc/reality.json"),
+ r#"{"host":"node.example.com","port":28443,"sni":"www.microsoft.com","public_key":"PBK","short_id":"ab12"}"#).unwrap();
+        // Emoji display name roundtrips exact; id/tag stay ASCII.
+ let out = api(&root, "POST", "/api/outbounds",
+ "{\"name\":\"🇳🇱 Proton ⚡\",\"type\":\"socks\",\"host\":\"p.example.com\",\"port\":1080}").unwrap();
+ assert!(out.contains("\"name\":\"🇳🇱 Proton ⚡\""), "{out}");
+ assert!(out.contains("\"id\":\"proton\""), "{out}");
+ assert!(out.contains("\"tag\":\"out-proton\""), "{out}");
+        // Emoji-only name: deterministic ASCII fallback id.
+ let out = api(&root, "POST", "/api/outbounds",
+ "{\"name\":\"⚡⚡\",\"type\":\"socks\",\"host\":\"q.example.com\",\"port\":1080}").unwrap();
+ assert!(out.contains("\"id\":\"outbound\""), "{out}");
+ assert_eq!(slug("🇳🇱 Proton ⚡"), "proton");
+ sub_settings_api(&root, "POST",
+ "{\"remark_template\":\"⚡ {user} {outbound}\",\"format\":\"plain\"}").unwrap();
+ let user = obj(vec![
+            ("name", J::s("ali")),
+            ("uuid", J::s("bbbbbbbb-2222-4222-8222-222222222222")),
+            ("outbound_id", J::s("proton")),
+        ]);
+ let links = user_links(&root, &user);
+ assert_eq!(links.len(), 1);
+ assert_eq!(links[0].remark, "⚡ ali 🇳🇱 Proton ⚡");
+        // Fragment percent-encodes UTF-8 and decodes back exactly.
+ let frag = links[0].link.rsplit('#').next().unwrap();
+ assert!(!frag.contains('⚡') && frag.contains("%E2%9A%A1"), "{}", links[0].link);
+ let mut bytes = Vec::new();
+ let fb = frag.as_bytes();
+ let mut i = 0;
+ while i < fb.len() {
+ if fb[i] == b'%' {
+ bytes.push(u8::from_str_radix(&frag[i + 1..i + 3], 16).unwrap());
+ i += 3;
+            } else { bytes.push(fb[i]); i += 1; }
+        }
+ assert_eq!(String::from_utf8(bytes).unwrap(), links[0].remark);
+        // base64 body is UTF-8 of the plain links; singbox/clash
+        // carry the emoji remark/tag verbatim.
+ let b64 = sub_body(&root, &user, "base64").unwrap();
+ let decoded = String::from_utf8(crate::crypto::b64_decode(&b64).unwrap()).unwrap();
+ assert_eq!(decoded, format!("{}\n", links[0].link));
+ let sb = sub_body(&root, &user, "singbox").unwrap();
+ assert!(sb.contains("\"tag\":\"⚡ ali 🇳🇱 Proton ⚡\""), "{sb}");
+ let clash = sub_body(&root, &user, "clash").unwrap();
+ assert!(clash.contains("name: \"⚡ ali 🇳🇱 Proton ⚡\""), "{clash}");
+ assert!(clash.contains("- \"⚡ ali 🇳🇱 Proton ⚡\""), "{clash}");
+        // Control chars in template still rejected (would break
+        // plain-link lines / YAML).
+ assert!(sub_settings_api(&root, "POST",
+ "{\"remark_template\":\"bad\\nname\"}").is_err());
+ std::env::remove_var("GAK_HOME");
     }
 
     #[test]

@@ -62,6 +62,15 @@ Any create/edit also accepts `--json '<obj>'` (merged under flags)
 or `--stdin` (JSON object on stdin) for full panel-API fields —
 the stable machine interface if flags ever lag the panel.
 
+Emoji (and any Unicode) in outbound/user/inbound names and in
+`remark_template` is supported end to end: names roundtrip exact
+in JSON (max 64 chars, control chars rejected), internal ids and
+sing-box tags stay ASCII (`🇳🇱 Proton ⚡` → id `proton`, tag
+`out-proton`; emoji-only names fall back to `outbound`/`inbound`
+plus a numeric suffix). Share-link remarks are percent-encoded
+UTF-8 in the `#fragment` and decode back to the exact remark;
+sing-box tags and Clash names carry the emoji verbatim.
+
 Sub-outbound cap: the old **max 16** per user (and 64 links per
 sub) is gone; only a 512 sanity bound remains.
 

@@ -11,7 +11,7 @@
 //! need a UDP allocation port; the panel only claims "listening"
 //! (local socket), never that UDP is forwarded.
 
-use crate::helpers::{obj, parse_json, J};
+use crate::helpers::{obj, parse_json, percent_encode, yaml_dquote, J};
 use crate::helpers::write_secret_file;
 use crate::{crypto, panel_log};
 use std::path::{Path, PathBuf};
@@ -371,7 +371,9 @@ fn validate(root: &Path, j: &J, existing: Option<&J>, others: &[J])
 {
     let err = |m: &str| (400u16, m.to_string());
     let name = j.get("name").map(|v| v.as_str().trim()).unwrap_or("");
-    if name.is_empty() || name.len() > 64 {
+    // Char count, not bytes: emoji names must not hit the cap early.
+    if name.is_empty() || name.chars().count() > 64
+        || name.chars().any(|c| c.is_control()) {
         return Err(err("inbound name required (max 64 chars)"));
     }
     let protocol = match existing {
@@ -487,11 +489,11 @@ fn provision(root: &Path, o: &mut J) -> Result<(), (u16, String)> {
 }
 
 fn new_id(name: &str, ins: &[J]) -> String {
-    let slug: String = name.to_ascii_lowercase().chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    let slug = slug.trim_matches('-');
-    let base = if slug.is_empty() { "inbound".to_string() } else { slug.to_string() };
+    // Internal id/tag stays ASCII-safe/deterministic (emoji-only
+    // names fall back to "inbound", then inbound-2, ...); the
+    // display name keeps its emoji.
+    let slug = crate::outbounds::slug(name);
+    let base = if slug.is_empty() { "inbound".to_string() } else { slug };
     let mut id = base.clone();
     let mut n = 2;
     while find(ins, &id).is_some() || id == "primary" {
@@ -761,13 +763,7 @@ pub fn inbound_json(root: &Path, inbound: &J,
     Ok(ib)
 }
 
-fn urlenc(s: &str) -> String {
-    s.bytes().map(|b| match b {
-        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' =>
-            (b as char).to_string(),
-        _ => format!("%{b:02X}"),
-    }).collect()
-}
+fn urlenc(s: &str) -> String { percent_encode(s) }
 
 /// Share link for one identity on one inbound. `sni`/`fingerprint`
 /// overrides apply to Reality variant links.
@@ -778,6 +774,9 @@ pub fn link(inbound: &J, host: &str, uuid: &str, remark: &str,
     let sni = if sni_override.is_empty() {
         inbound.get("sni").map(|v| v.as_str()).unwrap_or("www.microsoft.com")
     } else { sni_override };
+    // Fragment is percent-encoded UTF-8: clients decode it back to
+    // the exact emoji remark; raw emoji/space/# would corrupt it.
+    let remark = &percent_encode(remark);
     match protocol {
         "vless-reality" => format!(
             "vless://{uuid}@{host}:{port}?encryption=none&flow=xtls-rprx-vision&security=reality&sni={sni}&fp={fingerprint}&pbk={}&sid={}&type=tcp#{remark}",
@@ -932,7 +931,7 @@ pub fn clash_proxy(inbound: &J, host: &str, uuid: &str,
     let sni = if sni_override.is_empty() {
         inbound.get("sni").map(|v| v.as_str()).unwrap_or("www.microsoft.com")
     } else { sni_override };
-    let head = format!("  - name: \"{remark}\"\n");
+    let head = format!("  - name: {}\n", yaml_dquote(remark));
     match protocol {
         "vless-reality" => format!(
             "{head}    type: vless\n    server: {host}\n    port: {port}\n    uuid: {uuid}\n    network: tcp\n    tls: true\n    udp: true\n    flow: xtls-rprx-vision\n    servername: {sni}\n    client-fingerprint: {fingerprint}\n    reality-opts:\n      public-key: {}\n      short-id: \"{}\"\n",
