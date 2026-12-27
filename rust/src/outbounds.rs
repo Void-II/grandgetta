@@ -27,8 +27,10 @@ static ENSURE_INFLIGHT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Self-heal backoff per outbound id: (last attempt unix, failures).
 static ENSURE_BACKOFF: Mutex<Vec<(String, u64, u32)>> = Mutex::new(Vec::new());
 
-pub const TYPES: [&str; 9] = ["direct", "socks", "http", "warp", "tor",
-                              "psiphon", "firefox", "wireguard", "vless"];
+pub const TYPES: [&str; 15] = ["direct", "socks", "http", "warp", "tor",
+                              "psiphon", "firefox", "wireguard", "vless",
+                              "vmess", "trojan", "shadowsocks",
+                              "hysteria2", "tuic", "anytls"];
 
 fn dir(root: &Path) -> PathBuf { root.join("outbounds") }
 fn state_path(root: &Path) -> PathBuf { dir(root).join("state.json") }
@@ -74,6 +76,18 @@ fn blank_outbound(id: &str, name: &str, ty: &str) -> J {
         ("short_id", J::s("")), ("transport", J::s("")),
         ("path", J::s("")), ("service_name", J::s("")),
         ("ws_host", J::s("")),
+        // v1.6.0 proxy outbound fields (panel flat record shape;
+        // `server` mirrors `host` = server address, `ws_host` is
+        // the Host header). Secrets masked in public rows.
+        ("server", J::s("")), ("method", J::s("")),
+        ("cipher", J::s("")), ("alter_id", J::Num(0.0)),
+        ("encryption", J::s("")), ("packet_encoding", J::s("")),
+        ("alpn", J::s("")), ("allow_insecure", J::Bool(false)),
+        ("pin_sha256", J::s("")), ("obfs", J::s("")),
+        ("obfs_password", J::s("")), ("up_mbps", J::Num(0.0)),
+        ("down_mbps", J::Num(0.0)), ("congestion_control", J::s("")),
+        ("udp_relay_mode", J::s("")), ("disable_sni", J::Bool(false)),
+        ("reduce_rtt", J::Bool(false)), ("extra", obj(vec![])),
         ("control_port", J::Num(0.0)),
         ("internal_port", J::Num(0.0)),
         ("sleep_after_minutes", J::Num(match ty {
@@ -146,9 +160,13 @@ pub fn dup_key(o: &J) -> String {
      profs.iter().map(|(_, c)| c.as_str()).collect::<Vec<_>>()
          .join("\n---\n").as_bytes())),
         "warp" => "warp-placeholder".into(),
-        "vless" => format!("vless:{host}:{port}:{}",
-            crate::crypto::sha256_hex(
-                o.get("uuid").map(|v| v.as_str()).unwrap_or("").as_bytes())),
+        "vless" | "vmess" | "trojan" | "shadowsocks" | "hysteria2"
+        | "tuic" | "anytls" => format!("{ty}:{host}:{port}:{}",
+            crate::crypto::sha256_hex(format!("{}:{}:{}",
+                o.get("uuid").map(|v| v.as_str()).unwrap_or(""),
+                o.get("password").map(|v| v.as_str()).unwrap_or(""),
+                o.get("method").map(|v| v.as_str()).unwrap_or(""))
+                .as_bytes())),
         _ => format!("{ty}:{host}:{port}:{}",
  o.get("username").map(|v| v.as_str()).unwrap_or("")),
     }
@@ -565,6 +583,32 @@ fn public(o: &J, active: &str) -> J {
  let has_uuid = !out.get("uuid").map(|v| v.as_str()).unwrap_or("").is_empty();
  out.set("uuid", J::s(""));
  out.set("has_uuid", J::Bool(has_uuid));
+ let has_obfs_pw = !out.get("obfs_password")
+     .map(|v| v.as_str()).unwrap_or("").is_empty();
+ out.set("obfs_password", J::s(""));
+ out.set("has_obfs_password", J::Bool(has_obfs_pw));
+ // `server` mirrors the server address in `host` for the panel's
+ // flat record shape (host alone is ambiguous with ws_host).
+ if out.get("server").map(|v| v.as_str()).unwrap_or("").is_empty() {
+     let h = out.get("host").map(|v| v.as_str()).unwrap_or("")
+         .to_string();
+     if !h.is_empty() { out.set("server", J::s(&h)); }
+ }
+ // Unknown link params ride in `extra`; mask secret-looking ones
+ // in public rows (full values only via export --secrets).
+ if let Some(J::Obj(m)) = out.get("extra").cloned() {
+     let masked: Vec<(String, J)> = m.into_iter().map(|(k, v)| {
+         let lk = k.to_ascii_lowercase();
+         let secret = ["password", "passwd", "uuid", "secret",
+                       "private", "psk", "token"]
+             .iter().any(|s| lk.contains(s))
+             && !lk.contains("public");
+         if secret && !v.as_str().is_empty() {
+             (k, J::s("__SAVED__"))
+         } else { (k, v) }
+     }).collect();
+     out.set("extra", J::Obj(masked));
+ }
     // Pre-validation WireGuard records (bad key paste) must read
     // as unhealthy with the fix, not a sing-box FATAL at test time.
  let ty = out.get("type").map(|v| v.as_str()).unwrap_or("");
@@ -804,232 +848,678 @@ fn set_profiles(o: &mut J, profs: &[(String, String)]) {
 }
 
 /// Validate + normalize an outbound from an API body. `existing`
-/// supplies secrets the client left blank on edit.
+/// supplies secrets/fields the client omitted on edit (patch
+/// semantics: omitted = keep, present = set, blank/masked secret
+/// = keep stored secret). Unknown flat fields from the panel are
+/// tolerated and kept in `extra`, never breaking the save.
 fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
- let err = |m: &str| (400u16, m.to_string());
- let ty = body.get("type").map(|v| v.as_str().trim()).unwrap_or("");
- if !TYPES.contains(&ty) {
- return Err(err("type must be direct|socks|http|warp|tor|psiphon|firefox|wireguard|vless"));
-    }
- let name = body.get("name").map(|v| v.as_str().trim()).unwrap_or("");
- if name.is_empty() || name.chars().count() > 64 || name.chars().any(|c| c.is_control()) {
- return Err(err("name is required (max 64 chars)"));
-    }
- let keep = |k: &str| -> String {
- let v = body.get(k).map(|v| v.as_str()).unwrap_or("");
- if !v.is_empty() { return v.to_string(); }
- existing.and_then(|e| e.get(k)).map(|v| v.as_str().to_string()).unwrap_or_default()
+    let err = |m: &str| (400u16, m.to_string());
+    let type_in = body.get("type").map(|v| v.as_str().trim())
+        .filter(|s| !s.is_empty())
+        .or_else(|| existing.and_then(|e| e.get("type"))
+            .map(|v| v.as_str()))
+        .unwrap_or("");
+    let ty = match type_in {
+        "ss" => "shadowsocks", "hy2" => "hysteria2",
+        "socks5" => "socks", other => other,
     };
- let mut o = existing.cloned().unwrap_or_else(|| blank_outbound("", name, ty));
- o.set("name", J::s(name));
- o.set("type", J::s(ty));
- if let Some(v) = body.get("enabled") { o.set("enabled", J::Bool(v.as_bool())); }
- if let Some(v) = body.get("sleep_after_minutes") {
- let m = v.as_f64();
- if !(0.0..=1440.0).contains(&m) {
- return Err(err("sleep_after_minutes must be 0-1440 (0 = always on)"));
-        }
- o.set("sleep_after_minutes", J::Num(m));
+    if !TYPES.contains(&ty) {
+        return Err(err("type must be direct|socks|http|warp|tor|psiphon|firefox|wireguard|vless|vmess|trojan|shadowsocks|hysteria2|tuic|anytls"));
     }
- o.set("region", J::s(body.get("region").map(|v| v.as_str().trim()).unwrap_or("")));
- o.set("wg_config", J::s(&keep("wg_config")));
- o.set("username", J::s(body.get("username").map(|v| v.as_str()).unwrap_or("")));
- o.set("password", J::s(&keep("password")));
- let mut host = body.get("host").map(|v| v.as_str().trim()).unwrap_or("").to_string();
- let mut port = body.get("port").map(|v| v.as_f64()).unwrap_or(0.0);
- match ty {
-        "direct" => { host.clear(); port = 0.0; o.set("wg_config", J::s(""));
-                      o.set("profiles", J::Arr(Vec::new())); }
+    let name = body.get("name").map(|v| v.as_str().trim())
+        .filter(|s| !s.is_empty())
+        .or_else(|| existing.and_then(|e| e.get("name"))
+            .map(|v| v.as_str()))
+        .unwrap_or("");
+    if name.is_empty() || name.chars().count() > 64
+        || name.chars().any(|c| c.is_control()) {
+        return Err(err("name is required (max 64 chars)"));
+    }
+    // Present-field lookup with aliases; None = omitted (patch).
+    let present = |keys: &[&str]| -> Option<String> {
+        keys.iter().find_map(|k| body.get(k).map(|v| match v {
+            J::Str(s) => s.clone(),
+            J::Num(n) => format!("{}", *n as i64),
+            J::Bool(b) => b.to_string(),
+            _ => String::new(),
+        }))
+    };
+    let existing_str = |k: &str| -> String {
+        existing.and_then(|e| e.get(k))
+            .map(|v| v.as_str().to_string()).unwrap_or_default()
+    };
+    // String field: present (even empty = clear) wins, omitted
+    // keeps the stored value.
+    let field = |keys: &[&str], stored_key: &str| -> String {
+        match present(keys) {
+            Some(v) => v.trim().to_string(),
+            None => existing_str(stored_key),
+        }
+    };
+    // Secret field: blank or "__SAVED__" keeps the stored secret.
+    let secret = |keys: &[&str], stored_key: &str| -> String {
+        match present(keys) {
+            Some(v) if !v.trim().is_empty()
+                && v.trim() != "__SAVED__" => v,
+            _ => existing_str(stored_key),
+        }
+    };
+    let bool_field = |keys: &[&str], stored_key: &str| -> bool {
+        match keys.iter().find_map(|k| body.get(k)) {
+            Some(J::Bool(b)) => *b,
+            Some(J::Num(n)) => *n != 0.0,
+            Some(J::Str(s)) => matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"),
+            _ => existing.and_then(|e| e.get(stored_key))
+                .map(|v| v.as_bool()).unwrap_or(false),
+        }
+    };
+    let num_field = |keys: &[&str], stored_key: &str| -> f64 {
+        match keys.iter().find_map(|k| body.get(k)) {
+            Some(v) => match v {
+                J::Num(n) => *n,
+                J::Str(s) => s.trim().parse().unwrap_or(0.0),
+                _ => 0.0,
+            },
+            None => existing.and_then(|e| e.get(stored_key))
+                .map(|v| v.as_f64()).unwrap_or(0.0),
+        }
+    };
+
+    let mut o = existing.cloned()
+        .unwrap_or_else(|| blank_outbound("", name, ty));
+    // Backfill v1.6.0 fields on pre-1.6 records.
+    {
+        let blank = blank_outbound("", name, ty);
+        if let J::Obj(m) = &blank {
+            for (k, v) in m {
+                if o.get(k).is_none() { o.set(k, v.clone()); }
+            }
+        }
+    }
+    o.set("name", J::s(name));
+    o.set("type", J::s(ty));
+    if let Some(v) = body.get("enabled") {
+        o.set("enabled", J::Bool(v.as_bool()));
+    }
+    if body.get("sleep_after_minutes").is_some() {
+        let m = num_field(&["sleep_after_minutes"],
+                          "sleep_after_minutes");
+        if !(0.0..=1440.0).contains(&m) {
+            return Err(err(
+                "sleep_after_minutes must be 0-1440 (0 = always on)"));
+        }
+        o.set("sleep_after_minutes", J::Num(m));
+    }
+    o.set("region", J::s(&field(&["region"], "region")));
+    o.set("wg_config", J::s(&secret(&["wg_config"], "wg_config")));
+    o.set("username", J::s(&field(&["username", "user"], "username")));
+    o.set("password", J::s(&secret(&["password", "pass"], "password")));
+    o.set("uuid", J::s(&secret(&["uuid"], "uuid")));
+    o.set("obfs_password",
+          J::s(&secret(&["obfs_password", "obfsPassword",
+                          "obfs-password"], "obfs_password")));
+
+    // Unknown flat fields -> extra (tolerated, roundtripped).
+    // Masked secret-looking extra values keep the stored value.
+    {
+        let mut extra = existing.and_then(|e| e.get("extra")).cloned()
+            .filter(|v| matches!(v, J::Obj(_)))
+            .unwrap_or_else(|| obj(vec![]));
+        let merge_extra = |extra: &mut J, k: &str, v: &J| {
+            let lk = k.to_ascii_lowercase();
+            let secretish = ["password", "passwd", "uuid", "secret",
+                             "private", "psk", "token"]
+                .iter().any(|s| lk.contains(s))
+                && !lk.contains("public");
+            if secretish && v.as_str().trim() == "__SAVED__" {
+                return; // keep stored
+            }
+            match v {
+                J::Str(s) if s.trim().is_empty() => {
+                    if let J::Obj(m) = extra {
+                        m.retain(|(x, _)| x != k);
+                    }
+                }
+                J::Str(_) | J::Num(_) | J::Bool(_) => {
+                    extra.set(k, v.clone());
+                }
+                _ => {}
+            }
+        };
+        if let Some(J::Obj(m)) = body.get("extra") {
+            for (k, v) in m { merge_extra(&mut extra, k, v); }
+        }
+        const KNOWN: &[&str] = &[
+            "id", "name", "type", "kind", "enabled", "host", "server",
+            "port", "server_port", "username", "user", "password",
+            "pass", "wg_config", "profiles", "append_profiles",
+            "region", "uuid", "flow", "security", "sni",
+            "fingerprint", "fp", "public_key", "publicKey", "pbk",
+            "short_id", "shortId", "sid", "transport", "path",
+            "service_name", "serviceName", "ws_host", "wsHost",
+            "host_header", "hostHeader", "method", "cipher",
+            "alter_id", "alterId", "aid", "encryption",
+            "packet_encoding", "packetEncoding", "alpn",
+            "allow_insecure", "allowInsecure", "insecure",
+            "pin_sha256", "pinSHA256", "obfs", "obfs_password",
+            "obfsPassword", "obfs-password", "up_mbps", "down_mbps",
+            "congestion_control", "congestionControl",
+            "udp_relay_mode", "udpRelayMode", "disable_sni",
+            "reduce_rtt", "extra", "sleep_after_minutes",
+            "certificate_public_key_sha256", "awg", "healthy", "last_error",
+            "probe_ms", "tag", "active", "has_password", "has_uuid",
+            "has_obfs_password", "profile_count", "profile_names",
+            "awg_profile_count", "control_port", "kind",
+        ];
+        if let J::Obj(m) = body {
+            for (k, v) in m {
+                if !KNOWN.contains(&k.as_str()) {
+                    merge_extra(&mut extra, k, v);
+                }
+            }
+        }
+        o.set("extra", extra);
+    }
+    if let Some(v) = body.get("certificate_public_key_sha256") {
+        o.set("certificate_public_key_sha256", v.clone());
+    }
+
+    // Address resolution. Panel shape: server + host (Host
+    // header). Stored/UI shape: host = address, ws_host = header.
+    let server_in = present(&["server"]).unwrap_or_default();
+    let host_in = present(&["host"]).unwrap_or_default();
+    let ws_host_in = present(&["ws_host", "wsHost", "host_header",
+                               "hostHeader"]);
+    let mut host = if !server_in.trim().is_empty() {
+        server_in.trim().to_string()
+    } else if !host_in.trim().is_empty() {
+        host_in.trim().to_string()
+    } else {
+        existing_str("host")
+    };
+    let mut ws_host = match &ws_host_in {
+        Some(v) if !v.trim().is_empty() => v.trim().to_string(),
+        // Empty ws_host must not clobber a panel Host header
+        // carried in `host` next to a distinct `server`.
+        _ if !server_in.trim().is_empty()
+            && !host_in.trim().is_empty()
+            && host_in.trim() != server_in.trim() => {
+            host_in.trim().to_string()
+        }
+        Some(_) => String::new(),
+        None => existing_str("ws_host"),
+    };
+    let mut port = num_field(&["port", "server_port"], "port");
+
+    let uuid_ok = |u: &str| u.len() == 36 && u.chars().enumerate()
+        .all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' }
+                      else { c.is_ascii_hexdigit() });
+    let check_host_port = |host: &str, port: f64|
+        -> Result<(), (u16, String)> {
+        if !valid_host(host) {
+            return Err(err("server/host is invalid"));
+        }
+        if !(1.0..=65535.0).contains(&port) {
+            return Err(err("port must be 1-65535"));
+        }
+        Ok(())
+    };
+    // Shared stream/TLS fields for vless/vmess/trojan (+ http tls).
+    let stream = |o: &mut J, host: &str, ws_host: &mut String,
+                  default_security: &str, allow_reality: bool|
+        -> Result<(), (u16, String)> {
+        let security = {
+            let s = field(&["security"], "security");
+            if s.is_empty() { default_security.to_string() }
+            else { s.to_ascii_lowercase() }
+        };
+        if !matches!(security.as_str(), "none" | "tls" | "reality")
+            || (security == "reality" && !allow_reality) {
+            return Err(err(if allow_reality {
+                "security must be none|tls|reality"
+            } else { "security must be none|tls" }));
+        }
+        o.set("security", J::s(&security));
+        let transport = {
+            let t = field(&["transport"], "transport");
+            let t = if t.is_empty() { "tcp".to_string() }
+                    else { t.to_ascii_lowercase() };
+            if t == "websocket" { "ws".to_string() } else { t }
+        };
+        if !matches!(transport.as_str(),
+                     "tcp" | "ws" | "grpc" | "httpupgrade") {
+            return Err(err(
+                "transport must be tcp|ws|grpc|httpupgrade \
+                 (xhttp/splithttp/kcp/quic/h2 are not supported)"));
+        }
+        o.set("transport", J::s(&transport));
+        let sni_in = field(&["sni"], "sni");
+        let sni = if !sni_in.is_empty() { sni_in }
+            else if security != "none" { host.to_string() }
+            else { String::new() };
+        if security != "none" && !valid_host(&sni) {
+            return Err(err("sni must be a hostname"));
+        }
+        o.set("sni", J::s(&sni));
+        let fp = {
+            let f = field(&["fingerprint", "fp"], "fingerprint");
+            if f.is_empty() && security != "none" {
+                "chrome".to_string()
+            } else { f.to_ascii_lowercase() }
+        };
+        if !fp.is_empty() && !matches!(fp.as_str(),
+            "chrome" | "firefox" | "safari" | "ios" | "android"
+            | "edge" | "360" | "qq" | "random" | "randomized") {
+            return Err(err("fingerprint must be chrome|firefox|safari|ios|android|edge|360|qq|random|randomized"));
+        }
+        o.set("fingerprint", J::s(&fp));
+        let pbk = secret(&["public_key", "publicKey", "pbk"],
+                         "public_key");
+        if security == "reality"
+            && (pbk.len() != 43 || !pbk.chars().all(|c|
+                c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))) {
+            return Err(err(
+                "reality requires public_key (43-char base64url)"));
+        }
+        o.set("public_key", J::s(&pbk));
+        let sid = field(&["short_id", "shortId", "sid"], "short_id");
+        if !sid.is_empty() && (sid.len() > 16 || sid.len() % 2 != 0
+            || !sid.chars().all(|c| c.is_ascii_hexdigit())) {
+            return Err(err("short_id must be even-length hex (max 16)"));
+        }
+        o.set("short_id", J::s(&sid));
+        let path_in = field(&["path"], "path");
+        let path = if !path_in.is_empty() { path_in }
+            else if matches!(transport.as_str(), "ws" | "httpupgrade") {
+                "/ws".to_string()
+            } else { String::new() };
+        if matches!(transport.as_str(), "ws" | "httpupgrade")
+            && (!path.starts_with('/')
+                || path.chars().any(|c| c.is_whitespace())) {
+            return Err(err("ws path must start with / and contain no spaces"));
+        }
+        o.set("path", J::s(&path));
+        let svc_in = field(&["service_name", "serviceName"],
+                           "service_name");
+        let svc = if !svc_in.is_empty() { svc_in }
+            else if transport == "grpc" { "grpc".to_string() }
+            else { String::new() };
+        if svc.chars().any(|c| c.is_whitespace()) {
+            return Err(err("grpc service_name: no spaces"));
+        }
+        o.set("service_name", J::s(&svc));
+        if ws_host.is_empty()
+            && matches!(transport.as_str(), "ws" | "httpupgrade") {
+            *ws_host = sni.clone();
+        }
+        let alpn = field(&["alpn"], "alpn");
+        if alpn.split(',').any(|t| t.trim().is_empty()
+            && !alpn.is_empty())
+            || alpn.chars().any(|c| c.is_whitespace()) {
+            return Err(err("alpn must be comma-separated tokens"));
+        }
+        o.set("alpn", J::s(&alpn));
+        o.set("allow_insecure", J::Bool(bool_field(
+            &["allow_insecure", "allowInsecure", "insecure"],
+            "allow_insecure")));
+        let pin = field(&["pin_sha256", "pinSHA256"], "pin_sha256");
+        if !pin.is_empty()
+            && !((pin.len() == 64
+                  && pin.chars().all(|c| c.is_ascii_hexdigit()))
+                 || (pin.len() >= 43 && pin.len() <= 44
+                     && pin.chars().all(|c| c.is_ascii_alphanumeric()
+                         || matches!(c, '+' | '/' | '-' | '_' | '=')))) {
+            return Err(err(
+                "pin_sha256 must be a SHA-256 hex (64) or base64 pin"));
+        }
+        o.set("pin_sha256", J::s(&pin));
+        Ok(())
+    };
+
+    match ty {
+        "direct" => {
+            host.clear(); port = 0.0; ws_host.clear();
+            o.set("wg_config", J::s(""));
+            o.set("profiles", J::Arr(Vec::new()));
+        }
         "tor" | "psiphon" => {
- o.set("wg_config", J::s("")); o.set("profiles", J::Arr(Vec::new()));
- host = "127.0.0.1".into();
- let region = o.get("region").map(|v| v.as_str()).unwrap_or("");
- if !region.is_empty()
+            o.set("wg_config", J::s(""));
+            o.set("profiles", J::Arr(Vec::new()));
+            host = "127.0.0.1".into(); ws_host.clear();
+            let region = o.get("region").map(|v| v.as_str())
+                .unwrap_or("");
+            if !region.is_empty()
                 && !(region.len() == 2
                      && region.chars().all(|c| c.is_ascii_uppercase())) {
- return Err(err("region must be a 2-letter country code (e.g. DE) or empty"));
+                return Err(err("region must be a 2-letter country code (e.g. DE) or empty"));
             }
         }
         "warp" | "wireguard" | "firefox" => {
-            // Base precedence: explicit profiles array (full new
-            // list; "__SAVED__"/empty entries keep the stored
-            // config, omitted stored profiles are removed) >
-            // wg_config paste (single; "__SAVED__"/blank = keep)
-            // > existing profiles (edit, blank=keep; empty on
-            // create). Then append_profiles, if sent, appends to
-            // that base without touching it — so on create (empty
-            // base) append_profiles alone acts as profiles, and
-            // profiles+append_profiles applies profiles first.
- let stored = existing.map(|e| profiles(e)).unwrap_or_default();
- let body_wg = body.get("wg_config").map(|v| v.as_str()).unwrap_or("");
- let body_wg = if body_wg.trim() == SAVED_WG_CONFIG { "" } else { body_wg };
- let mut profs = match parse_profile_list(body, "profiles", &stored, true, &[])? {
- Some(p) => p,
- None if !body_wg.trim().is_empty() => {
- let expanded = crate::awg::expand_profile_text(body_wg)
-                        .map_err(|e| (400u16, e))?;
- if expanded.len() > 32 {
- return Err((400, "max 32 WireGuard profiles per outbound".into()));
+            let stored = existing.map(|e| profiles(e))
+                .unwrap_or_default();
+            let body_wg = body.get("wg_config")
+                .map(|v| v.as_str()).unwrap_or("");
+            let body_wg = if body_wg.trim() == SAVED_WG_CONFIG {
+                "" } else { body_wg };
+            let mut profs = match parse_profile_list(
+                body, "profiles", &stored, true, &[])? {
+                Some(p) => p,
+                None if !body_wg.trim().is_empty() => {
+                    let expanded =
+                        crate::awg::expand_profile_text(body_wg)
+                            .map_err(|e| (400u16, e))?;
+                    if expanded.len() > 32 {
+                        return Err((400,
+                            "max 32 WireGuard profiles per outbound"
+                                .into()));
+                    }
+                    expanded.into_iter().map(|(link_name, canon)| {
+                        (if link_name.is_empty() { name.to_string() }
+                         else { link_name }, canon)
+                    }).collect()
                 }
- expanded.into_iter().map(|(link_name, canon)| {
-                    (if link_name.is_empty() { name.to_string() }
-                     else { link_name }, canon)
-                }).collect()
-                }
- None => stored,
+                None => stored,
             };
- if let Some(extra) =
-                parse_profile_list(body, "append_profiles", &[], false, &profs)? {
- profs.extend(extra);
+            if let Some(extra) = parse_profile_list(
+                body, "append_profiles", &[], false, &profs)? {
+                profs.extend(extra);
             }
- if profs.is_empty() {
-                // Firefox may be a legacy host:port adapter exit.
- if ty == "firefox" && valid_host(&host)
+            if profs.is_empty() {
+                if ty == "firefox" && valid_host(&host)
                     && (1.0..=65535.0).contains(&port) {
- o.set("wg_config", J::s(""));
- o.set("profiles", J::Arr(Vec::new()));
+                    o.set("wg_config", J::s(""));
+                    o.set("profiles", J::Arr(Vec::new()));
                 } else {
- return Err(err(
+                    return Err(err(
                         "WireGuard config is required: paste the whole .conf file ([Interface] PrivateKey/Address + [Peer] PublicKey/Endpoint) or an awg:// / wg:// link; keys are 44-char base64 ending in '='"));
                 }
             } else {
- set_profiles(&mut o, &profs);
- host.clear(); port = 0.0;
+                set_profiles(&mut o, &profs);
+                host.clear(); port = 0.0; ws_host.clear();
             }
         }
-        "vless" => {
-            o.set("wg_config", J::s("")); o.set("profiles", J::Arr(Vec::new()));
-            // Address: `server` wins; `host` is the address when
-            // no server given, else the WS Host header.
-            let server = body.get("server").map(|v| v.as_str().trim()).unwrap_or("");
-            let ws_host_in = body.get("ws_host").map(|v| v.as_str().trim()).unwrap_or("");
-            if !server.is_empty() {
-                if ws_host_in.is_empty() && !host.is_empty() && host != server {
-                    o.set("ws_host", J::s(&host));
+        "vless" | "vmess" | "trojan" => {
+            o.set("wg_config", J::s(""));
+            o.set("profiles", J::Arr(Vec::new()));
+            check_host_port(&host, port)?;
+            let default_sec = if ty == "trojan" { "tls" }
+                else if existing.is_some() { "tls" } else { "none" };
+            // Existing vless records defaulted to tls; new vmess
+            // records default to none (link dialect). An explicit
+            // security always wins via stream().
+            let default_sec = if ty == "vless" && existing.is_none()
+                && present(&["security"]).is_none() {
+                "tls"
+            } else { default_sec };
+            stream(&mut o, &host.clone(), &mut ws_host, default_sec, true)?;
+            let transport = o.get("transport").map(|v| v.as_str())
+                .unwrap_or("tcp").to_string();
+            let security = o.get("security").map(|v| v.as_str())
+                .unwrap_or("none").to_string();
+            if ty == "trojan" {
+                if o.get("password").map(|v| v.as_str())
+                    .unwrap_or("").is_empty() {
+                    return Err(err("trojan password is required"));
                 }
-                host = server.to_string();
+                o.set("flow", J::s(""));
+                o.set("encryption", J::s(""));
+                o.set("packet_encoding", J::s(""));
+            } else {
+                let uuid = o.get("uuid").map(|v| v.as_str())
+                    .unwrap_or("").to_string();
+                if !uuid_ok(&uuid) {
+                    return Err(err(
+                        "uuid must be a valid UUID (36 chars with dashes)"));
+                }
             }
-            if !ws_host_in.is_empty() { o.set("ws_host", J::s(ws_host_in)); }
-            if !valid_host(&host) { return Err(err("server/host is invalid")); }
-            if !(1.0..=65535.0).contains(&port) {
-                return Err(err("port must be 1-65535"));
+            if ty == "vless" {
+                let flow = field(&["flow"], "flow");
+                if !flow.is_empty() && flow != "xtls-rprx-vision" {
+                    return Err(err(
+                        "flow must be xtls-rprx-vision or empty"));
+                }
+                if flow == "xtls-rprx-vision"
+                    && (transport != "tcp" || security == "none") {
+                    return Err(err(
+                        "xtls-rprx-vision requires transport tcp + \
+                         security tls|reality"));
+                }
+                o.set("flow", J::s(&flow));
+                let encryption = field(&["encryption"], "encryption");
+                if !encryption.is_empty() && encryption != "none" {
+                    return Err(err(
+                        "vless encryption other than none is not \
+                         supported by sing-box — outbound skipped"));
+                }
+                o.set("encryption", J::s(&encryption));
+                let pe = field(&["packet_encoding", "packetEncoding"],
+                               "packet_encoding");
+                if !matches!(pe.as_str(), "" | "xudp" | "packetaddr") {
+                    return Err(err(
+                        "packet_encoding must be xudp|packetaddr or empty"));
+                }
+                o.set("packet_encoding", J::s(&pe));
             }
-            let uuid = keep("uuid");
-            let uuid_ok = uuid.len() == 36 && uuid.chars().enumerate()
-                .all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' }
-                              else { c.is_ascii_hexdigit() });
-            if !uuid_ok {
-                return Err(err("uuid must be a valid UUID (36 chars with dashes)"));
+            if ty == "vmess" {
+                o.set("flow", J::s(""));
+                o.set("encryption", J::s(""));
+                let cipher = {
+                    let c = field(&["cipher"], "cipher");
+                    if c.is_empty() { "auto".to_string() }
+                    else { c.to_ascii_lowercase() }
+                };
+                if !matches!(cipher.as_str(), "auto" | "aes-128-gcm"
+                    | "chacha20-poly1305" | "none" | "zero") {
+                    return Err(err(
+                        "vmess cipher must be auto|aes-128-gcm|chacha20-poly1305|none|zero"));
+                }
+                o.set("cipher", J::s(&cipher));
+                let alter = num_field(&["alter_id", "alterId", "aid"],
+                                      "alter_id");
+                if !(0.0..=65535.0).contains(&alter)
+                    || alter.fract() != 0.0 {
+                    return Err(err("alter_id must be 0-65535"));
+                }
+                o.set("alter_id", J::Num(alter));
+                let pe = field(&["packet_encoding", "packetEncoding"],
+                               "packet_encoding");
+                if !matches!(pe.as_str(), "" | "xudp" | "packetaddr") {
+                    return Err(err(
+                        "packet_encoding must be xudp|packetaddr or empty"));
+                }
+                o.set("packet_encoding", J::s(&pe));
             }
-            o.set("uuid", J::s(&uuid));
-            let security = body.get("security").map(|v| v.as_str().trim())
-                .filter(|s| !s.is_empty())
-                .or_else(|| existing.and_then(|e| e.get("security"))
-                    .map(|v| v.as_str()).filter(|s| !s.is_empty()))
-                .unwrap_or("tls");
-            if !matches!(security, "none" | "tls" | "reality") {
-                return Err(err("security must be none|tls|reality"));
+        }
+        "shadowsocks" => {
+            o.set("wg_config", J::s(""));
+            o.set("profiles", J::Arr(Vec::new()));
+            check_host_port(&host, port)?;
+            if present(&["plugin"]).map(|p| !p.trim().is_empty())
+                .unwrap_or(false) {
+                return Err(err(
+                    "shadowsocks plugin is not supported — \
+                     plugin outbounds are skipped"));
             }
-            o.set("security", J::s(security));
-            let transport = body.get("transport").map(|v| v.as_str().trim())
-                .filter(|s| !s.is_empty())
-                .or_else(|| existing.and_then(|e| e.get("transport"))
-                    .map(|v| v.as_str()).filter(|s| !s.is_empty()))
-                .unwrap_or("tcp");
-            if !matches!(transport, "tcp" | "ws" | "grpc") {
-                return Err(err("transport must be tcp|ws|grpc"));
+            let method = field(&["method"], "method")
+                .to_ascii_lowercase();
+            const METHODS: [&str; 14] = [
+                "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
+                "2022-blake3-chacha20-poly1305", "none",
+                "aes-128-gcm", "aes-192-gcm", "aes-256-gcm",
+                "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
+                "aes-128-ctr", "aes-192-ctr", "aes-256-ctr",
+                "aes-128-cfb", "aes-256-cfb",
+            ];
+            if !METHODS.contains(&method.as_str()) {
+                return Err((400, format!(
+                    "shadowsocks method \"{method}\" is not supported \
+                     by sing-box")));
             }
-            o.set("transport", J::s(transport));
-            let flow = body.get("flow").map(|v| v.as_str().trim())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| existing.and_then(|e| e.get("flow"))
-                    .map(|v| v.as_str().to_string()).unwrap_or_default());
-            if !flow.is_empty() && flow != "xtls-rprx-vision" {
-                return Err(err("flow must be xtls-rprx-vision or empty"));
+            o.set("method", J::s(&method));
+            if o.get("password").map(|v| v.as_str())
+                .unwrap_or("").is_empty() {
+                return Err(err("shadowsocks password is required"));
             }
-            if flow == "xtls-rprx-vision"
-                && (transport != "tcp" || security == "none") {
-                return Err(err("xtls-rprx-vision requires transport tcp + security tls|reality"));
-            }
-            o.set("flow", J::s(&flow));
-            let sni_in = body.get("sni").map(|v| v.as_str().trim()).unwrap_or("");
-            let sni = if !sni_in.is_empty() { sni_in.to_string() }
-                else if security != "none" {
-                    existing.and_then(|e| e.get("sni"))
-                        .map(|v| v.as_str().to_string())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| host.clone())
-                } else { String::new() };
-            if security != "none" && !valid_host(&sni) {
+            o.set("security", J::s("none"));
+            o.set("transport", J::s("tcp"));
+            ws_host.clear();
+        }
+        "hysteria2" | "tuic" | "anytls" => {
+            o.set("wg_config", J::s(""));
+            o.set("profiles", J::Arr(Vec::new()));
+            check_host_port(&host, port)?;
+            o.set("security", J::s("tls"));
+            o.set("transport", J::s("tcp"));
+            ws_host.clear();
+            let sni_in = field(&["sni"], "sni");
+            let sni = if sni_in.is_empty() { host.clone() }
+                      else { sni_in };
+            if !valid_host(&sni) {
                 return Err(err("sni must be a hostname"));
             }
             o.set("sni", J::s(&sni));
-            let fp = body.get("fingerprint").map(|v| v.as_str().trim())
-                .filter(|s| !s.is_empty())
-                .or_else(|| existing.and_then(|e| e.get("fingerprint"))
-                    .map(|v| v.as_str()).filter(|s| !s.is_empty()))
-                .unwrap_or("chrome");
-            if !matches!(fp, "chrome" | "firefox" | "safari" | "ios"
-                         | "android" | "edge" | "random") {
-                return Err(err("fingerprint must be chrome|firefox|safari|ios|android|edge|random"));
+            let alpn = field(&["alpn"], "alpn");
+            if alpn.chars().any(|c| c.is_whitespace()) {
+                return Err(err("alpn must be comma-separated tokens"));
             }
-            o.set("fingerprint", J::s(fp));
-            let pbk = keep("public_key");
-            if security == "reality"
-                && (pbk.len() != 43 || !pbk.chars().all(|c|
-                    c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))) {
-                return Err(err("reality requires public_key (43-char base64url)"));
+            o.set("alpn", J::s(&alpn));
+            o.set("allow_insecure", J::Bool(bool_field(
+                &["allow_insecure", "allowInsecure", "insecure"],
+                "allow_insecure")));
+            let pin = field(&["pin_sha256", "pinSHA256"], "pin_sha256");
+            if !pin.is_empty()
+                && !((pin.len() == 64
+                      && pin.chars().all(|c| c.is_ascii_hexdigit()))
+                     || (pin.len() >= 43 && pin.len() <= 44
+                         && pin.chars().all(|c|
+                             c.is_ascii_alphanumeric()
+                             || matches!(c, '+' | '/' | '-' | '_' | '=')))) {
+                return Err(err(
+                    "pin_sha256 must be a SHA-256 hex (64) or base64 pin"));
             }
-            o.set("public_key", J::s(&pbk));
-            let sid = body.get("short_id").map(|v| v.as_str().trim())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| existing.and_then(|e| e.get("short_id"))
-                    .map(|v| v.as_str().to_string()).unwrap_or_default());
-            if !sid.is_empty() && (sid.len() > 16 || sid.len() % 2 != 0
-                || !sid.chars().all(|c| c.is_ascii_hexdigit())) {
-                return Err(err("short_id must be even-length hex (max 16)"));
+            o.set("pin_sha256", J::s(&pin));
+            let fp = field(&["fingerprint", "fp"], "fingerprint")
+                .to_ascii_lowercase();
+            if !fp.is_empty() && !matches!(fp.as_str(),
+                "chrome" | "firefox" | "safari" | "ios" | "android"
+                | "edge" | "360" | "qq" | "random" | "randomized") {
+                return Err(err("fingerprint must be chrome|firefox|safari|ios|android|edge|360|qq|random|randomized"));
             }
-            o.set("short_id", J::s(&sid));
-            let path_in = body.get("path").map(|v| v.as_str().trim()).unwrap_or("");
-            let path = if !path_in.is_empty() { path_in.to_string() }
-                else if transport == "ws" {
-                    existing.and_then(|e| e.get("path"))
-                        .map(|v| v.as_str().to_string())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "/ws".into())
-                } else { String::new() };
-            if transport == "ws" && (!path.starts_with('/')
-                || path.chars().any(|c| c.is_whitespace())) {
-                return Err(err("ws path must start with / and contain no spaces"));
+            o.set("fingerprint", J::s(&fp));
+            if ty == "hysteria2" {
+                if o.get("password").map(|v| v.as_str())
+                    .unwrap_or("").is_empty() {
+                    return Err(err("hysteria2 password is required"));
+                }
+                let obfs = field(&["obfs"], "obfs")
+                    .to_ascii_lowercase();
+                if !matches!(obfs.as_str(), "" | "salamander") {
+                    return Err((400, format!(
+                        "hysteria2 obfs \"{obfs}\" is not supported \
+                         (salamander only)")));
+                }
+                o.set("obfs", J::s(&obfs));
+                if !obfs.is_empty()
+                    && o.get("obfs_password").map(|v| v.as_str())
+                        .unwrap_or("").is_empty() {
+                    return Err(err(
+                        "hysteria2 obfs_password is required with obfs"));
+                }
+                for k in ["up_mbps", "down_mbps"] {
+                    let n = num_field(&[k], k);
+                    if !(0.0..=100000.0).contains(&n) {
+                        return Err(err("up_mbps/down_mbps out of range"));
+                    }
+                    o.set(k, J::Num(n));
+                }
             }
-            o.set("path", J::s(&path));
-            let svc_in = body.get("service_name").map(|v| v.as_str().trim()).unwrap_or("");
-            let svc = if !svc_in.is_empty() { svc_in.to_string() }
-                else if transport == "grpc" {
-                    existing.and_then(|e| e.get("service_name"))
-                        .map(|v| v.as_str().to_string())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "grpc".into())
-                } else { String::new() };
-            if svc.chars().any(|c| c.is_whitespace()) {
-                return Err(err("grpc service_name: no spaces"));
+            if ty == "tuic" {
+                let uuid = o.get("uuid").map(|v| v.as_str())
+                    .unwrap_or("").to_string();
+                if !uuid_ok(&uuid) {
+                    return Err(err(
+                        "uuid must be a valid UUID (36 chars with dashes)"));
+                }
+                if o.get("password").map(|v| v.as_str())
+                    .unwrap_or("").is_empty() {
+                    return Err(err("tuic password is required"));
+                }
+                let cc = {
+                    let c = field(&["congestion_control",
+                                    "congestionControl"],
+                                  "congestion_control")
+                        .to_ascii_lowercase();
+                    if c.is_empty() { "cubic".to_string() } else { c }
+                };
+                if !matches!(cc.as_str(), "cubic" | "new_reno" | "bbr") {
+                    return Err(err(
+                        "congestion_control must be cubic|new_reno|bbr"));
+                }
+                o.set("congestion_control", J::s(&cc));
+                let udp = {
+                    let u = field(&["udp_relay_mode", "udpRelayMode"],
+                                  "udp_relay_mode")
+                        .to_ascii_lowercase();
+                    if u.is_empty() { "native".to_string() } else { u }
+                };
+                if !matches!(udp.as_str(), "native" | "quic") {
+                    return Err(err(
+                        "udp_relay_mode must be native|quic"));
+                }
+                o.set("udp_relay_mode", J::s(&udp));
+                o.set("disable_sni", J::Bool(bool_field(
+                    &["disable_sni"], "disable_sni")));
+                o.set("reduce_rtt", J::Bool(bool_field(
+                    &["reduce_rtt"], "reduce_rtt")));
             }
-            o.set("service_name", J::s(&svc));
-            if o.get("ws_host").map(|v| v.as_str()).unwrap_or("").is_empty()
-                && transport == "ws" {
-                o.set("ws_host", J::s(&sni));
+            if ty == "anytls"
+                && o.get("password").map(|v| v.as_str())
+                    .unwrap_or("").is_empty() {
+                return Err(err("anytls password is required"));
             }
         }
         _ => { // socks | http
- o.set("wg_config", J::s("")); o.set("profiles", J::Arr(Vec::new()));
- if !valid_host(&host) { return Err(err("host is invalid")); }
- if !(1.0..=65535.0).contains(&port) { return Err(err("port must be 1-65535")); }
+            o.set("wg_config", J::s(""));
+            o.set("profiles", J::Arr(Vec::new()));
+            check_host_port(&host, port)?;
+            ws_host.clear();
+            if ty == "http" {
+                let security = {
+                    let s = field(&["security"], "security");
+                    if s.is_empty() { "none".to_string() }
+                    else { s.to_ascii_lowercase() }
+                };
+                if !matches!(security.as_str(), "none" | "tls") {
+                    return Err(err("security must be none|tls"));
+                }
+                o.set("security", J::s(&security));
+                let sni_in = field(&["sni"], "sni");
+                let sni = if !sni_in.is_empty() { sni_in }
+                    else if security == "tls" { host.clone() }
+                    else { String::new() };
+                if security == "tls" && !valid_host(&sni) {
+                    return Err(err("sni must be a hostname"));
+                }
+                o.set("sni", J::s(&sni));
+                o.set("allow_insecure", J::Bool(bool_field(
+                    &["allow_insecure", "allowInsecure", "insecure"],
+                    "allow_insecure")));
+            }
         }
     }
- if !host.is_empty() && !valid_host(&host) { return Err(err("host is invalid")); }
- o.set("host", J::s(&host));
- o.set("port", J::Num(port));
- Ok(o)
+    if !host.is_empty() && !valid_host(&host) {
+        return Err(err("host is invalid"));
+    }
+    o.set("host", J::s(&host));
+    // Panel flat shape mirror: server = address for proxy kinds.
+    o.set("server", J::s(if matches!(ty, "direct" | "tor" | "psiphon"
+        | "warp" | "wireguard" | "firefox") && host.is_empty() {
+        "" } else { &host }));
+    o.set("port", J::Num(port));
+    o.set("ws_host", J::s(&ws_host));
+    Ok(o)
 }
 
 /// Public wrapper for the Services page start/restart buttons.
@@ -1765,6 +2255,16 @@ fn refresh_health(root: &Path, o: &mut J) {
  spawn_ensure(root, o);
             }
         }
+        // UDP-based proxies: a TCP probe would falsely mark them
+        // down. Routable but unproven (like WireGuard) until Test
+        // runs the real sing-box exit check; if the server/UDP
+        // path is dead, connections fail closed in sing-box —
+        // never a silent direct fallback.
+        "hysteria2" | "tuic" => {
+ o.set("healthy", J::Bool(true));
+ o.set("last_error", J::s(
+                "not exit-tested yet; run Test to verify UDP egress"));
+        }
         _ => {
  let host = o.get("host").map(|v| v.as_str()).unwrap_or("").to_string();
  let port = o.get("port").map(|v| v.as_f64() as u16).unwrap_or(0);
@@ -1795,7 +2295,17 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
         ("GET", "/api/outbounds") => Ok(status_json(root)),
         ("GET", "/api/outbounds/export") => Ok(export_backup(root)),
         ("POST", "/api/outbounds/import") => {
-            import_backup(root, &parse(body)?)
+            let j = parse(body)?;
+            if j.get("backup").is_some() {
+                import_backup(root, &j)
+            } else {
+                import_text(root, &j)
+            }
+        }
+        ("POST", "/api/outbounds/link") => {
+            let j = parse(body)?;
+            let id = j.get("id").map(|v| v.as_str()).unwrap_or("");
+            outbound_link(root, id)
         }
         ("POST", "/api/outbounds") => {
  let j = parse(body)?;
@@ -2232,7 +2742,15 @@ fn backup_record(o: &J) -> J {
               "username", "password", "wg_config", "profiles", "region",
               "control_port", "uuid", "flow", "security", "sni",
               "fingerprint", "public_key", "short_id", "transport",
-              "path", "service_name", "ws_host"] {
+              "path", "service_name", "ws_host",
+              // v1.6.0 proxy fields (+ extra pass-through).
+              "server", "method", "cipher", "alter_id", "encryption",
+              "packet_encoding", "alpn", "allow_insecure",
+              "pin_sha256", "obfs", "obfs_password", "up_mbps",
+              "down_mbps", "congestion_control", "udp_relay_mode",
+              "disable_sni", "reduce_rtt", "extra",
+              "certificate_public_key_sha256",
+              "sleep_after_minutes"] {
         if let Some(v) = o.get(k) { r.set(k, v.clone()); }
     }
     r
@@ -2511,6 +3029,147 @@ fn apply_assignments(root: &Path, backup: &J, plan: &ImportPlan,
         let _ = write_secret_file(&path, &doc.render());
     }
     applied
+}
+
+/// Share-link / Xray / sing-box / native-record import (v1.6.0).
+/// Append-only: exact duplicates skipped, name collisions renamed
+/// ("name 2"), active outbound untouched, per-item report, and
+/// errors never echo secrets. Backup import keeps its own path.
+pub fn import_text(root: &Path, body: &J)
+    -> Result<String, (u16, String)>
+{
+    let dry = body.get("dry_run").map(|v| v.as_bool())
+        .unwrap_or(false);
+    let mut records: Vec<J> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    let mut errors: Vec<J> = Vec::new();
+    if let Some(J::Arr(items)) = body.get("records") {
+        records = items.clone();
+    } else if body.get("outbounds").is_some()
+        || body.get("endpoints").is_some()
+        || body.get("protocol").is_some() {
+        // A bare Xray/sing-box config object.
+        let (recs, sk) = crate::sharelinks::parse_import_text(
+            &body.render()).map_err(|e| (400u16, e))?;
+        records = recs;
+        skipped = sk.iter().map(|x| format!("{}: {}",
+            x.get("name").map(|v| v.as_str()).unwrap_or("item"),
+            x.get("reason").map(|v| v.as_str()).unwrap_or("skipped")))
+            .collect();
+    } else {
+        let text = ["text", "content", "links", "input"].iter()
+            .find_map(|k| body.get(k).map(|v| v.as_str()))
+            .unwrap_or("");
+        if text.trim().is_empty() {
+            return Err((400,
+                "import needs text (share links / Xray JSON / \
+                 sing-box JSON / base64 subscription), records[], \
+                 or a backup object".into()));
+        }
+        let (recs, sk) = crate::sharelinks::parse_import_text(text)
+            .map_err(|e| (400u16, e))?;
+        records = recs;
+        skipped = sk.iter().map(|x| format!("{}: {}",
+            x.get("name").map(|v| v.as_str()).unwrap_or("item"),
+            x.get("reason").map(|v| v.as_str()).unwrap_or("skipped")))
+            .collect();
+    }
+    let mut state = load(root);
+    let mut outs = list(&state);
+    let mut imported: Vec<String> = Vec::new();
+    for rec in &records {
+        let name0 = rec.get("name").map(|v| v.as_str().trim())
+            .filter(|s| !s.is_empty()).unwrap_or("outbound")
+            .to_string();
+        match validate(rec, None) {
+            Ok(mut o) => {
+                if outs.iter().any(|x| dup_key(x) == dup_key(&o)) {
+                    skipped.push(format!(
+                        "{name0}: exact duplicate of an existing \
+                         outbound — skipped"));
+                    continue;
+                }
+                // Rename on name collision (append-only, never
+                // overwrite): "name", "name 2", "name 3", ...
+                let mut name = name0.clone();
+                let mut n = 2;
+                while outs.iter().any(|x| x.get("name")
+                    .map(|v| v.as_str().eq_ignore_ascii_case(&name))
+                    .unwrap_or(false)) {
+                    name = format!("{name0} {n}");
+                    n += 1;
+                }
+                o.set("name", J::s(&name));
+                let id = new_id(&name, &outs);
+                o.set("id", J::s(&id));
+                outs.push(o);
+                imported.push(name);
+            }
+            Err((_, msg)) => {
+                errors.push(obj(vec![
+                    ("name", J::s(&name0)),
+                    ("error", J::s(&msg)),
+                ]));
+                skipped.push(format!("{name0}: {msg}"));
+            }
+        }
+    }
+    if !dry && !imported.is_empty() {
+        assign_instance_ports(&mut outs);
+        state.set("outbounds", J::Arr(outs.clone()));
+        save(root, &state);
+        // Refresh health for the new rows only.
+        let mut changed = false;
+        for o in outs.iter_mut() {
+            let nm = o.get("name").map(|v| v.as_str()).unwrap_or("");
+            if imported.iter().any(|i| i == nm)
+                && o.get("healthy").is_none() {
+                refresh_health(root, o);
+                changed = true;
+            }
+        }
+        if changed {
+            state.set("outbounds", J::Arr(outs.clone()));
+            save(root, &state);
+        }
+        panel_log::info(root, "outbound", &format!(
+            "imported {} outbound(s) from links/config, {} skipped",
+            imported.len(), skipped.len()));
+    }
+    Ok(obj(vec![
+        ("ok", J::Bool(true)),
+        ("dry_run", J::Bool(dry)),
+        ("imported", J::Arr(imported.iter()
+            .map(|s| J::s(s)).collect())),
+        ("created", J::Arr(imported.iter()
+            .map(|s| J::s(s)).collect())),
+        ("skipped", J::Arr(skipped.iter()
+            .map(|s| J::s(s)).collect())),
+        ("errors", J::Arr(errors)),
+        ("outbound_count", J::Num(outs.len() as f64)),
+    ]).render())
+}
+
+/// Canonical share link for one outbound (full stored record;
+/// masked rows never produce links). Err = plain reason.
+pub fn outbound_link(root: &Path, id: &str)
+    -> Result<String, (u16, String)>
+{
+    let state = load(root);
+    let outs = list(&state);
+    let o = outs.iter()
+        .find(|o| o.get("id").map(|v| v.as_str()) == Some(id))
+        .ok_or((404u16, "no such outbound id".to_string()))?;
+    match crate::sharelinks::build_share_link(o) {
+        Ok(link) => Ok(obj(vec![
+            ("ok", J::Bool(true)),
+            ("id", J::s(id)),
+            ("name", J::s(o.get("name").map(|v| v.as_str())
+                .unwrap_or(""))),
+            ("link", J::s(&link)),
+        ]).render()),
+        Err(e) => Err((400, e)),
+    }
 }
 
 pub fn import_backup(root: &Path, body: &J)
@@ -4060,5 +4719,94 @@ mod tests {
         let imp = find(&imported, "awg-de").unwrap();
         assert_eq!(profiles(imp), profs2);
         std::env::remove_var("GAK_HOME");
+    }
+
+    #[test]
+    fn share_link_import_masking_patch_and_copy_link() {
+        let root = tmp_root("sharelink");
+        let uuid = "11111111-2222-3333-4444-555555555555";
+        let body = format!(
+            r#"{{"text":"vless://{uuid}@example.com:443?security=tls&sni=example.com&type=ws&path=%2Fws&host=front.example.com#VL%20One\nhysteria2://test-pass-123@example.org:443?sni=example.org&obfs=salamander&obfs-password=obfs-pass-456#HY2\nvless://{uuid}@example.com:443?security=tls&sni=example.com&type=ws&path=%2Fws&host=front.example.com#VL%20Dup"}}"#);
+        let out = api(&root, "POST", "/api/outbounds/import", &body)
+            .unwrap();
+        assert!(out.contains("VL One"), "{out}");
+        assert!(out.contains("HY2"), "{out}");
+        assert!(out.contains("exact duplicate"), "{out}");
+        assert!(!out.contains("test-pass-123"), "secret in report");
+        // Masked list: no secrets, has_* flags, server mirror.
+        let status = status_json(&root);
+        assert!(!status.contains(uuid), "uuid leaked: {status}");
+        assert!(!status.contains("test-pass-123"));
+        assert!(!status.contains("obfs-pass-456"));
+        assert!(status.contains("\"has_obfs_password\":true"));
+        assert!(status.contains("\"server\":\"example.com\""));
+        // Export (get --secrets source): full flat records.
+        let exported = export_backup(&root);
+        assert!(exported.contains(uuid));
+        assert!(exported.contains("obfs-pass-456"));
+        assert!(exported.contains("\"ws_host\":\"front.example.com\""));
+        // Copy link from stored record roundtrips.
+        let outs = list(&load(&root));
+        let vl = outs.iter().find(|o| o.get("type")
+            .map(|v| v.as_str()) == Some("vless")).unwrap();
+        let id = vl.get("id").map(|v| v.as_str()).unwrap().to_string();
+        let link_out = api(&root, "POST", "/api/outbounds/link",
+            &format!(r#"{{"id":"{id}"}}"#)).unwrap();
+        assert!(link_out.contains("vless://"), "{link_out}");
+        assert!(link_out.contains("host=front.example.com"),
+                "{link_out}");
+        // Patch edit: omitted fields/secrets keep stored values;
+        // unknown flat field tolerated into extra.
+        let edit = format!(
+            r#"{{"id":"{id}","name":"VL Renamed","custom_panel_field":"keep"}}"#);
+        let out = api(&root, "POST", "/api/outbounds", &edit).unwrap();
+        assert!(out.contains("VL Renamed"), "{out}");
+        let outs = list(&load(&root));
+        let vl = find(&outs, &id).unwrap();
+        assert_eq!(vl.get("uuid").map(|v| v.as_str()), Some(uuid));
+        assert_eq!(vl.get("host").map(|v| v.as_str()),
+                   Some("example.com"));
+        assert_eq!(vl.get("extra")
+            .and_then(|e| e.get("custom_panel_field"))
+            .map(|v| v.as_str()), Some("keep"));
+        // Panel-shape create: server + host header.
+        let create = format!(
+            r#"{{"name":"Panel Trojan","type":"trojan","server":"tr.example.com","host":"front.example.com","port":443,"password":"test-pass-123","security":"tls","sni":"tr.example.com","transport":"ws","path":"/tr","unknown_thing":7}}"#);
+        api(&root, "POST", "/api/outbounds", &create).unwrap();
+        let outs = list(&load(&root));
+        let tr = outs.iter().find(|o| o.get("name")
+            .map(|v| v.as_str()) == Some("Panel Trojan")).unwrap();
+        assert_eq!(tr.get("host").map(|v| v.as_str()),
+                   Some("tr.example.com"));
+        assert_eq!(tr.get("ws_host").map(|v| v.as_str()),
+                   Some("front.example.com"));
+        // Unsupported feature errors, never silently dropped.
+        let bad = format!(
+            r#"{{"name":"Bad Enc","type":"vless","server":"example.com","port":443,"uuid":"{uuid}","security":"tls","encryption":"mlkem768x25519plus.native.0rtt"}}"#);
+        assert!(api(&root, "POST", "/api/outbounds", &bad).is_err());
+    }
+
+    #[test]
+    fn new_types_generate_singbox_outbounds() {
+        let uuid = "11111111-2222-3333-4444-555555555555";
+        let cases = [
+            ("vmess", format!(r#"{{"name":"VM","type":"vmess","server":"example.com","port":443,"uuid":"{uuid}","cipher":"aes-128-gcm","security":"tls","sni":"example.com","transport":"ws","path":"/vm","host":"front.example.com"}}"#)),
+            ("trojan", r#"{"name":"TR","type":"trojan","server":"example.com","port":443,"password":"test-pass-123","security":"tls","sni":"example.com","transport":"grpc","service_name":"svc"}"#.into()),
+            ("shadowsocks", r#"{"name":"SS","type":"shadowsocks","server":"example.com","port":8388,"method":"2022-blake3-aes-256-gcm","password":"dGVzdC1rZXktbWF0ZXJpYWw="}"#.into()),
+            ("hysteria2", r#"{"name":"HY","type":"hysteria2","server":"example.com","port":443,"password":"test-pass-123","security":"tls","sni":"example.com","obfs":"salamander","obfs_password":"obfs-pass-456","up_mbps":50,"down_mbps":100}"#.into()),
+            ("tuic", format!(r#"{{"name":"TU","type":"tuic","server":"example.com","port":443,"uuid":"{uuid}","password":"test-pass-123","security":"tls","sni":"example.com","congestion_control":"bbr","udp_relay_mode":"quic","reduce_rtt":true}}"#)),
+            ("anytls", r#"{"name":"AT","type":"anytls","server":"example.com","port":443,"password":"test-pass-123","security":"tls","sni":"example.com","allow_insecure":true}"#.into()),
+            ("vless", format!(r#"{{"name":"VL","type":"vless","server":"example.com","port":443,"uuid":"{uuid}","security":"tls","sni":"example.com","transport":"httpupgrade","path":"/hu","host":"front.example.com","packet_encoding":"xudp"}}"#)),
+        ];
+        for (ty, body) in cases {
+            let j = parse_json(&body).unwrap();
+            let o = validate(&j, None)
+                .unwrap_or_else(|e| panic!("{ty} validate: {e:?}"));
+            let gen = crate::sandbox::outbound_json(&o)
+                .unwrap_or_else(|e| panic!("{ty} generate: {e}"));
+            assert_eq!(gen.get("type").map(|v| v.as_str()), Some(ty));
+            assert_eq!(gen.get("server").map(|v| v.as_str()),
+                       Some("example.com"));
+        }
     }
 }

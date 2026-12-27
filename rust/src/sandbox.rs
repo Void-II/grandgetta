@@ -701,63 +701,194 @@ pub fn outbound_json(o: &J) -> Result<J, String> {
      .map(|(n, c)| (n.as_str(), c.as_str())).unwrap_or(("", ""));
  profile_part(o, 0, pname, wg, &tag)
         }
-        "vless" => {
-            let host = o.get("host").map(|v| v.as_str()).unwrap_or("");
-            let port = o.get("port").map(|v| v.as_f64()).unwrap_or(0.0);
+        // v1.6.0 proxy outbounds (vless/vmess/trojan/shadowsocks/
+        // hysteria2/tuic/anytls) -> sing-box outbound JSON.
+        // pin_sha256 is a certificate fingerprint: sing-box cannot
+        // enforce it (its pin is SPKI-based), so a pinned
+        // self-signed server connects with insecure=true and the
+        // pin is kept for link re-export — documented, never
+        // silently claimed as enforced. SPKI pins
+        // (certificate_public_key_sha256) ARE enforced.
+        "vless" | "vmess" | "trojan" | "shadowsocks"
+        | "hysteria2" | "tuic" | "anytls" => {
+            let host = o.get("host").map(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| o.get("server").map(|v| v.as_str()))
+                .unwrap_or("");
+            let port = o.get("port").map(|v| v.as_f64())
+                .unwrap_or(0.0);
             if host.is_empty() || !(1.0..=65535.0).contains(&port) {
                 return Err(format!("outbound '{}' needs host:port",
                     o.get("name").map(|v| v.as_str()).unwrap_or("")));
             }
+            let get = |k: &str| o.get(k).map(|v| v.as_str())
+                .unwrap_or("").to_string();
             let mut out = obj(vec![
-                ("type", J::s("vless")), ("tag", J::s(&tag)),
-                ("server", J::s(host)), ("server_port", J::Num(port)),
-                ("uuid", J::s(o.get("uuid").map(|v| v.as_str()).unwrap_or(""))),
+                ("type", J::s(ty)), ("tag", J::s(&tag)),
+                ("server", J::s(host)),
+                ("server_port", J::Num(port)),
             ]);
-            let flow = o.get("flow").map(|v| v.as_str()).unwrap_or("");
-            if !flow.is_empty() { out.set("flow", J::s(flow)); }
-            let security = o.get("security").map(|v| v.as_str()).unwrap_or("tls");
-            if security == "tls" || security == "reality" {
-                let sni = o.get("sni").map(|v| v.as_str())
-                    .filter(|s| !s.is_empty()).unwrap_or(host);
-                let fp = o.get("fingerprint").map(|v| v.as_str())
-                    .filter(|s| !s.is_empty()).unwrap_or("chrome");
+            match ty {
+                "vless" | "vmess" | "tuic" => {
+                    out.set("uuid", J::s(&get("uuid")));
+                }
+                _ => {}
+            }
+            match ty {
+                "trojan" | "shadowsocks" | "hysteria2" | "tuic"
+                | "anytls" => {
+                    out.set("password", J::s(&get("password")));
+                }
+                _ => {}
+            }
+            if ty == "vless" {
+                let flow = get("flow");
+                if !flow.is_empty() { out.set("flow", J::s(&flow)); }
+            }
+            if ty == "vmess" {
+                let cipher = get("cipher");
+                out.set("security", J::s(if cipher.is_empty() {
+                    "auto" } else { &cipher }));
+                let alter = o.get("alter_id").map(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                out.set("alter_id", J::Num(alter));
+            }
+            if matches!(ty, "vless" | "vmess") {
+                let pe = get("packet_encoding");
+                if !pe.is_empty() {
+                    out.set("packet_encoding", J::s(&pe));
+                }
+            }
+            if ty == "shadowsocks" {
+                out.set("method", J::s(&get("method")));
+            }
+            if ty == "hysteria2" {
+                let obfs = get("obfs");
+                if !obfs.is_empty() {
+                    out.set("obfs", obj(vec![
+                        ("type", J::s(&obfs)),
+                        ("password", J::s(&get("obfs_password"))),
+                    ]));
+                }
+                let up = o.get("up_mbps").map(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let down = o.get("down_mbps").map(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                if up > 0.0 { out.set("up_mbps", J::Num(up)); }
+                if down > 0.0 { out.set("down_mbps", J::Num(down)); }
+            }
+            if ty == "tuic" {
+                let cc = get("congestion_control");
+                out.set("congestion_control",
+                        J::s(if cc.is_empty() { "cubic" } else { &cc }));
+                let udp = get("udp_relay_mode");
+                out.set("udp_relay_mode",
+                        J::s(if udp.is_empty() { "native" } else { &udp }));
+                if o.get("reduce_rtt").map(|v| v.as_bool())
+                    .unwrap_or(false) {
+                    out.set("zero_rtt_handshake", J::Bool(true));
+                }
+            }
+            // TLS: explicit for hy2/tuic/anytls; security-driven
+            // for vless/vmess/trojan; never for shadowsocks.
+            let security = get("security");
+            let want_tls = match ty {
+                "hysteria2" | "tuic" | "anytls" => true,
+                "shadowsocks" => false,
+                "trojan" => security != "none",
+                _ => security == "tls" || security == "reality"
+                    || (ty == "vless" && security.is_empty()),
+            };
+            if want_tls {
+                let sni = {
+                    let s = get("sni");
+                    if s.is_empty() { host.to_string() } else { s }
+                };
                 let mut tls = obj(vec![
                     ("enabled", J::Bool(true)),
-                    ("server_name", J::s(sni)),
-                    ("utls", obj(vec![("enabled", J::Bool(true)),
-                                      ("fingerprint", J::s(fp))])),
+                    ("server_name", J::s(&sni)),
                 ]);
+                if ty == "tuic" && o.get("disable_sni")
+                    .map(|v| v.as_bool()).unwrap_or(false) {
+                    tls.set("disable_sni", J::Bool(true));
+                }
+                let alpn = get("alpn");
+                let alpn: Vec<J> = if !alpn.is_empty() {
+                    alpn.split(',').map(|t| J::s(t.trim())).collect()
+                } else if ty == "tuic" {
+                    vec![J::s("h3")]
+                } else if ty == "hysteria2" {
+                    vec![J::s("h3")]
+                } else { Vec::new() };
+                if !alpn.is_empty() { tls.set("alpn", J::Arr(alpn)); }
+                let spki = o.get("certificate_public_key_sha256")
+                    .cloned().filter(|v| matches!(v, J::Arr(a)
+                        if !a.is_empty()));
+                let pin = get("pin_sha256");
+                let insecure = o.get("allow_insecure")
+                    .map(|v| v.as_bool()).unwrap_or(false)
+                    || (!pin.is_empty() && spki.is_none());
+                if insecure { tls.set("insecure", J::Bool(true)); }
+                if let Some(spki) = spki {
+                    tls.set("certificate_public_key_sha256", spki);
+                }
+                // uTLS only on TCP-TLS kinds (not QUIC).
+                if matches!(ty, "vless" | "vmess" | "trojan"
+                            | "anytls") {
+                    let fp = get("fingerprint");
+                    let fp = if fp.is_empty()
+                        && matches!(ty, "vless" | "vmess" | "trojan") {
+                        "chrome".to_string()
+                    } else { fp };
+                    if !fp.is_empty() {
+                        tls.set("utls", obj(vec![
+                            ("enabled", J::Bool(true)),
+                            ("fingerprint", J::s(&fp)),
+                        ]));
+                    }
+                }
                 if security == "reality" {
                     tls.set("reality", obj(vec![
                         ("enabled", J::Bool(true)),
-                        ("public_key", J::s(o.get("public_key")
-                            .map(|v| v.as_str()).unwrap_or(""))),
-                        ("short_id", J::s(o.get("short_id")
-                            .map(|v| v.as_str()).unwrap_or(""))),
+                        ("public_key", J::s(&get("public_key"))),
+                        ("short_id", J::s(&get("short_id"))),
                     ]));
                 }
                 out.set("tls", tls);
             }
-            match o.get("transport").map(|v| v.as_str()).unwrap_or("tcp") {
-                "ws" => {
-                    let mut tr = obj(vec![
-                        ("type", J::s("ws")),
-                        ("path", J::s(o.get("path").map(|v| v.as_str())
-                            .filter(|p| !p.is_empty()).unwrap_or("/ws"))),
-                    ]);
-                    let wh = o.get("ws_host").map(|v| v.as_str()).unwrap_or("");
-                    if !wh.is_empty() {
-                        tr.set("headers", obj(vec![("Host", J::s(wh))]));
+            if matches!(ty, "vless" | "vmess" | "trojan") {
+                match get("transport").as_str() {
+                    "ws" | "httpupgrade" => {
+                        let tr_ty = get("transport");
+                        let mut tr = obj(vec![
+                            ("type", J::s(&tr_ty)),
+                            ("path", J::s(&{
+                                let p = get("path");
+                                if p.is_empty() { "/ws".to_string() }
+                                else { p }
+                            })),
+                        ]);
+                        let wh = get("ws_host");
+                        if tr_ty == "ws" {
+                            if !wh.is_empty() {
+                                tr.set("headers", obj(vec![
+                                    ("Host", J::s(&wh))]));
+                            }
+                        } else if !wh.is_empty() {
+                            tr.set("host", J::s(&wh));
+                        }
+                        out.set("transport", tr);
                     }
-                    out.set("transport", tr);
+                    "grpc" => out.set("transport", obj(vec![
+                        ("type", J::s("grpc")),
+                        ("service_name", J::s(&{
+                            let s = get("service_name");
+                            if s.is_empty() { "grpc".to_string() }
+                            else { s }
+                        })),
+                    ])),
+                    _ => {}
                 }
-                "grpc" => out.set("transport", obj(vec![
-                    ("type", J::s("grpc")),
-                    ("service_name", J::s(o.get("service_name")
-                        .map(|v| v.as_str()).filter(|p| !p.is_empty())
-                        .unwrap_or("grpc"))),
-                ])),
-                _ => {}
             }
             Ok(out)
         }
@@ -768,10 +899,21 @@ pub fn outbound_json(o: &J) -> Result<J, String> {
  return Err(format!("outbound '{}' needs host:port",
  o.get("name").map(|v| v.as_str()).unwrap_or("")));
             }
- Ok(proxy_outbound(
+ let mut out = proxy_outbound(
  if ty == "http" { "http" } else { "socks" }, &tag, host, port,
  o.get("username").map(|v| v.as_str()).unwrap_or(""),
- o.get("password").map(|v| v.as_str()).unwrap_or("")))
+ o.get("password").map(|v| v.as_str()).unwrap_or(""));
+ if ty == "http" && o.get("security").map(|v| v.as_str()) == Some("tls") {
+ let sni = o.get("sni").map(|v| v.as_str())
+     .filter(|s| !s.is_empty()).unwrap_or(host);
+ let mut tls = obj(vec![("enabled", J::Bool(true)),
+                        ("server_name", J::s(sni))]);
+ if o.get("allow_insecure").map(|v| v.as_bool()).unwrap_or(false) {
+ tls.set("insecure", J::Bool(true));
+ }
+ out.set("tls", tls);
+ }
+ Ok(out)
         }
         _ => Err(format!("unknown outbound type: {ty}")),
     }

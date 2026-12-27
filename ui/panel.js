@@ -1977,12 +1977,17 @@ function rebuildModuleSections() {
 
 /* ================= outbounds / sub settings / logs ================= */
 let obState = { outbounds: [], active_id: "direct" };
+let obImportReport = "";
 const OB_TYPES = [
   ["direct", "Direct"], ["socks", "SOCKS5"], ["http", "HTTP"],
   ["warp", "WARP (WireGuard)"], ["tor", "Tor"], ["psiphon", "Psiphon"],
   ["firefox", "Firefox VPN"], ["wireguard", "WireGuard"],
-  ["vless", "VLESS"],
+  ["vless", "VLESS"], ["vmess", "VMess"], ["trojan", "Trojan"],
+  ["shadowsocks", "Shadowsocks"], ["hysteria2", "Hysteria2"],
+  ["tuic", "TUIC"], ["anytls", "AnyTLS"],
 ];
+const OB_LINKABLE = ["socks", "http", "wireguard", "vless", "vmess",
+  "trojan", "shadowsocks", "hysteria2", "tuic", "anytls"];
 async function obPost(path, body) {
   const r = await GGSession.request(path, {
     method: "POST", cache: "no-store", timeoutMs: 180000,
@@ -2085,6 +2090,11 @@ function renderOutbounds() {
       await obPost("/api/outbounds/test", { id: o.id });
       toast(t("Exit test passed."));
     }));
+    if (OB_LINKABLE.includes(o.type)) actions.append(mkBtn(t("Copy link"), async () => {
+      const d = await obPost("/api/outbounds/link", { id: o.id });
+      try { await navigator.clipboard.writeText(d.link); toast(t("Share link copied.")); }
+      catch (e) { prompt(t("Copy the share link:"), d.link); }
+    }));
     if (o.type === "tor" || o.type === "psiphon") {
       const sleeping = o.sleep && o.sleep.state === "sleeping";
       actions.append(mkBtn(sleeping ? t("Wake now") : t("Sleep now"),
@@ -2146,6 +2156,20 @@ function renderOutbounds() {
     obField(t("VLESS reality short id"), mkInput("ob-short-id", "")),
     obField(t("VLESS ws path / grpc service name"), mkInput("ob-path", "/ws")),
     obField(t("VLESS ws Host header"), mkInput("ob-ws-host", "")),
+    obField(t("Shadowsocks method"), mkInput("ob-method", "aes-256-gcm")),
+    obField(t("VMess cipher"), mkInput("ob-cipher", "auto")),
+    obField(t("VMess alterId"), mkInput("ob-alter-id", "0", "number")),
+    obField(t("ALPN (comma-separated)"), mkInput("ob-alpn", "h2,http/1.1")),
+    obField(t("Allow insecure TLS (true/false)"), mkInput("ob-allow-insecure", "false")),
+    obField(t("pinSHA256 (cert fingerprint)"), mkInput("ob-pin", "")),
+    obField(t("Hysteria2 obfs (salamander or empty)"), mkInput("ob-obfs", "")),
+    obField(t("Hysteria2 obfs password"), mkInput("ob-obfs-password", "", "password")),
+    obField(t("Hysteria2 up Mbps"), mkInput("ob-up", "0", "number")),
+    obField(t("Hysteria2 down Mbps"), mkInput("ob-down", "0", "number")),
+    obField(t("TUIC congestion (cubic|new_reno|bbr)"), mkInput("ob-cc", "cubic")),
+    obField(t("TUIC UDP relay (native|quic)"), mkInput("ob-udp-mode", "native")),
+    obField(t("TUIC disable SNI (true/false)"), mkInput("ob-disable-sni", "false")),
+    obField(t("TUIC 0-RTT (true/false)"), mkInput("ob-reduce-rtt", "false")),
   );
   const hint = element("p", t(
     "Psiphon: binary downloads automatically, region selectable, tunnel health is a real SOCKS CONNECT. Tor: auto-installed via apt when missing (exit country selectable — pinning a country is the biggest Tor slowdown; empty region = fastest. Use New circuit to rotate a slow circuit). WARP: Auto-register or paste a WireGuard config — location is automatic (nearest Cloudflare PoP, not selectable); use Psiphon region / Tor country / SOCKS / HTTP for location choice. Saving a Tor/Psiphon outbound starts it; Psiphon bootstrap can take up to ~3 min. WireGuard/WARP/Firefox: paste the whole .conf file — keys must be 44-char base64 ending in '=' (only the value after 'PrivateKey =', no quotes); WireGuard needs UDP egress from the sandbox, Test proves it (handshake timeout = UDP blocked). Multiple Tor/Psiphon outbounds are allowed — one per exit country/region (Tor DE + Tor NL + Psiphon US…), each its own process with its own port; each extra instance costs RAM and bootstrap time on the sandbox. Tor/Psiphon sleep when idle (Psiphon stays awake 10 min after the last connection request, Tor 30 min default; 0 = always on): the process stops, a wake proxy holds the port, and the first request directed to it wakes it and waits for bootstrap — Psiphon wake can take up to ~3 min, so a client with a short timeout may need one retry."), "hint");
@@ -2175,6 +2199,20 @@ function renderOutbounds() {
         path: f["ob-transport"].value.trim() === "grpc" ? "" : f["ob-path"].value.trim(),
         service_name: f["ob-transport"].value.trim() === "grpc" ? f["ob-path"].value.trim() : "",
         ws_host: f["ob-ws-host"].value.trim(),
+        method: f["ob-method"].value.trim(),
+        cipher: f["ob-cipher"].value.trim(),
+        alter_id: Number(f["ob-alter-id"].value) || 0,
+        alpn: f["ob-alpn"].value.trim(),
+        allow_insecure: f["ob-allow-insecure"].value.trim() === "true",
+        pin_sha256: f["ob-pin"].value.trim(),
+        obfs: f["ob-obfs"].value.trim(),
+        obfs_password: f["ob-obfs-password"].value,
+        up_mbps: Number(f["ob-up"].value) || 0,
+        down_mbps: Number(f["ob-down"].value) || 0,
+        congestion_control: f["ob-cc"].value.trim(),
+        udp_relay_mode: f["ob-udp-mode"].value.trim(),
+        disable_sni: f["ob-disable-sni"].value.trim() === "true",
+        reduce_rtt: f["ob-reduce-rtt"].value.trim() === "true",
         sleep_after_minutes: f["ob-sleep"].value === "" ? undefined
           : Number(f["ob-sleep"].value),
         ...wgProfilesPayload(wg.value),
@@ -2202,6 +2240,43 @@ function renderOutbounds() {
   clearBtn.addEventListener("click", () => loadOutbounds());
   actions.append(save, warpBtn, clearBtn);
   box.append(grid, hint, actions);
+  // Share-link / config import (append-only, per-item report).
+  box.append(element("h3", t("Import share links / config")));
+  box.append(element("p", t(
+    "Paste share links (vless/vmess/trojan/ss/socks/http/hysteria2/tuic/anytls/wg/awg, one per line), a base64 subscription, or an Xray / sing-box JSON config. Exact duplicates are skipped, name collisions renamed, unsupported items reported with reasons — nothing is overwritten."), "hint"));
+  const linkPaste = document.createElement("textarea");
+  linkPaste.rows = 4; linkPaste.dir = "ltr"; linkPaste.autocomplete = "off";
+  linkPaste.placeholder = "vless://…";
+  const linkFile = document.createElement("input");
+  linkFile.type = "file"; linkFile.accept = ".txt,.json,text/plain,application/json";
+  const linkStatus = element("p", obImportReport, "hint");
+  linkStatus.style.whiteSpace = "pre-wrap";
+  const linkBtn = element("button", t("Import links"), "btn btn-primary");
+  linkBtn.type = "button";
+  linkBtn.addEventListener("click", async () => {
+    let text = linkPaste.value.trim();
+    if (!text && linkFile.files && linkFile.files[0])
+      text = await linkFile.files[0].text();
+    if (!text) { toast(t("Paste links/config or choose a file first."), true); return; }
+    linkBtn.disabled = true;
+    try {
+      const d = await obPost("/api/outbounds/import", { text });
+      const lines = [
+        tf("{0} imported, {1} skipped", faNum((d.imported || []).length),
+           faNum((d.skipped || []).length)),
+        ...(d.imported || []).map((x) => "+ " + x),
+        ...(d.skipped || []).map((x) => "= " + x),
+      ];
+      obImportReport = lines.join("\n");
+      linkStatus.textContent = obImportReport;
+      toast(t("Import done."));
+      await loadOutbounds();
+    } catch (e) { linkStatus.textContent = e.message; toast(e.message, true); }
+    finally { linkBtn.disabled = false; }
+  });
+  const linkRow = element("div", "", "row");
+  linkRow.append(linkFile, linkBtn);
+  box.append(linkRow, linkPaste, linkStatus);
   // Backup / restore: export carries SECRETS (WG keys, passwords).
   box.append(element("h3", t("Backup / restore outbounds")));
   box.append(element("p", t(
@@ -2303,6 +2378,21 @@ function renderOutbounds() {
     f["ob-short-id"].value = o.short_id || "";
     f["ob-path"].value = o.transport === "grpc" ? (o.service_name || "") : (o.path || "");
     f["ob-ws-host"].value = o.ws_host || "";
+    f["ob-method"].value = o.method || "";
+    f["ob-cipher"].value = o.cipher || "";
+    f["ob-alter-id"].value = o.alter_id || 0;
+    f["ob-alpn"].value = o.alpn || "";
+    f["ob-allow-insecure"].value = o.allow_insecure ? "true" : "false";
+    f["ob-pin"].value = o.pin_sha256 || "";
+    f["ob-obfs"].value = o.obfs || "";
+    f["ob-obfs-password"].value = "";
+    f["ob-obfs-password"].placeholder = o.has_obfs_password ? t("(unchanged)") : "";
+    f["ob-up"].value = o.up_mbps || 0;
+    f["ob-down"].value = o.down_mbps || 0;
+    f["ob-cc"].value = o.congestion_control || "";
+    f["ob-udp-mode"].value = o.udp_relay_mode || "";
+    f["ob-disable-sni"].value = o.disable_sni ? "true" : "false";
+    f["ob-reduce-rtt"].value = o.reduce_rtt ? "true" : "false";
     wg.value = "";
     wg.placeholder = o.has_wg_config
       ? tf("({0} WireGuard profile(s) saved — paste to replace; separate multiple with a --- line)", faNum(o.profile_count || 1))

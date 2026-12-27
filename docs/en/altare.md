@@ -439,3 +439,27 @@ UDP for users on an AWG-only outbound is blocked in routing
 the plain profiles. AWG still needs **UDP egress** from the
 sandbox — Test proves it (exit IP) or reports the handshake
 failure with helper log lines.
+
+## Share links + proxy outbounds (v1.6.0)
+
+New outbound types: VMess, Trojan, Shadowsocks (incl. SS2022),
+Hysteria2, TUIC, AnyTLS — alongside VLESS they cover the Xray-core
+proxy set. Import share links (`vless/vmess/trojan/ss/socks/http/
+https/hysteria2/hy2/tuic/anytls/wg/awg`), base64 subscriptions, or
+Xray / sing-box JSON configs from the panel (Outbounds → Import
+share links / config) or `gak-api outbounds import --file F`.
+Import is append-only with a per-item report; unsupported features
+(xhttp/splithttp/kcp/quic/h2, ss plugin, hy2 port hopping,
+dialerProxy chaining, blackhole/selector/urltest/dns, routing and
+balancers) are skipped with explicit reasons, never silently
+dropped. Each linkable outbound has a Copy link button
+(`gak-api outbounds link <id>`); link → outbound → link preserves
+connection-critical fields and unknown link parameters.
+
+Hysteria2/TUIC need UDP egress from the sandbox (unproven on
+Altare until tested): they show "not exit-tested yet" and Test
+proves or fails them closed — traffic never falls back to direct.
+`pinSHA256` in an imported link is kept and re-exported, but
+sing-box cannot enforce a certificate-fingerprint pin, so a pinned
+self-signed server is contacted with insecure TLS; SPKI pins
+(`certificate_public_key_sha256`) are enforced.

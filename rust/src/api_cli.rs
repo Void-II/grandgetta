@@ -48,15 +48,25 @@ users edit <name> [--days D] [--expiry-unix T] [--volume-gb G]
 users remove <name>
 outbounds list
 outbounds get <id|name> [--secrets]
-outbounds create --name N --type direct|socks|http|warp|tor|psiphon|firefox|wireguard|vless
+outbounds create --name N --type direct|socks|http|warp|tor|psiphon|firefox|wireguard|vless|vmess|trojan|shadowsocks|hysteria2|tuic|anytls
           [--host H --port P] [--username U --password PW]
           [--region DE] [--wg-config-file F | --wg-config '<conf|awg://|wg:// link>']
           [--sleep-after-minutes M] [--enabled true|false]
-          vless: --server H --port P --uuid U
-          [--security none|tls|reality] [--transport tcp|ws|grpc]
+          vless/vmess/trojan: --server H --port P --uuid U|--password PW
+          [--security none|tls|reality] [--transport tcp|ws|grpc|httpupgrade]
           [--flow xtls-rprx-vision] [--sni H] [--fingerprint chrome]
           [--public-key PBK] [--short-id SID] [--path /ws]
-          [--service-name S] [--ws-host H]
+          [--service-name S] [--ws-host H] [--alpn h2,http/1.1]
+          [--allow-insecure true] [--pin-sha256 HEX]
+          vmess: [--cipher auto] [--alter-id 0]
+          shadowsocks: --server H --port P --method M --password PW
+          hysteria2: --server H --port P --password PW
+          [--obfs salamander --obfs-password PW] [--up-mbps N] [--down-mbps N]
+          tuic: --server H --port P --uuid U --password PW
+          [--congestion-control cubic|new_reno|bbr]
+          [--udp-relay-mode native|quic] [--disable-sni true]
+          [--reduce-rtt true]
+          anytls: --server H --port P --password PW
           (list masks uuid -> has_uuid; get --secrets = full)
 outbounds edit <id> [same flags as create; blank secrets are kept]
           wireguard/warp/firefox multi-profile: --stdin JSON
@@ -75,6 +85,11 @@ outbounds remove <id> | test <id> | activate <id>
 outbounds toggle <id> [--enabled true|false] | sleep <id> | wake <id>
 outbounds warp-register [--name N]
 outbounds export --secrets        (backup JSON incl. secrets)
+outbounds import --file F | --stdin
+          (share links vless/vmess/trojan/ss/socks/http/hy2/tuic/
+           anytls/wg/awg, base64 subscription, Xray or sing-box
+           JSON, or backup JSON; append-only, per-item report)
+outbounds link <id|name>          (canonical share link; secret)
 inbounds list
 inbounds get <id|name> [--secrets]
 inbounds create --name N --protocol vless-reality|vless-ws|vless-grpc|vmess-ws|vmess-tcp|trojan|shadowsocks|anytls|hysteria2|tuic
@@ -241,8 +256,10 @@ fn body_of(a: &Args) -> Result<J, (u16, String)> {
         }
     }
     const NUM: &[&str] = &["days", "volume_gb", "expiry_unix", "used_bytes",
-        "port", "sleep_after_minutes", "target_port"];
-    const BOOL: &[&str] = &["sub_enabled", "enabled", "in_sub", "clear_token"];
+        "port", "sleep_after_minutes", "target_port",
+        "alter_id", "up_mbps", "down_mbps"];
+    const BOOL: &[&str] = &["sub_enabled", "enabled", "in_sub", "clear_token",
+        "allow_insecure", "disable_sni", "reduce_rtt"];
     for (k, v) in &a.flags {
         match k.as_str() {
             "root" | "json" | "stdin" | "secrets" | "format"
@@ -846,6 +863,40 @@ fn dispatch(root: &Path, a: &Args) -> Res {
         }
         ["outbounds", "warp-register"] =>
             panel_post(root, "outbounds", "/api/outbounds/warp-register", &body_of(a)?),
+        ["outbounds", "import"] => {
+            let text = if let Some(f) = a.flag("file") {
+                std::fs::read_to_string(f)
+                    .map_err(|e| err(400, format!("--file: {e}")))?
+            } else if a.has("stdin") {
+                let mut s = String::new();
+                std::io::stdin().read_to_string(&mut s)
+                    .map_err(|e| err(400, e.to_string()))?;
+                s
+            } else if let Some(t) = a.flag("text") {
+                t.to_string()
+            } else {
+                return Err(err(400,
+                    "outbounds import needs --file F, --stdin, or --text '...'"));
+            };
+            // JSON with backup/records/text passes through as-is;
+            // anything else is import text (links/configs).
+            let body = match parse_json(text.trim()) {
+                Ok(j) if j.get("backup").is_some()
+                    || j.get("records").is_some()
+                    || j.get("text").is_some() => j,
+                _ => obj(vec![("text", J::s(&text))]),
+            };
+            panel_post(root, "outbounds", "/api/outbounds/import", &body)
+        }
+        ["outbounds", "link", ..] => {
+            let sel = need_pos(a, 2, "outbound id or name")?;
+            let list = panel_get(root, "outbounds", "/api/outbounds")?;
+            let row = find_row(&list, "outbounds", &sel)
+                .ok_or_else(|| err(404, "no such outbound"))?;
+            let id = row.get("id").map(|v| v.as_str()).unwrap_or("");
+            panel_post(root, "outbounds", "/api/outbounds/link",
+                &obj(vec![("id", J::s(id))]))
+        }
         ["outbounds", "export"] => {
             if !a.has("secrets") {
                 return Err(err(400, "export contains secrets: pass --secrets to confirm"));
