@@ -66,7 +66,7 @@ fn clear_stopped(root: &Path, name: &str) {
     }
 }
 fn known_names(root: &Path) -> Vec<String> {
-    let mut v = vec!["singbox".to_string()];
+    let mut v = vec!["singbox".to_string(), "cloudflared".to_string()];
     for o in crate::outbounds::list(&crate::outbounds::load(root)) {
         if matches!(o.get("type").map(|x| x.as_str()),
                     Some("tor") | Some("psiphon")) {
@@ -102,6 +102,10 @@ pub fn classify(cmdline: &str, base: &Path) -> Option<&'static str> {
     if cmdline.contains("sing-box") && cmdline.contains(" run ")
         && cmdline.contains(&format!("{b}/etc/sing-box.json")) {
         return Some("singbox");
+    }
+    if cmdline.contains(&format!("{b}/bin/cloudflared"))
+        && cmdline.contains(" tunnel ") {
+        return Some("cloudflared");
     }
     if cmdline.contains("psiphon-tunnel-core")
         && cmdline.contains(&format!("{b}/etc/psiphon")) {
@@ -157,7 +161,7 @@ fn nuclear_sweep(root: &Path) -> (Vec<String>, Vec<String>) {
     if let Ok(entries) = std::fs::read_dir(run_dir(root)) {
         for e in entries.flatten() {
             let fname = e.file_name().to_string_lossy().to_string();
-            let managed = fname == "singbox.pid"
+            let managed = fname == "singbox.pid" || fname == "cloudflared.pid"
                 || ((fname.starts_with("tor") || fname.starts_with("psiphon"))
                     && (fname.ends_with(".pid") || fname.ends_with(".lock")));
             if managed { let _ = std::fs::remove_file(e.path()); }
@@ -387,6 +391,7 @@ pub fn snapshot(root: &Path) -> J {
     obj(vec![
         ("panel", one("panel")),
         ("singbox", one("singbox")),
+        ("cloudflared", one("cloudflared")),
         ("stopped", J::Arr(stopped_set(root).iter()
             .map(|s| J::s(s)).collect())),
     ])
@@ -429,6 +434,25 @@ pub fn status(root: &Path) -> J {
         ("metrics", proc_metrics(std::process::id() as i32)),
         ("data", J::Null),
     ]));
+    {
+        let cf = crate::cloudflared::status(root, false);
+        let cf_pid = crate::cloudflared::pid(root);
+        services.push(obj(vec![
+            ("id", J::s("cloudflared")), ("name", J::s("Cloudflare Tunnel")),
+            ("kind", J::s("cloudflared")),
+            ("running", cf.get("running").cloned().unwrap_or(J::Bool(false))),
+            ("pid", J::Num(cf_pid.unwrap_or(0) as f64)),
+            ("port", J::Num(443.0)),
+            ("detail", J::s(&format!("{} {} -> 127.0.0.1:{}",
+                cf.get("mode").map(|v| v.as_str()).unwrap_or("quick"),
+                cf.get("url").map(|v| v.as_str()).unwrap_or(""),
+                cf.get("target_port").map(|v| v.as_f64() as u16).unwrap_or(0)))),
+            ("stopped_flag", J::Bool(is_stopped(root, "cloudflared"))),
+            ("controllable", J::Bool(true)),
+            ("metrics", cf_pid.map(proc_metrics).unwrap_or(J::Null)),
+            ("data", J::Null),
+        ]));
+    }
     for o in crate::outbounds::list(&crate::outbounds::load(root)) {
         let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
         if !matches!(ty, "tor" | "psiphon") { continue; }
@@ -535,6 +559,12 @@ fn start_all(root: &Path) -> (Vec<String>, Vec<String>) {
         Ok(m) => started.push(m),
         Err(e) => errors.push(e),
     }
+    // Cloudflare Tunnel if enabled (supervisor also watches).
+    match crate::cloudflared::ensure_running(root) {
+        Ok(Some(pid)) => started.push(format!("cloudflared started pid {pid}")),
+        Ok(None) => {}
+        Err(e) => errors.push(format!("cloudflared: {e}")),
+    }
     // Tor/Psiphon bootstrap in background (fail-closed meanwhile).
     crate::outbounds::autostart_services(root, true);
     started.push("Tor/Psiphon autostart bootstrap kicked off".into());
@@ -596,7 +626,24 @@ pub fn action(root: &Path, body: &str) -> Result<String, (u16, String)> {
                 return Err((400, "panel cannot stop/restart itself from the UI; \
                     use CLI: gak_user_mode.sh nuclear-restart (or restart panel)".into()));
             }
-            if svc == "singbox" {
+            if svc == "cloudflared" {
+                let mut started = vec![];
+                let mut errors = vec![];
+                if act == "stop" {
+                    mark_stopped(root, "cloudflared");
+                    crate::cloudflared::stop(root);
+                    started.push("cloudflared stopped (self-heal suppressed)".into());
+                } else {
+                    clear_stopped(root, "cloudflared");
+                    match crate::cloudflared::apply(root,
+                        if act == "restart" { "restart" } else { "enable" },
+                        &obj(vec![])) {
+                        Ok(_) => started.push(format!("cloudflared {act} ok")),
+                        Err((_, e)) => errors.push(e),
+                    }
+                }
+                summary(&format!("{act} cloudflared"), vec![], started, errors, root)
+            } else if svc == "singbox" {
                 let mut started = vec![];
                 let mut errors = vec![];
                 if act != "start" {
@@ -726,7 +773,7 @@ mod tests {
         clear_stopped(&root, "singbox");
         assert!(!is_stopped(&root, "singbox"));
         // "all" expanded: other known services stay stopped.
-        assert!(is_stopped(&root, "tor") || stopped_set(&root).is_empty());
+        assert!(is_stopped(&root, "cloudflared")); // "all" expanded, rest stay stopped
         write_stopped(&root, &["all".to_string()]);
         clear_stopped(&root, "all");
         assert!(stopped_set(&root).is_empty());

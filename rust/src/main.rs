@@ -38,6 +38,7 @@ mod exitsvc;
 mod inbounds;
 mod services;
 mod api_cli;
+mod cloudflared;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -47,7 +48,7 @@ use std::time::{Duration, Instant};
 
 /// Public release version. Cargo.toml carries the SemVer core
 /// (1.0.9); the public four-part version lives here and in VERSION.
-pub(crate) const VERSION: &str = "1.3.3";
+pub(crate) const VERSION: &str = "1.4.0";
 static START: OnceLock<Instant> = OnceLock::new();
 static MEM_TOTAL_KB: OnceLock<u64> = OnceLock::new();
 /// Exact live stats from /proc: process RSS, CPU ticks, system memory, load.
@@ -2485,6 +2486,11 @@ fn serve(bind: &str, port: u16, root: PathBuf) -> std::io::Result<()> {
         let root = root.clone();
         std::thread::spawn(move || sandbox::background((*root).clone()));
     }
+    {   // Cloudflare Tunnel supervisor: autostart if enabled,
+        // crash restart with backoff; idle-cheap while off.
+        let root = root.clone();
+        std::thread::spawn(move || cloudflared::background((*root).clone()));
+    }
     {   // Auto-backup scheduler; idle-cheap while off / not due.
         let root = root.clone();
         std::thread::spawn(move || auto_backup_background((*root).clone()));
@@ -2736,6 +2742,7 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
         || path == "/api/inbounds" || path.starts_with("/api/inbounds/")
         || path == "/api/sub-settings" || path == "/api/logs"
         || path == "/api/services" || path.starts_with("/api/services/")
+        || path == "/api/cloudflared"
         || path == "/api/traffic" {
         if method == "POST" && !json_content_type(req) {
             ("415 Unsupported Media Type", "application/json",
@@ -2743,7 +2750,9 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
         } else {
             let target = req.split_whitespace().nth(1).unwrap_or(path);
             let query = target.split('?').nth(1).unwrap_or("");
-            let result = if path.starts_with("/api/services") {
+            let result = if path == "/api/cloudflared" {
+                cloudflared::api(root, method, body)
+            } else if path.starts_with("/api/services") {
                 services::api(root, method, path, body)
             } else if path.starts_with("/api/inbounds") {
                 inbounds::api(root, method, path, body)
@@ -2764,7 +2773,8 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                     // restart a singbox the operator just nuked.
                     let j = if method == "POST" && sandbox::enabled()
                         && path != "/api/logs"
-                        && !path.starts_with("/api/services") {
+                        && !path.starts_with("/api/services")
+                        && path != "/api/cloudflared" {
                         sandbox_sync_response(&j, &sandbox::sync(root))
                     } else { j };
                     ("200 OK", "application/json", Arc::new(j.into_bytes()), "no-store")
@@ -2773,7 +2783,8 @@ fn handle(s: &mut TcpStream, root: &Path, cache: &Cache, token: &str, peer: &str
                     // Still sync: an activated-but-unhealthy outbound
                     // must fail closed in the running config.
                     if method == "POST" && sandbox::enabled()
-                        && !path.starts_with("/api/services") {
+                        && !path.starts_with("/api/services")
+                        && path != "/api/cloudflared" {
                         let _ = sandbox::sync(root);
                     }
                     panel_log::error(root, "outbound", &format!("{method} {path}: {e}"));

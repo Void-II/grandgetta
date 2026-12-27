@@ -988,6 +988,7 @@ nuclear_sweep() {
     cmdline="$(tr '\0' ' ' < "$p" 2>/dev/null)"
     case "$cmdline" in
       *"sing-box"*" run "*"$BASE/etc/sing-box.json"*|\
+      *"$BASE/bin/cloudflared"*" tunnel "*|\
       *"psiphon-tunnel-core"*"$BASE/etc/psiphon"*|\
       *"tor -f $BASE/etc/torrc"*|*"/tor -f $BASE/etc/torrc"*)
         pid="${p#/proc/}"; pid="${pid%%/*}"
@@ -996,7 +997,7 @@ nuclear_sweep() {
         kill -9 "$pid" 2>/dev/null && killed=$((killed+1)) ;;
     esac
   done
-  rm -f "$BASE"/run/singbox.pid "$BASE"/run/tor*.pid "$BASE"/run/psiphon*.pid \
+  rm -f "$BASE"/run/singbox.pid "$BASE"/run/cloudflared.pid "$BASE"/run/tor*.pid "$BASE"/run/psiphon*.pid \
         "$BASE"/run/.tor*.lock "$BASE"/run/.psiphon*.lock "$BASE"/run/.singbox.lock 2>/dev/null || true
   # Wait until no our-process remains (ports actually free).
   while [ $tries -lt 50 ]; do
@@ -1006,6 +1007,7 @@ nuclear_sweep() {
       cmdline="$(tr '\0' ' ' < "$p" 2>/dev/null)"
       case "$cmdline" in
         *"sing-box"*" run "*"$BASE/etc/sing-box.json"*|\
+        *"$BASE/bin/cloudflared"*" tunnel "*|\
         *"psiphon-tunnel-core"*"$BASE/etc/psiphon"*|\
         *"tor -f $BASE/etc/torrc"*|*"/tor -f $BASE/etc/torrc"*)
           # Zombies hold no ports; ignore them.

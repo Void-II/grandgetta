@@ -48,10 +48,16 @@ users edit <name> [--days D] [--expiry-unix T] [--volume-gb G]
 users remove <name>
 outbounds list
 outbounds get <id|name> [--secrets]
-outbounds create --name N --type direct|socks|http|warp|tor|psiphon|firefox|wireguard
+outbounds create --name N --type direct|socks|http|warp|tor|psiphon|firefox|wireguard|vless
           [--host H --port P] [--username U --password PW]
           [--region DE] [--wg-config-file F | --wg-config '<conf>']
           [--sleep-after-minutes M] [--enabled true|false]
+          vless: --server H --port P --uuid U
+          [--security none|tls|reality] [--transport tcp|ws|grpc]
+          [--flow xtls-rprx-vision] [--sni H] [--fingerprint chrome]
+          [--public-key PBK] [--short-id SID] [--path /ws]
+          [--service-name S] [--ws-host H]
+          (list masks uuid -> has_uuid; get --secrets = full)
 outbounds edit <id> [same flags as create; blank secrets are kept]
           wireguard/warp/firefox multi-profile: --stdin JSON
           {"profiles":[{"name":"NL-1","wg_config":"<conf>"},...]}
@@ -71,13 +77,20 @@ outbounds warp-register [--name N]
 outbounds export --secrets        (backup JSON incl. secrets)
 inbounds list
 inbounds get <id|name> [--secrets]
-inbounds create --name N --protocol vless-reality|vless-ws|vless-grpc|trojan|shadowsocks|anytls|hysteria2|tuic
+inbounds create --name N --protocol vless-reality|vless-ws|vless-grpc|vmess-ws|vmess-tcp|trojan|shadowsocks|anytls|hysteria2|tuic
           --port P [--sni H] [--path /ws] [--service-name S]
           [--enabled true|false] [--in-sub true|false]
 inbounds edit <id> [--name N] [--port P] [--sni H] [...]
 inbounds remove <id> | enable <id> | disable <id>
 sub fetch <name|uuid|token> [--format base64|plain|singbox|clash]
 sub check <name|uuid|token>
+cloudflared status|enable|disable|restart
+cloudflared set --stdin '{"mode":"quick|token","token":"...","hostname":"cf.example.com","target_port":28444}'
+          (reverse-proxy a WS inbound via Cloudflare Tunnel;
+           quick = no account, *.trycloudflare.com URL in status;
+           token = CF dashboard tunnel + hostname, ingress ->
+           https://localhost:<target_port> with No TLS Verify;
+           token masked unless --secrets; sub gains "· CF" variants)
 sub-settings get
 sub-settings set [--host H] [--port P] [--sni H] [--fingerprint F]
           [--flow F] [--remark-template T] [--format base64|plain|singbox|clash]
@@ -228,8 +241,8 @@ fn body_of(a: &Args) -> Result<J, (u16, String)> {
         }
     }
     const NUM: &[&str] = &["days", "volume_gb", "expiry_unix", "used_bytes",
-        "port", "sleep_after_minutes"];
-    const BOOL: &[&str] = &["sub_enabled", "enabled", "in_sub"];
+        "port", "sleep_after_minutes", "target_port"];
+    const BOOL: &[&str] = &["sub_enabled", "enabled", "in_sub", "clear_token"];
     for (k, v) in &a.flags {
         match k.as_str() {
             "root" | "json" | "stdin" | "secrets" | "format"
@@ -720,6 +733,17 @@ fn sub_settings_cmd(root: &Path, a: &Args) -> Res {
     }
 }
 
+/// `cloudflared status|enable|disable|restart|set` — config via
+/// --stdin/--json/flags {mode,token,hostname,target_port}.
+fn cloudflared_cmd(root: &Path, a: &Args) -> Res {
+    let action = a.pos.get(1).map(|s| s.as_str()).unwrap_or("status");
+    if action == "status" && a.has("secrets") {
+        return Ok(crate::cloudflared::status(root, true));
+    }
+    let patch = body_of(a)?;
+    crate::cloudflared::apply(root, action, &patch)
+}
+
 fn dispatch(root: &Path, a: &Args) -> Res {
     let cmd: Vec<&str> = a.pos.iter().map(|s| s.as_str()).collect();
     match cmd.as_slice() {
@@ -742,6 +766,7 @@ fn dispatch(root: &Path, a: &Args) -> Res {
         ["logs", ..] => logs_cmd(root, a),
         ["services", ..] => services_cmd(root, a),
         ["update", ..] => update_cmd(root, a),
+        ["cloudflared", ..] => cloudflared_cmd(root, a),
         ["sub-settings", ..] => sub_settings_cmd(root, a),
         ["users", "list"] => panel_get(root, "users", "/api/users"),
         ["users", "get", ..] => {

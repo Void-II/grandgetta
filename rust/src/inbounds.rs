@@ -6,8 +6,14 @@
 //! every enabled inbound, so auth_user routing/traffic works the
 //! same regardless of which inbound a client came through.
 //!
-//! TLS inbounds use a self-signed cert (openssl) — links carry
-//! insecure=1 and the UI labels them self-signed. Hysteria2/TUIC
+//! TLS inbounds use a self-signed cert (openssl, persisted in
+//! etc/certs and reused across restarts/reinstalls). Subs PIN it:
+//! Xray-style links carry pinSHA256 (no allowInsecure), sing-box
+//! subs embed the cert PEM with insecure:false, Clash sets
+//! skip-cert-verify:false + fingerprint. AnyTLS/Hysteria2/TUIC
+//! share links have no standard pin parameter, so their links
+//! keep insecure=1 alongside pinSHA256 (their sing-box/Clash
+//! entries are pinned properly). Hysteria2/TUIC
 //! need a UDP allocation port; the panel only claims "listening"
 //! (local socket), never that UDP is forwarded.
 
@@ -20,8 +26,9 @@ use std::sync::Mutex;
 static OP_LOCK: Mutex<()> = Mutex::new(());
 
 pub const PROTOCOLS: &[&str] = &[
-    "vless-reality", "vless-ws", "vless-grpc", "trojan",
-    "shadowsocks", "anytls", "hysteria2", "tuic",
+    "vless-reality", "vless-ws", "vless-grpc", "vmess-ws",
+    "vmess-tcp", "trojan", "shadowsocks", "anytls", "hysteria2",
+    "tuic",
 ];
 
 pub fn is_udp(protocol: &str) -> bool {
@@ -53,8 +60,8 @@ fn port_conflict<'a>(others: &'a [J], protocol: &str, port: u16)
     None
 }
 fn needs_cert(protocol: &str) -> bool {
-    matches!(protocol, "vless-ws" | "vless-grpc" | "trojan"
-        | "anytls" | "hysteria2" | "tuic")
+    matches!(protocol, "vless-ws" | "vless-grpc" | "vmess-ws"
+        | "trojan" | "anytls" | "hysteria2" | "tuic")
 }
 pub fn tag(inbound: &J) -> String {
     if inbound.get("primary").map(|v| v.as_bool()).unwrap_or(false) {
@@ -143,6 +150,35 @@ fn ensure_cert(root: &Path, id: &str, sni: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// (PEM, SHA256 hex fingerprint of DER) for an existing cert.
+fn read_cert_info(root: &Path, id: &str) -> Option<(String, String)> {
+    let (crt, _) = cert_paths(root, id);
+    let pem = std::fs::read_to_string(&crt).ok()?;
+    let b64: String = pem.lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect::<Vec<_>>().join("");
+    let der = crypto::b64_decode(&b64)?;
+    Some((pem, crypto::sha256_hex(&der)))
+}
+
+/// Ensure the cert exists and stamp fingerprint+PEM onto the
+/// record so link/sub generation (which has no root) can pin it.
+/// Cert files live in etc/certs and are reused, never rotated
+/// implicitly — pins stay valid across restarts/reinstalls.
+pub fn enrich_cert(root: &Path, inbound: &mut J) {
+    let protocol = inbound.get("protocol").map(|v| v.as_str()).unwrap_or("");
+    if !needs_cert(protocol) { return; }
+    let id = inbound.get("id").map(|v| v.as_str()).unwrap_or("").to_string();
+    let sni = inbound.get("sni").map(|v| v.as_str())
+        .unwrap_or("www.microsoft.com").to_string();
+    if ensure_cert(root, &id, &sni).is_ok() {
+        if let Some((pem, fp)) = read_cert_info(root, &id) {
+            inbound.set("cert_pem", J::s(&pem));
+            inbound.set("cert_fingerprint", J::s(&fp));
+        }
+    }
+}
+
 fn blank(id: &str, name: &str, protocol: &str, port: u16) -> J {
     obj(vec![
         ("id", J::s(id)), ("name", J::s(name)),
@@ -154,6 +190,7 @@ fn blank(id: &str, name: &str, protocol: &str, port: u16) -> J {
         ("private_key", J::s("")), ("public_key", J::s("")),
         ("short_id", J::s("")), ("password", J::s("")),
         ("obfs_password", J::s("")),
+        ("cert_fingerprint", J::s("")), ("cert_pem", J::s("")),
         ("created_at", J::Num(crypto::now_s() as f64)),
     ])
 }
@@ -331,15 +368,23 @@ fn public(root: &Path, inbound: &J) -> J {
     let enabled = inbound.get("enabled").map(|v| v.as_bool()).unwrap_or(true);
     let mut o = inbound.clone();
     // Secrets never leave the panel API.
-    for k in ["private_key", "password", "obfs_password"] {
+    for k in ["private_key", "password", "obfs_password", "cert_pem"] {
         o.set(k, J::s(""));
     }
+    if needs_cert(protocol)
+        && o.get("cert_fingerprint").map(|v| v.as_str()).unwrap_or("").is_empty() {
+        if let Some((_, fp)) = read_cert_info(root,
+            inbound.get("id").map(|v| v.as_str()).unwrap_or("")) {
+            o.set("cert_fingerprint", J::s(&fp));
+        }
+    }
+    o.set("cert_pinned", J::Bool(needs_cert(protocol)
+        && !o.get("cert_fingerprint").map(|v| v.as_str()).unwrap_or("").is_empty()));
     o.set("udp", J::Bool(is_udp(protocol)));
     o.set("transports", J::s(&transports(protocol).join("+")));
     o.set("self_signed", J::Bool(needs_cert(protocol)));
     o.set("listening", J::Bool(enabled && port > 0
         && listening(port, is_udp(protocol))));
-    let _ = root;
     o
 }
 
@@ -459,7 +504,7 @@ fn provision(root: &Path, o: &mut J) -> Result<(), (u16, String)> {
                 o.set("short_id", J::s(&short_id()));
             }
         }
-        "vless-ws" => {
+        "vless-ws" | "vmess-ws" => {
             if o.get("path").map(|v| v.as_str()).unwrap_or("").is_empty() {
                 o.set("path", J::s(&format!("/ws-{}", crypto::token_urlsafe(6))));
             }
@@ -484,6 +529,7 @@ fn provision(root: &Path, o: &mut J) -> Result<(), (u16, String)> {
     }
     if needs_cert(&protocol) {
         ensure_cert(root, &id, &sni).map_err(|e| (500u16, e))?;
+        enrich_cert(root, o);
     }
     Ok(())
 }
@@ -657,6 +703,9 @@ pub fn inbound_json(root: &Path, inbound: &J,
                 ("flow", J::s("xtls-rprx-vision"))]),
             "vless-ws" | "vless-grpc" => obj(vec![
                 ("name", J::s(name)), ("uuid", J::s(uuid))]),
+            "vmess-ws" | "vmess-tcp" => obj(vec![
+                ("name", J::s(name)), ("uuid", J::s(uuid)),
+                ("alterId", J::Num(0.0))]),
             "trojan" | "anytls" | "hysteria2" => obj(vec![
                 ("name", J::s(name)), ("password", J::s(uuid))]),
             "tuic" => obj(vec![
@@ -727,6 +776,19 @@ pub fn inbound_json(root: &Path, inbound: &J,
                     .unwrap_or("grpc"))),
             ]));
         }
+        "vmess-ws" => {
+            ib.set("type", J::s("vmess"));
+            ib.set("tls", tls_cert(None)?);
+            ib.set("transport", obj(vec![
+                ("type", J::s("ws")),
+                ("path", J::s(inbound.get("path")
+                    .map(|v| v.as_str()).filter(|p| !p.is_empty())
+                    .unwrap_or("/ws"))),
+            ]));
+        }
+        "vmess-tcp" => {
+            ib.set("type", J::s("vmess"));
+        }
         "trojan" => {
             ib.set("type", J::s("trojan"));
             ib.set("tls", tls_cert(None)?);
@@ -765,6 +827,13 @@ pub fn inbound_json(root: &Path, inbound: &J,
 
 fn urlenc(s: &str) -> String { percent_encode(s) }
 
+/// Inverse of percent_encode for the vmess JSON `ps` field (the
+/// remark arrives already encoded for fragment use; vmess carries
+/// it raw inside base64 JSON).
+fn percent_decode_remark(s: &str) -> String {
+    crate::crypto::url_decode(s)
+}
+
 /// Share link for one identity on one inbound. `sni`/`fingerprint`
 /// overrides apply to Reality variant links.
 pub fn link(inbound: &J, host: &str, uuid: &str, remark: &str,
@@ -777,37 +846,65 @@ pub fn link(inbound: &J, host: &str, uuid: &str, remark: &str,
     // Fragment is percent-encoded UTF-8: clients decode it back to
     // the exact emoji remark; raw emoji/space/# would corrupt it.
     let remark = &percent_encode(remark);
+    // Cert pinning replaces allowInsecure where the link format
+    // supports it (Xray-style vless/vmess/trojan). AnyTLS/Hy2/TUIC
+    // links have no standard pin parameter: they carry pinSHA256
+    // for clients that read it AND keep insecure=1 (documented);
+    // their sing-box/Clash sub entries are pinned properly.
+    let pin = inbound.get("cert_fingerprint").map(|v| v.as_str()).unwrap_or("");
+    let pin_q = if pin.is_empty() { String::new() }
+        else { format!("&pinSHA256={pin}") };
     match protocol {
         "vless-reality" => format!(
             "vless://{uuid}@{host}:{port}?encryption=none&flow=xtls-rprx-vision&security=reality&sni={sni}&fp={fingerprint}&pbk={}&sid={}&type=tcp#{remark}",
             inbound.get("public_key").map(|v| v.as_str()).unwrap_or(""),
             inbound.get("short_id").map(|v| v.as_str()).unwrap_or("")),
         "vless-ws" => format!(
-            "vless://{uuid}@{host}:{port}?encryption=none&security=tls&sni={sni}&fp={fingerprint}&type=ws&path={}&host={sni}&allowInsecure=1&insecure=1#{remark}",
+            "vless://{uuid}@{host}:{port}?encryption=none&security=tls&sni={sni}&fp={fingerprint}&type=ws&path={}&host={sni}{pin_q}#{remark}",
             urlenc(inbound.get("path").map(|v| v.as_str())
                 .filter(|p| !p.is_empty()).unwrap_or("/ws"))),
         "vless-grpc" => format!(
-            "vless://{uuid}@{host}:{port}?encryption=none&security=tls&sni={sni}&fp={fingerprint}&type=grpc&serviceName={}&allowInsecure=1&insecure=1#{remark}",
+            "vless://{uuid}@{host}:{port}?encryption=none&security=tls&sni={sni}&fp={fingerprint}&type=grpc&serviceName={}{pin_q}#{remark}",
             urlenc(inbound.get("service_name").map(|v| v.as_str())
                 .filter(|p| !p.is_empty()).unwrap_or("grpc"))),
+        "vmess-ws" | "vmess-tcp" => {
+            let ws = protocol == "vmess-ws";
+            let mut j = obj(vec![
+                ("v", J::s("2")), ("ps", J::s(&percent_decode_remark(remark))),
+                ("add", J::s(host)), ("port", J::s(&port.to_string())),
+                ("id", J::s(uuid)), ("aid", J::s("0")),
+                ("scy", J::s("auto")),
+                ("net", J::s(if ws { "ws" } else { "tcp" })),
+                ("type", J::s("none")),
+                ("host", J::s(if ws { sni } else { "" })),
+                ("path", J::s(if ws { inbound.get("path")
+                    .map(|v| v.as_str()).filter(|p| !p.is_empty())
+                    .unwrap_or("/ws") } else { "" })),
+                ("tls", J::s(if ws { "tls" } else { "" })),
+                ("sni", J::s(if ws { sni } else { "" })),
+                ("fp", J::s(fingerprint)),
+            ]);
+            if ws && !pin.is_empty() { j.set("pinSHA256", J::s(pin)); }
+            format!("vmess://{}", crypto::b64(j.render().as_bytes()))
+        }
         "trojan" => format!(
-            "trojan://{uuid}@{host}:{port}?security=tls&sni={sni}&fp={fingerprint}&allowInsecure=1&insecure=1&type=tcp#{remark}"),
+            "trojan://{uuid}@{host}:{port}?security=tls&sni={sni}&fp={fingerprint}{pin_q}&type=tcp#{remark}"),
         "shadowsocks" => format!(
             "ss://2022-blake3-aes-128-gcm:{}:{}@{host}:{port}#{remark}",
             urlenc(inbound.get("password").map(|v| v.as_str()).unwrap_or("")),
             urlenc(&ss_user_password(uuid))),
         "anytls" => format!(
-            "anytls://{uuid}@{host}:{port}?sni={sni}&fp={fingerprint}&insecure=1&allowInsecure=1&allow_insecure=1#{remark}"),
+            "anytls://{uuid}@{host}:{port}?sni={sni}&fp={fingerprint}{pin_q}&insecure=1#{remark}"),
         "hysteria2" => {
             let obfs = inbound.get("obfs_password")
                 .map(|v| v.as_str()).unwrap_or("");
             let obfs_q = if obfs.is_empty() { String::new() } else {
                 format!("&obfs=salamander&obfs-password={}", urlenc(obfs))
             };
-            format!("hysteria2://{uuid}@{host}:{port}?sni={sni}&insecure=1&allowInsecure=1{obfs_q}#{remark}")
+            format!("hysteria2://{uuid}@{host}:{port}?sni={sni}{pin_q}&insecure=1{obfs_q}#{remark}")
         }
         "tuic" => format!(
-            "tuic://{uuid}:{uuid}@{host}:{port}?sni={sni}&congestion_control=bbr&udp_relay_mode=native&allow_insecure=1&insecure=1&allowInsecure=1&alpn=h3#{remark}"),
+            "tuic://{uuid}:{uuid}@{host}:{port}?sni={sni}&congestion_control=bbr&udp_relay_mode=native{pin_q}&insecure=1&alpn=h3#{remark}"),
         _ => String::new(),
     }
 }
@@ -821,14 +918,21 @@ pub fn client_outbound(inbound: &J, host: &str, uuid: &str,
     let sni = if sni_override.is_empty() {
         inbound.get("sni").map(|v| v.as_str()).unwrap_or("www.microsoft.com")
     } else { sni_override };
+    let cert_pem = inbound.get("cert_pem").map(|v| v.as_str()).unwrap_or("");
     let tls = |alpn: Option<&str>| {
+        // Pinned: embed the self-signed cert, insecure:false.
+        // No PEM on record (pre-pinning state) = legacy insecure.
         let mut t = obj(vec![
             ("enabled", J::Bool(true)),
             ("server_name", J::s(sni)),
-            ("insecure", J::Bool(true)),
+            ("insecure", J::Bool(cert_pem.is_empty())),
             ("utls", obj(vec![("enabled", J::Bool(true)),
                               ("fingerprint", J::s(fingerprint))])),
         ]);
+        if !cert_pem.is_empty() {
+            t.set("certificate", J::Arr(cert_pem.lines()
+                .map(|l| J::s(l)).collect()));
+        }
         if let Some(a) = alpn { t.set("alpn", J::Arr(vec![J::s(a)])); }
         t
     };
@@ -878,6 +982,26 @@ pub fn client_outbound(inbound: &J, host: &str, uuid: &str,
                     .map(|v| v.as_str()).filter(|p| !p.is_empty())
                     .unwrap_or("grpc"))),
             ]));
+        }
+        "vmess-ws" => {
+            o.set("type", J::s("vmess"));
+            o.set("uuid", J::s(uuid));
+            o.set("security", J::s("auto"));
+            o.set("alter_id", J::Num(0.0));
+            o.set("tls", tls(None));
+            o.set("transport", obj(vec![
+                ("type", J::s("ws")),
+                ("path", J::s(inbound.get("path")
+                    .map(|v| v.as_str()).filter(|p| !p.is_empty())
+                    .unwrap_or("/ws"))),
+                ("headers", obj(vec![("Host", J::s(sni))])),
+            ]));
+        }
+        "vmess-tcp" => {
+            o.set("type", J::s("vmess"));
+            o.set("uuid", J::s(uuid));
+            o.set("security", J::s("auto"));
+            o.set("alter_id", J::Num(0.0));
         }
         "trojan" => {
             o.set("type", J::s("trojan"));
@@ -932,37 +1056,52 @@ pub fn clash_proxy(inbound: &J, host: &str, uuid: &str,
         inbound.get("sni").map(|v| v.as_str()).unwrap_or("www.microsoft.com")
     } else { sni_override };
     let head = format!("  - name: {}\n", yaml_dquote(remark));
+    // Pinned: skip-cert-verify:false + SHA256 fingerprint
+    // (colon-separated hex, mihomo format). No fingerprint on
+    // record = legacy skip-cert-verify:true.
+    let fp_hex = inbound.get("cert_fingerprint").map(|v| v.as_str()).unwrap_or("");
+    let (skip, fp_line) = if fp_hex.len() == 64 {
+        let colon: Vec<String> = (0..32)
+            .map(|i| fp_hex[i * 2..i * 2 + 2].to_string()).collect();
+        ("false", format!("    fingerprint: {}\n", colon.join(":")))
+    } else { ("true", String::new()) };
     match protocol {
         "vless-reality" => format!(
             "{head}    type: vless\n    server: {host}\n    port: {port}\n    uuid: {uuid}\n    network: tcp\n    tls: true\n    udp: true\n    flow: xtls-rprx-vision\n    servername: {sni}\n    client-fingerprint: {fingerprint}\n    reality-opts:\n      public-key: {}\n      short-id: \"{}\"\n",
             inbound.get("public_key").map(|v| v.as_str()).unwrap_or(""),
             inbound.get("short_id").map(|v| v.as_str()).unwrap_or("")),
         "vless-ws" => format!(
-            "{head}    type: vless\n    server: {host}\n    port: {port}\n    uuid: {uuid}\n    network: ws\n    tls: true\n    udp: true\n    servername: {sni}\n    client-fingerprint: {fingerprint}\n    skip-cert-verify: true\n    ws-opts:\n      path: \"{}\"\n      headers:\n        Host: {sni}\n",
+            "{head}    type: vless\n    server: {host}\n    port: {port}\n    uuid: {uuid}\n    network: ws\n    tls: true\n    udp: true\n    servername: {sni}\n    client-fingerprint: {fingerprint}\n    skip-cert-verify: {skip}\n{fp_line}    ws-opts:\n      path: \"{}\"\n      headers:\n        Host: {sni}\n",
             inbound.get("path").map(|v| v.as_str())
                 .filter(|p| !p.is_empty()).unwrap_or("/ws")),
         "vless-grpc" => format!(
-            "{head}    type: vless\n    server: {host}\n    port: {port}\n    uuid: {uuid}\n    network: grpc\n    tls: true\n    udp: true\n    servername: {sni}\n    client-fingerprint: {fingerprint}\n    skip-cert-verify: true\n    grpc-opts:\n      grpc-service-name: \"{}\"\n",
+            "{head}    type: vless\n    server: {host}\n    port: {port}\n    uuid: {uuid}\n    network: grpc\n    tls: true\n    udp: true\n    servername: {sni}\n    client-fingerprint: {fingerprint}\n    skip-cert-verify: {skip}\n{fp_line}    grpc-opts:\n      grpc-service-name: \"{}\"\n",
             inbound.get("service_name").map(|v| v.as_str())
                 .filter(|p| !p.is_empty()).unwrap_or("grpc")),
+        "vmess-ws" => format!(
+            "{head}    type: vmess\n    server: {host}\n    port: {port}\n    uuid: {uuid}\n    alterId: 0\n    cipher: auto\n    network: ws\n    tls: true\n    udp: true\n    servername: {sni}\n    client-fingerprint: {fingerprint}\n    skip-cert-verify: {skip}\n{fp_line}    ws-opts:\n      path: \"{}\"\n      headers:\n        Host: {sni}\n",
+            inbound.get("path").map(|v| v.as_str())
+                .filter(|p| !p.is_empty()).unwrap_or("/ws")),
+        "vmess-tcp" => format!(
+            "{head}    type: vmess\n    server: {host}\n    port: {port}\n    uuid: {uuid}\n    alterId: 0\n    cipher: auto\n    network: tcp\n    udp: true\n"),
         "trojan" => format!(
-            "{head}    type: trojan\n    server: {host}\n    port: {port}\n    password: {uuid}\n    udp: true\n    sni: {sni}\n    client-fingerprint: {fingerprint}\n    skip-cert-verify: true\n"),
+            "{head}    type: trojan\n    server: {host}\n    port: {port}\n    password: {uuid}\n    udp: true\n    sni: {sni}\n    client-fingerprint: {fingerprint}\n    skip-cert-verify: {skip}\n{fp_line}"),
         "shadowsocks" => format!(
             "{head}    type: ss\n    server: {host}\n    port: {port}\n    cipher: 2022-blake3-aes-128-gcm\n    password: \"{}:{}\"\n    udp: true\n",
             inbound.get("password").map(|v| v.as_str()).unwrap_or(""),
             ss_user_password(uuid)),
         "anytls" => format!(
-            "{head}    type: anytls\n    server: {host}\n    port: {port}\n    password: {uuid}\n    udp: true\n    sni: {sni}\n    client-fingerprint: {fingerprint}\n    skip-cert-verify: true\n"),
+            "{head}    type: anytls\n    server: {host}\n    port: {port}\n    password: {uuid}\n    udp: true\n    sni: {sni}\n    client-fingerprint: {fingerprint}\n    skip-cert-verify: {skip}\n{fp_line}"),
         "hysteria2" => {
             let obfs = inbound.get("obfs_password")
                 .map(|v| v.as_str()).unwrap_or("");
             let obfs_y = if obfs.is_empty() { String::new() } else {
                 format!("    obfs: salamander\n    obfs-password: \"{obfs}\"\n")
             };
-            format!("{head}    type: hysteria2\n    server: {host}\n    port: {port}\n    password: {uuid}\n    sni: {sni}\n    skip-cert-verify: true\n{obfs_y}")
+            format!("{head}    type: hysteria2\n    server: {host}\n    port: {port}\n    password: {uuid}\n    sni: {sni}\n    skip-cert-verify: {skip}\n{fp_line}{obfs_y}")
         }
         "tuic" => format!(
-            "{head}    type: tuic\n    server: {host}\n    port: {port}\n    uuid: {uuid}\n    password: {uuid}\n    sni: {sni}\n    congestion-controller: bbr\n    udp-relay-mode: native\n    alpn: [h3]\n    skip-cert-verify: true\n"),
+            "{head}    type: tuic\n    server: {host}\n    port: {port}\n    uuid: {uuid}\n    password: {uuid}\n    sni: {sni}\n    congestion-controller: bbr\n    udp-relay-mode: native\n    alpn: [h3]\n    skip-cert-verify: {skip}\n{fp_line}"),
         _ => String::new(),
     }
 }
@@ -1058,8 +1197,14 @@ mod tests {
             assert_eq!(json.get("users").unwrap().as_arr().len(), 1);
             let link = link(&ib, "node.example.com",
                 "bbbbbbbb-2222-4222-8222-222222222222", "R", "", "chrome");
-            assert!(link.contains("node.example.com"), "{protocol}: {link}");
-            assert!(link.ends_with("#R"), "{protocol}: {link}");
+            if !protocol.starts_with("vmess") {
+                assert!(link.contains("node.example.com"), "{protocol}: {link}");
+            }
+            if protocol.starts_with("vmess") {
+                assert!(link.starts_with("vmess://"), "{link}");
+            } else {
+                assert!(link.ends_with("#R"), "{protocol}: {link}");
+            }
             let client = client_outbound(&ib, "node.example.com",
                 "bbbbbbbb-2222-4222-8222-222222222222", "R", "", "chrome");
             assert!(client.get("type").is_some());
@@ -1067,11 +1212,38 @@ mod tests {
                 "bbbbbbbb-2222-4222-8222-222222222222", "R", "", "chrome")
                 .is_empty(), "{protocol}");
         }
-        // self-signed links are labeled insecure
+        // self-signed trojan link is cert-pinned, no allowInsecure
         let mut ib = blank("t-trojan", "T", "trojan", 29200);
         provision(&root, &mut ib).unwrap();
-        assert!(link(&ib, "h", "u", "R", "", "chrome")
-            .contains("allowInsecure=1"));
+        let l = link(&ib, "h", "u", "R", "", "chrome");
+        assert!(l.contains("pinSHA256="), "{l}");
+        assert!(!l.contains("allowInsecure"), "{l}");
+        assert!(!l.contains("insecure=1"), "{l}");
+        let fp = ib.get("cert_fingerprint").unwrap().as_str();
+        assert_eq!(fp.len(), 64);
+        assert!(l.contains(fp), "{l}");
+        // sing-box client embeds cert, insecure:false
+        let c = client_outbound(&ib, "h", "u", "R", "", "chrome");
+        let tls = c.get("tls").unwrap();
+        assert_eq!(tls.get("insecure").unwrap().as_bool(), false);
+        assert!(tls.get("certificate").unwrap().render()
+            .contains("BEGIN CERTIFICATE"));
+        // clash pinned
+        let y = clash_proxy(&ib, "h", "u", "R", "", "chrome");
+        assert!(y.contains("skip-cert-verify: false"), "{y}");
+        assert!(y.contains("fingerprint: "), "{y}");
+        // vmess-ws link decodes to JSON with pin + alterId 0
+        let mut vm = blank("t-vmess", "VM", "vmess-ws", 29201);
+        provision(&root, &mut vm).unwrap();
+        let vl = link(&vm, "node.example.com",
+            "bbbbbbbb-2222-4222-8222-222222222222", "VM R", "", "chrome");
+        let decoded = crypto::b64_decode(vl.strip_prefix("vmess://").unwrap())
+            .unwrap();
+        let vj = parse_json(&String::from_utf8(decoded).unwrap()).unwrap();
+        assert_eq!(vj.get("net").unwrap().as_str(), "ws");
+        assert_eq!(vj.get("aid").unwrap().as_str(), "0");
+        assert_eq!(vj.get("ps").unwrap().as_str(), "VM R");
+        assert_eq!(vj.get("pinSHA256").unwrap().as_str().len(), 64);
         std::env::remove_var("GAK_HOME");
     }
     #[test]

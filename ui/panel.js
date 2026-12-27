@@ -1291,7 +1291,7 @@ function renderInbounds() {
   box.append(element("h2", t("Inbounds")));
   box.append(element("p", t(
     "Add an allocation port in Altare first, then add an inbound here with that exact port. "
-    + "TLS inbounds use a self-signed certificate (links carry insecure=1). "
+    + "TLS inbounds use a self-signed certificate, pinned in subscriptions (pinSHA256 / embedded cert — no allowInsecure). "
     + "Hysteria2/TUIC need a UDP allocation — 'listening' only means the local socket is up; "
     + "if UDP is not forwarded they simply will not connect from clients. Test from a client to find out. "
     + "One allocation port hosts at most ONE TCP + ONE UDP inbound (Shadowsocks uses both) — "
@@ -1363,7 +1363,89 @@ function renderInbounds() {
   form.append(obField(t("Name"), nameIn), obField(t("Protocol"), protoSel),
     obField(t("Port"), portIn), obField(t("SNI / dest"), sniIn), addBtn);
   box.append(form);
-  slot.replaceChildren(box);
+  slot.replaceChildren(box, cloudflaredCard());
+}
+
+// --- Cloudflare Tunnel reverse proxy for a WS inbound ---
+let cloudflaredState = null;
+function cloudflaredCard() {
+  const box = element("section", "", "card");
+  box.append(element("h2", t("Cloudflare Tunnel")));
+  box.append(element("p", t(
+    "Expose a WS inbound through Cloudflare's edge: clients connect to the tunnel hostname on 443 "
+    + "instead of this server's IP — useful when the direct path is throttled or blocked. "
+    + "Quick mode needs no account but the *.trycloudflare.com hostname changes on every restart. "
+    + "Token mode uses your own hostname: create the tunnel in the Cloudflare dashboard, paste its token, "
+    + "and point the dashboard ingress at https://localhost:<target port> with 'No TLS Verify' on. "
+    + "While the tunnel runs, subscriptions gain '· CF' variants of the target WS configs."),
+    "hint"));
+  const status = element("p", t("Status: —"), "hint");
+  const form = element("div", "", "form-grid");
+  const modeSel = element("select");
+  [["quick", "Quick (no account)"], ["token", "Token (own hostname)"]].forEach(([v, label]) => {
+    const opt = element("option", t(label)); opt.value = v; modeSel.append(opt);
+  });
+  const tokenIn = element("input"); tokenIn.type = "password";
+  tokenIn.placeholder = t("Tunnel token (token mode)");
+  const hostIn = element("input");
+  hostIn.placeholder = "cf.example.com";
+  const targetSel = element("select");
+  const apply = (st) => {
+    cloudflaredState = st;
+    modeSel.value = st.mode || "quick";
+    hostIn.value = st.mode === "token" ? (st.hostname || "") : hostIn.value;
+    tokenIn.placeholder = st.has_token
+      ? t("Token saved — leave blank to keep") : t("Tunnel token (token mode)");
+    targetSel.replaceChildren();
+    (st.ws_inbounds || []).forEach((w) => {
+      const opt = element("option", `${w.name} (${w.protocol}:${w.port})`);
+      opt.value = String(w.port); targetSel.append(opt);
+    });
+    if (st.target_port) targetSel.value = String(st.target_port);
+    status.textContent = tf("Status: {0}{1}{2}",
+      st.running ? t("running") : (st.enabled ? t("enabled, not running") : t("off")),
+      st.url ? " · " + st.url : "",
+      st.version ? " · " + st.version : "");
+  };
+  const payload = (action) => ({
+    action, mode: modeSel.value,
+    token: tokenIn.value.trim(), hostname: hostIn.value.trim(),
+    target_port: Number(targetSel.value || 0),
+  });
+  const mkBtn = (label, action, cls) => {
+    const b = element("button", t(label), "btn " + (cls || "small ghost"));
+    b.type = "button";
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      try {
+        apply(await obPost("/api/cloudflared", payload(action)));
+        tokenIn.value = "";
+        toast(tf("Cloudflare Tunnel: {0}", action));
+        if (action === "enable" || action === "restart") {
+          setTimeout(() => request("/api/cloudflared").then(apply, () => {}), 4000);
+        }
+      } catch (e) { toast(e.message, true); }
+      b.disabled = false;
+    });
+    return b;
+  };
+  const copyBtn = element("button", t("Copy URL"), "btn small ghost");
+  copyBtn.type = "button";
+  copyBtn.addEventListener("click", () => {
+    const url = cloudflaredState && cloudflaredState.url;
+    if (url && navigator.clipboard) navigator.clipboard.writeText(url);
+    toast(url || t("No tunnel URL yet"), !url);
+  });
+  form.append(obField(t("Mode"), modeSel), obField(t("Token"), tokenIn),
+    obField(t("Hostname"), hostIn), obField(t("Target WS inbound"), targetSel));
+  const actions = element("div", "", "row-actions");
+  actions.append(mkBtn("Save + Enable", "enable", "primary"),
+    mkBtn("Disable", "disable"), mkBtn("Restart", "restart"), copyBtn);
+  box.append(status, form, actions);
+  request("/api/cloudflared").then(apply, (e) => {
+    status.textContent = tf("Status: {0}", e.message);
+  });
+  return box;
 }
 
 function element(tag, value, className) { const n=document.createElement(tag); n.textContent=value; if(className)n.className=className; return n; }
@@ -1899,6 +1981,7 @@ const OB_TYPES = [
   ["direct", "Direct"], ["socks", "SOCKS5"], ["http", "HTTP"],
   ["warp", "WARP (WireGuard)"], ["tor", "Tor"], ["psiphon", "Psiphon"],
   ["firefox", "Firefox VPN"], ["wireguard", "WireGuard"],
+  ["vless", "VLESS"],
 ];
 async function obPost(path, body) {
   const r = await GGSession.request(path, {
@@ -2050,6 +2133,16 @@ function renderOutbounds() {
     obField(t("Region (Psiphon/Tor, e.g. DE; empty = any)"), mkInput("ob-region", "DE")),
     obField(t("Sleep after idle minutes (Tor/Psiphon; 0 = always on)"), mkInput("ob-sleep", "10", "number")),
     obField(t("WireGuard config(s) (WARP/Firefox/WireGuard) — paste multiple .conf profiles separated by a line with --- for fastest-ping failover"), wg),
+    obField(t("VLESS UUID"), mkInput("ob-uuid", "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx")),
+    obField(t("VLESS security (none|tls|reality)"), mkInput("ob-security", "reality")),
+    obField(t("VLESS transport (tcp|ws|grpc)"), mkInput("ob-transport", "tcp")),
+    obField(t("VLESS flow (xtls-rprx-vision or empty)"), mkInput("ob-flow", "xtls-rprx-vision")),
+    obField(t("VLESS SNI"), mkInput("ob-sni", "www.microsoft.com")),
+    obField(t("VLESS fingerprint"), mkInput("ob-fingerprint", "chrome")),
+    obField(t("VLESS reality public key"), mkInput("ob-public-key", "")),
+    obField(t("VLESS reality short id"), mkInput("ob-short-id", "")),
+    obField(t("VLESS ws path / grpc service name"), mkInput("ob-path", "/ws")),
+    obField(t("VLESS ws Host header"), mkInput("ob-ws-host", "")),
   );
   const hint = element("p", t(
     "Psiphon: binary downloads automatically, region selectable, tunnel health is a real SOCKS CONNECT. Tor: auto-installed via apt when missing (exit country selectable — pinning a country is the biggest Tor slowdown; empty region = fastest. Use New circuit to rotate a slow circuit). WARP: Auto-register or paste a WireGuard config — location is automatic (nearest Cloudflare PoP, not selectable); use Psiphon region / Tor country / SOCKS / HTTP for location choice. Saving a Tor/Psiphon outbound starts it; Psiphon bootstrap can take up to ~3 min. WireGuard/WARP/Firefox: paste the whole .conf file — keys must be 44-char base64 ending in '=' (only the value after 'PrivateKey =', no quotes); WireGuard needs UDP egress from the sandbox, Test proves it (handshake timeout = UDP blocked). Multiple Tor/Psiphon outbounds are allowed — one per exit country/region (Tor DE + Tor NL + Psiphon US…), each its own process with its own port; each extra instance costs RAM and bootstrap time on the sandbox. Tor/Psiphon sleep when idle (Psiphon stays awake 10 min after the last connection request, Tor 30 min default; 0 = always on): the process stops, a wake proxy holds the port, and the first request directed to it wakes it and waits for bootstrap — Psiphon wake can take up to ~3 min, so a client with a short timeout may need one retry."), "hint");
@@ -2068,6 +2161,17 @@ function renderOutbounds() {
         username: f["ob-username"].value,
         password: f["ob-password"].value,
         region: f["ob-region"].value.trim(),
+        uuid: f["ob-uuid"].value.trim(),
+        security: f["ob-security"].value.trim(),
+        transport: f["ob-transport"].value.trim(),
+        flow: f["ob-flow"].value.trim(),
+        sni: f["ob-sni"].value.trim(),
+        fingerprint: f["ob-fingerprint"].value.trim(),
+        public_key: f["ob-public-key"].value.trim(),
+        short_id: f["ob-short-id"].value.trim(),
+        path: f["ob-transport"].value.trim() === "grpc" ? "" : f["ob-path"].value.trim(),
+        service_name: f["ob-transport"].value.trim() === "grpc" ? f["ob-path"].value.trim() : "",
+        ws_host: f["ob-ws-host"].value.trim(),
         sleep_after_minutes: f["ob-sleep"].value === "" ? undefined
           : Number(f["ob-sleep"].value),
         ...wgProfilesPayload(wg.value),
@@ -2185,6 +2289,17 @@ function renderOutbounds() {
     f["ob-password"].value = "";
     f["ob-password"].placeholder = o.has_password ? t("(unchanged)") : "";
     f["ob-region"].value = o.region || "";
+    f["ob-uuid"].value = "";
+    f["ob-uuid"].placeholder = o.has_uuid ? t("(unchanged)") : "";
+    f["ob-security"].value = o.security || "";
+    f["ob-transport"].value = o.transport || "";
+    f["ob-flow"].value = o.flow || "";
+    f["ob-sni"].value = o.sni || "";
+    f["ob-fingerprint"].value = o.fingerprint || "";
+    f["ob-public-key"].value = o.public_key || "";
+    f["ob-short-id"].value = o.short_id || "";
+    f["ob-path"].value = o.transport === "grpc" ? (o.service_name || "") : (o.path || "");
+    f["ob-ws-host"].value = o.ws_host || "";
     wg.value = "";
     wg.placeholder = o.has_wg_config
       ? tf("({0} WireGuard profile(s) saved — paste to replace; separate multiple with a --- line)", faNum(o.profile_count || 1))

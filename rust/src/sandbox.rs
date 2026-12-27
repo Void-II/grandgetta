@@ -506,6 +506,66 @@ pub fn outbound_json(o: &J) -> Result<J, String> {
  out.set("tag", J::s(&tag));
  Ok(out)
         }
+        "vless" => {
+            let host = o.get("host").map(|v| v.as_str()).unwrap_or("");
+            let port = o.get("port").map(|v| v.as_f64()).unwrap_or(0.0);
+            if host.is_empty() || !(1.0..=65535.0).contains(&port) {
+                return Err(format!("outbound '{}' needs host:port",
+                    o.get("name").map(|v| v.as_str()).unwrap_or("")));
+            }
+            let mut out = obj(vec![
+                ("type", J::s("vless")), ("tag", J::s(&tag)),
+                ("server", J::s(host)), ("server_port", J::Num(port)),
+                ("uuid", J::s(o.get("uuid").map(|v| v.as_str()).unwrap_or(""))),
+            ]);
+            let flow = o.get("flow").map(|v| v.as_str()).unwrap_or("");
+            if !flow.is_empty() { out.set("flow", J::s(flow)); }
+            let security = o.get("security").map(|v| v.as_str()).unwrap_or("tls");
+            if security == "tls" || security == "reality" {
+                let sni = o.get("sni").map(|v| v.as_str())
+                    .filter(|s| !s.is_empty()).unwrap_or(host);
+                let fp = o.get("fingerprint").map(|v| v.as_str())
+                    .filter(|s| !s.is_empty()).unwrap_or("chrome");
+                let mut tls = obj(vec![
+                    ("enabled", J::Bool(true)),
+                    ("server_name", J::s(sni)),
+                    ("utls", obj(vec![("enabled", J::Bool(true)),
+                                      ("fingerprint", J::s(fp))])),
+                ]);
+                if security == "reality" {
+                    tls.set("reality", obj(vec![
+                        ("enabled", J::Bool(true)),
+                        ("public_key", J::s(o.get("public_key")
+                            .map(|v| v.as_str()).unwrap_or(""))),
+                        ("short_id", J::s(o.get("short_id")
+                            .map(|v| v.as_str()).unwrap_or(""))),
+                    ]));
+                }
+                out.set("tls", tls);
+            }
+            match o.get("transport").map(|v| v.as_str()).unwrap_or("tcp") {
+                "ws" => {
+                    let mut tr = obj(vec![
+                        ("type", J::s("ws")),
+                        ("path", J::s(o.get("path").map(|v| v.as_str())
+                            .filter(|p| !p.is_empty()).unwrap_or("/ws"))),
+                    ]);
+                    let wh = o.get("ws_host").map(|v| v.as_str()).unwrap_or("");
+                    if !wh.is_empty() {
+                        tr.set("headers", obj(vec![("Host", J::s(wh))]));
+                    }
+                    out.set("transport", tr);
+                }
+                "grpc" => out.set("transport", obj(vec![
+                    ("type", J::s("grpc")),
+                    ("service_name", J::s(o.get("service_name")
+                        .map(|v| v.as_str()).filter(|p| !p.is_empty())
+                        .unwrap_or("grpc"))),
+                ])),
+                _ => {}
+            }
+            Ok(out)
+        }
         "socks" | "http" | "tor" | "psiphon" | "firefox" => {
  let host = o.get("host").map(|v| v.as_str()).unwrap_or("");
  let port = o.get("port").map(|v| v.as_f64()).unwrap_or(0.0);

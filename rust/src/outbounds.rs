@@ -27,8 +27,8 @@ static ENSURE_INFLIGHT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Self-heal backoff per outbound id: (last attempt unix, failures).
 static ENSURE_BACKOFF: Mutex<Vec<(String, u64, u32)>> = Mutex::new(Vec::new());
 
-pub const TYPES: [&str; 8] = ["direct", "socks", "http", "warp", "tor",
-                              "psiphon", "firefox", "wireguard"];
+pub const TYPES: [&str; 9] = ["direct", "socks", "http", "warp", "tor",
+                              "psiphon", "firefox", "wireguard", "vless"];
 
 fn dir(root: &Path) -> PathBuf { root.join("outbounds") }
 fn state_path(root: &Path) -> PathBuf { dir(root).join("state.json") }
@@ -67,6 +67,13 @@ fn blank_outbound(id: &str, name: &str, ty: &str) -> J {
         ("username", J::s("")), ("password", J::s("")),
         ("wg_config", J::s("")), ("profiles", J::Arr(Vec::new())),
         ("region", J::s("")),
+        // VLESS outbound fields (uuid masked in public rows).
+        ("uuid", J::s("")), ("flow", J::s("")),
+        ("security", J::s("")), ("sni", J::s("")),
+        ("fingerprint", J::s("")), ("public_key", J::s("")),
+        ("short_id", J::s("")), ("transport", J::s("")),
+        ("path", J::s("")), ("service_name", J::s("")),
+        ("ws_host", J::s("")),
         ("control_port", J::Num(0.0)),
         ("internal_port", J::Num(0.0)),
         ("sleep_after_minutes", J::Num(match ty {
@@ -139,6 +146,9 @@ pub fn dup_key(o: &J) -> String {
      profs.iter().map(|(_, c)| c.as_str()).collect::<Vec<_>>()
          .join("\n---\n").as_bytes())),
         "warp" => "warp-placeholder".into(),
+        "vless" => format!("vless:{host}:{port}:{}",
+            crate::crypto::sha256_hex(
+                o.get("uuid").map(|v| v.as_str()).unwrap_or("").as_bytes())),
         _ => format!("{ty}:{host}:{port}:{}",
  o.get("username").map(|v| v.as_str()).unwrap_or("")),
     }
@@ -521,6 +531,9 @@ fn public(o: &J, active: &str) -> J {
  out.set("profile_names", J::Arr(profs.iter().map(|(n, _)| J::s(n)).collect()));
  out.set("has_wg_config", J::Bool(has_wg));
  out.set("has_password", J::Bool(has_pw));
+ let has_uuid = !out.get("uuid").map(|v| v.as_str()).unwrap_or("").is_empty();
+ out.set("uuid", J::s(""));
+ out.set("has_uuid", J::Bool(has_uuid));
     // Pre-validation WireGuard records (bad key paste) must read
     // as unhealthy with the fix, not a sing-box FATAL at test time.
  let ty = out.get("type").map(|v| v.as_str()).unwrap_or("");
@@ -735,7 +748,7 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
  let err = |m: &str| (400u16, m.to_string());
  let ty = body.get("type").map(|v| v.as_str().trim()).unwrap_or("");
  if !TYPES.contains(&ty) {
- return Err(err("type must be direct|socks|http|warp|tor|psiphon|firefox|wireguard"));
+ return Err(err("type must be direct|socks|http|warp|tor|psiphon|firefox|wireguard|vless"));
     }
  let name = body.get("name").map(|v| v.as_str().trim()).unwrap_or("");
  if name.is_empty() || name.chars().count() > 64 || name.chars().any(|c| c.is_control()) {
@@ -815,6 +828,129 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
             } else {
  set_profiles(&mut o, &profs);
  host.clear(); port = 0.0;
+            }
+        }
+        "vless" => {
+            o.set("wg_config", J::s("")); o.set("profiles", J::Arr(Vec::new()));
+            // Address: `server` wins; `host` is the address when
+            // no server given, else the WS Host header.
+            let server = body.get("server").map(|v| v.as_str().trim()).unwrap_or("");
+            let ws_host_in = body.get("ws_host").map(|v| v.as_str().trim()).unwrap_or("");
+            if !server.is_empty() {
+                if ws_host_in.is_empty() && !host.is_empty() && host != server {
+                    o.set("ws_host", J::s(&host));
+                }
+                host = server.to_string();
+            }
+            if !ws_host_in.is_empty() { o.set("ws_host", J::s(ws_host_in)); }
+            if !valid_host(&host) { return Err(err("server/host is invalid")); }
+            if !(1.0..=65535.0).contains(&port) {
+                return Err(err("port must be 1-65535"));
+            }
+            let uuid = keep("uuid");
+            let uuid_ok = uuid.len() == 36 && uuid.chars().enumerate()
+                .all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' }
+                              else { c.is_ascii_hexdigit() });
+            if !uuid_ok {
+                return Err(err("uuid must be a valid UUID (36 chars with dashes)"));
+            }
+            o.set("uuid", J::s(&uuid));
+            let security = body.get("security").map(|v| v.as_str().trim())
+                .filter(|s| !s.is_empty())
+                .or_else(|| existing.and_then(|e| e.get("security"))
+                    .map(|v| v.as_str()).filter(|s| !s.is_empty()))
+                .unwrap_or("tls");
+            if !matches!(security, "none" | "tls" | "reality") {
+                return Err(err("security must be none|tls|reality"));
+            }
+            o.set("security", J::s(security));
+            let transport = body.get("transport").map(|v| v.as_str().trim())
+                .filter(|s| !s.is_empty())
+                .or_else(|| existing.and_then(|e| e.get("transport"))
+                    .map(|v| v.as_str()).filter(|s| !s.is_empty()))
+                .unwrap_or("tcp");
+            if !matches!(transport, "tcp" | "ws" | "grpc") {
+                return Err(err("transport must be tcp|ws|grpc"));
+            }
+            o.set("transport", J::s(transport));
+            let flow = body.get("flow").map(|v| v.as_str().trim())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| existing.and_then(|e| e.get("flow"))
+                    .map(|v| v.as_str().to_string()).unwrap_or_default());
+            if !flow.is_empty() && flow != "xtls-rprx-vision" {
+                return Err(err("flow must be xtls-rprx-vision or empty"));
+            }
+            if flow == "xtls-rprx-vision"
+                && (transport != "tcp" || security == "none") {
+                return Err(err("xtls-rprx-vision requires transport tcp + security tls|reality"));
+            }
+            o.set("flow", J::s(&flow));
+            let sni_in = body.get("sni").map(|v| v.as_str().trim()).unwrap_or("");
+            let sni = if !sni_in.is_empty() { sni_in.to_string() }
+                else if security != "none" {
+                    existing.and_then(|e| e.get("sni"))
+                        .map(|v| v.as_str().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| host.clone())
+                } else { String::new() };
+            if security != "none" && !valid_host(&sni) {
+                return Err(err("sni must be a hostname"));
+            }
+            o.set("sni", J::s(&sni));
+            let fp = body.get("fingerprint").map(|v| v.as_str().trim())
+                .filter(|s| !s.is_empty())
+                .or_else(|| existing.and_then(|e| e.get("fingerprint"))
+                    .map(|v| v.as_str()).filter(|s| !s.is_empty()))
+                .unwrap_or("chrome");
+            if !matches!(fp, "chrome" | "firefox" | "safari" | "ios"
+                         | "android" | "edge" | "random") {
+                return Err(err("fingerprint must be chrome|firefox|safari|ios|android|edge|random"));
+            }
+            o.set("fingerprint", J::s(fp));
+            let pbk = keep("public_key");
+            if security == "reality"
+                && (pbk.len() != 43 || !pbk.chars().all(|c|
+                    c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))) {
+                return Err(err("reality requires public_key (43-char base64url)"));
+            }
+            o.set("public_key", J::s(&pbk));
+            let sid = body.get("short_id").map(|v| v.as_str().trim())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| existing.and_then(|e| e.get("short_id"))
+                    .map(|v| v.as_str().to_string()).unwrap_or_default());
+            if !sid.is_empty() && (sid.len() > 16 || sid.len() % 2 != 0
+                || !sid.chars().all(|c| c.is_ascii_hexdigit())) {
+                return Err(err("short_id must be even-length hex (max 16)"));
+            }
+            o.set("short_id", J::s(&sid));
+            let path_in = body.get("path").map(|v| v.as_str().trim()).unwrap_or("");
+            let path = if !path_in.is_empty() { path_in.to_string() }
+                else if transport == "ws" {
+                    existing.and_then(|e| e.get("path"))
+                        .map(|v| v.as_str().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "/ws".into())
+                } else { String::new() };
+            if transport == "ws" && (!path.starts_with('/')
+                || path.chars().any(|c| c.is_whitespace())) {
+                return Err(err("ws path must start with / and contain no spaces"));
+            }
+            o.set("path", J::s(&path));
+            let svc_in = body.get("service_name").map(|v| v.as_str().trim()).unwrap_or("");
+            let svc = if !svc_in.is_empty() { svc_in.to_string() }
+                else if transport == "grpc" {
+                    existing.and_then(|e| e.get("service_name"))
+                        .map(|v| v.as_str().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "grpc".into())
+                } else { String::new() };
+            if svc.chars().any(|c| c.is_whitespace()) {
+                return Err(err("grpc service_name: no spaces"));
+            }
+            o.set("service_name", J::s(&svc));
+            if o.get("ws_host").map(|v| v.as_str()).unwrap_or("").is_empty()
+                && transport == "ws" {
+                o.set("ws_host", J::s(&sni));
             }
         }
         _ => { // socks | http
@@ -1873,7 +2009,9 @@ fn backup_record(o: &J) -> J {
     let mut r = obj(vec![]);
     for k in ["id", "name", "type", "enabled", "host", "port",
               "username", "password", "wg_config", "profiles", "region",
-              "control_port"] {
+              "control_port", "uuid", "flow", "security", "sni",
+              "fingerprint", "public_key", "short_id", "transport",
+              "path", "service_name", "ws_host"] {
         if let Some(v) = o.get(k) { r.set(k, v.clone()); }
     }
     r
@@ -2628,6 +2766,12 @@ pub struct UserLink {
  pub link: String,
  pub sni: String,
  pub fingerprint: String,
+ /// Address host for this link (sandbox host, or the
+ /// Cloudflare Tunnel hostname for CF variants).
+ pub host: String,
+ /// True for Cloudflare Tunnel variants: edge TLS is valid,
+ /// so no insecure/skip-cert-verify anywhere.
+ pub cf: bool,
 }
 
 fn remark_for(template: &str, user: &str, outbound_name: &str) -> String {
@@ -2712,6 +2856,10 @@ pub fn user_links(root: &Path, user: &J) -> Vec<UserLink> {
         }
     }
  if inbounds.is_empty() { return Vec::new(); }
+    // Stamp cert fingerprint+PEM for pinning in links/subs.
+    for i in inbounds.iter_mut() {
+        crate::inbounds::enrich_cert(root, i);
+    }
  // Remarks are verbatim display names (emoji kept); encoding
  // happens only in the link fragment / YAML quoting.
  let mut links: Vec<UserLink> = Vec::new();
@@ -2769,6 +2917,8 @@ pub fn user_links(root: &Path, user: &J) -> Vec<UserLink> {
  link: String::new(),
  sni: sni.clone(),
  fingerprint: fp.clone(),
+ host: p.host.clone(),
+ cf: false,
                     });
                 }
             }
@@ -2794,9 +2944,55 @@ pub fn user_links(root: &Path, user: &J) -> Vec<UserLink> {
             }
         }
     }
+ // Cloudflare Tunnel variants: WS configs on the tunnel's
+ // target inbound also get a variant via the CF edge
+ // (<hostname>:443, valid TLS, SNI/Host = hostname, path
+ // preserved, remark + " · CF"). Only while the tunnel is
+ // actually running with a known hostname; otherwise skipped
+ // and the sub is exactly as before.
+ if let Some((cf_host, target_port)) = crate::cloudflared::active_hostname(root) {
+ let variants: Vec<UserLink> = links.iter()
+            .filter(|l| !l.cf
+                && crate::cloudflared::is_ws_protocol(
+                    l.inbound.get("protocol").map(|v| v.as_str()).unwrap_or(""))
+                && l.inbound.get("port").map(|v| v.as_f64()).unwrap_or(0.0) as u16
+                    == target_port)
+            .map(|l| {
+ let mut inbound = l.inbound.clone();
+ inbound.set("port", J::Num(443.0));
+ inbound.set("sni", J::s(&cf_host));
+ UserLink {
+ inbound,
+ outbound_id: l.outbound_id.clone(),
+ inbound_name: l.inbound_name.clone(),
+ uuid: l.uuid.clone(),
+ remark: format!("{} \u{b7} CF", l.remark),
+ link: String::new(),
+ sni: cf_host.clone(),
+ fingerprint: l.fingerprint.clone(),
+ host: cf_host.clone(),
+ cf: true,
+                }
+            }).collect();
+ links.extend(variants);
+    }
  for l in links.iter_mut() {
- l.link = crate::inbounds::link(&l.inbound, &p.host, &l.uuid,
+ l.link = crate::inbounds::link(&l.inbound, &l.host, &l.uuid,
                                        &l.remark, &l.sni, &l.fingerprint);
+ if l.cf {
+            // Edge cert is valid: drop the self-signed flags the
+            // direct WS link carries.
+ l.link = l.link.replace("&allowInsecure=1", "")
+                        .replace("&insecure=1", "")
+                        .replace("&allow_insecure=1", "");
+            // Drop origin cert pin (pinSHA256=<hex>): edge cert differs.
+ if let Some(i) = l.link.find("&pinSHA256=") {
+ let rest = &l.link[i + 11..];
+ let end = rest.find(|c| c == '&' || c == '#')
+                    .map(|j| i + 11 + j).unwrap_or(l.link.len());
+ l.link.replace_range(i..end, "");
+            }
+        }
     }
  links.retain(|l| !l.link.is_empty());
  links
@@ -2809,13 +3005,19 @@ pub fn sub_body(root: &Path, user: &J, format: &str) -> Option<String> {
  let fmt = if format.is_empty() {
  sub_settings(root).get("format").map(|v| v.as_str()).unwrap_or("base64").to_string()
     } else { format.to_string() };
- let p = effective_params(root);
  Some(match fmt.as_str() {
         "plain" => links.iter().map(|l| l.link.clone()).collect::<Vec<_>>().join("\n") + "\n",
         "singbox" => {
- let outs: Vec<J> = links.iter().map(|l|
- crate::inbounds::client_outbound(&l.inbound, &p.host,
-                    &l.uuid, &l.remark, &l.sni, &l.fingerprint)).collect();
+ let outs: Vec<J> = links.iter().map(|l| {
+ let mut o = crate::inbounds::client_outbound(&l.inbound, &l.host,
+                    &l.uuid, &l.remark, &l.sni, &l.fingerprint);
+ if l.cf {
+ if let Some(tls) = o.get_mut("tls") {
+ tls.set("insecure", J::Bool(false));
+                }
+            }
+ o
+        }).collect();
  obj(vec![
                 ("log", obj(vec![("level", J::s("warn"))])),
                 ("inbounds", J::Arr(vec![obj(vec![
@@ -2828,8 +3030,12 @@ pub fn sub_body(root: &Path, user: &J, format: &str) -> Option<String> {
         "clash" => {
  let mut y = String::from("mixed-port: 7890\nmode: rule\nproxies:\n");
  for l in &links {
- y += &crate::inbounds::clash_proxy(&l.inbound, &p.host,
+ let mut y1 = crate::inbounds::clash_proxy(&l.inbound, &l.host,
                     &l.uuid, &l.remark, &l.sni, &l.fingerprint);
+ if l.cf {
+ y1 = y1.replace("skip-cert-verify: true", "skip-cert-verify: false");
+            }
+ y += &y1;
             }
  y += "proxy-groups:\n  - name: PROXY\n type: select\n proxies:\n";
  for l in &links { y += &format!("      - {}\n", yaml_dquote(&l.remark)); }
@@ -3471,6 +3677,53 @@ mod tests {
  assert!(sub_settings_api(&root, "POST",
  "{\"remark_template\":\"bad\\nname\"}").is_err());
  std::env::remove_var("GAK_HOME");
+    }
+
+    #[test]
+    fn vless_outbound_create_mask_export_validate() {
+        let root = tmp_root("vless");
+        let pbk = "A".repeat(43);
+        let body = format!(
+            r#"{{"name":"VL Reality","type":"vless","server":"node.example.com","port":443,"uuid":"bbbbbbbb-2222-4222-8222-222222222222","security":"reality","transport":"tcp","flow":"xtls-rprx-vision","sni":"www.microsoft.com","fingerprint":"chrome","public_key":"{pbk}","short_id":"ab12"}}"#);
+        // refresh_health probes node.example.com:443 — may fail
+        // offline; creation must still succeed (fail-closed).
+        let out = api(&root, "POST", "/api/outbounds", &body).unwrap();
+        assert!(out.contains("\"type\":\"vless\""), "{out}");
+        assert!(out.contains("\"has_uuid\":true"), "{out}");
+        assert!(!out.contains("bbbbbbbb-2222"), "uuid masked in list: {out}");
+        // export carries full record incl. uuid + reality fields
+        let exp = export_backup(&root);
+        assert!(exp.contains("bbbbbbbb-2222-4222-8222-222222222222"), "{exp}");
+        assert!(exp.contains(&pbk), "{exp}");
+        // generated sing-box outbound
+        let state = load(&root);
+        let rec = list(&state).into_iter()
+            .find(|o| o.get("type").map(|v| v.as_str()) == Some("vless")).unwrap();
+        let gen = crate::sandbox::outbound_json(&rec).unwrap();
+        assert_eq!(gen.get("type").unwrap().as_str(), "vless");
+        assert_eq!(gen.get("flow").unwrap().as_str(), "xtls-rprx-vision");
+        let reality = gen.get("tls").unwrap().get("reality").unwrap();
+        assert_eq!(reality.get("public_key").unwrap().as_str(), pbk);
+        // validation: bad uuid, reality without pbk, vision+ws
+        assert!(api(&root, "POST", "/api/outbounds",
+            r#"{"name":"x","type":"vless","server":"h.example.com","port":443,"uuid":"nope"}"#)
+            .is_err());
+        assert!(api(&root, "POST", "/api/outbounds",
+            r#"{"name":"x","type":"vless","server":"h.example.com","port":443,"uuid":"bbbbbbbb-2222-4222-8222-222222222222","security":"reality"}"#)
+            .is_err());
+        assert!(api(&root, "POST", "/api/outbounds",
+            r#"{"name":"x","type":"vless","server":"h.example.com","port":443,"uuid":"bbbbbbbb-2222-4222-8222-222222222223","security":"tls","transport":"ws","flow":"xtls-rprx-vision"}"#)
+            .is_err());
+        // ws+tls variant generates transport + Host header
+        api(&root, "POST", "/api/outbounds",
+            r#"{"name":"VL WS","type":"vless","server":"cdn.example.com","port":443,"uuid":"bbbbbbbb-2222-4222-8222-222222222224","security":"tls","transport":"ws","path":"/vl","ws_host":"front.example.com"}"#)
+            .unwrap();
+        let state = load(&root);
+        let rec = list(&state).into_iter()
+            .find(|o| o.get("name").map(|v| v.as_str()) == Some("VL WS")).unwrap();
+        let gen = crate::sandbox::outbound_json(&rec).unwrap();
+        assert_eq!(gen.get("transport").unwrap().get("path").unwrap().as_str(), "/vl");
+        std::env::remove_var("GAK_HOME");
     }
 
     #[test]
