@@ -90,6 +90,8 @@ fn blank_outbound(id: &str, name: &str, ty: &str) -> J {
         ("reduce_rtt", J::Bool(false)), ("extra", obj(vec![])),
         ("control_port", J::Num(0.0)),
         ("internal_port", J::Num(0.0)),
+        // Xray helper SOCKS port (encryption/xhttp outbounds).
+        ("xray_port", J::Num(0.0)),
         ("sleep_after_minutes", J::Num(match ty {
             "psiphon" => 10.0, "tor" => 30.0, _ => 0.0 })),
         ("sleep_state", J::s("awake")),
@@ -162,10 +164,12 @@ pub fn dup_key(o: &J) -> String {
         "warp" => "warp-placeholder".into(),
         "vless" | "vmess" | "trojan" | "shadowsocks" | "hysteria2"
         | "tuic" | "anytls" => format!("{ty}:{host}:{port}:{}",
-            crate::crypto::sha256_hex(format!("{}:{}:{}",
+            crate::crypto::sha256_hex(format!("{}:{}:{}:{}:{}",
                 o.get("uuid").map(|v| v.as_str()).unwrap_or(""),
                 o.get("password").map(|v| v.as_str()).unwrap_or(""),
-                o.get("method").map(|v| v.as_str()).unwrap_or(""))
+                o.get("method").map(|v| v.as_str()).unwrap_or(""),
+                o.get("transport").map(|v| v.as_str()).unwrap_or(""),
+                o.get("encryption").map(|v| v.as_str()).unwrap_or(""))
                 .as_bytes())),
         _ => format!("{ty}:{host}:{port}:{}",
  o.get("username").map(|v| v.as_str()).unwrap_or("")),
@@ -352,6 +356,29 @@ pub fn assign_instance_ports(outs: &mut [J]) -> bool {
  if ports != existing {
  o.set("awg_ports", J::Arr(ports.iter()
                 .map(|p| J::Num(*p as f64)).collect()));
+ changed = true;
+        }
+    }
+    // Xray helper SOCKS ports (encryption/xhttp outbounds).
+    // Existing valid unique ports are kept; records that no
+    // longer need the helper release theirs.
+ for o in outs.iter_mut() {
+ if crate::xray::needs_xray(o) {
+ let cur = o.get("xray_port").map(|v| v.as_f64() as u16)
+                .unwrap_or(0);
+ if cur > 0 && !used.contains(&cur) {
+ used.push(cur);
+            } else {
+ let port = (crate::xray::XRAY_PORT_BASE
+                    ..crate::xray::XRAY_PORT_BASE + 400)
+                    .find(|p| !used.contains(p)).unwrap_or(0);
+ used.push(port);
+ o.set("xray_port", J::Num(port as f64));
+ changed = true;
+            }
+        } else if o.get("xray_port").map(|v| v.as_f64())
+            .unwrap_or(0.0) != 0.0 {
+ o.set("xray_port", J::Num(0.0));
  changed = true;
         }
     }
@@ -576,6 +603,7 @@ fn public(o: &J, active: &str) -> J {
      ("awg", J::Bool(crate::sandbox::wg_is_awg(c)))])).collect()));
  out.set("awg_profile_count", J::Num(profs.iter()
      .filter(|(_, c)| crate::sandbox::wg_is_awg(c)).count() as f64));
+ out.set("xray_helper", J::Bool(crate::xray::needs_xray(o)));
  out.set("profile_count", J::Num(profs.len() as f64));
  out.set("profile_names", J::Arr(profs.iter().map(|(n, _)| J::s(n)).collect()));
  out.set("has_wg_config", J::Bool(has_wg));
@@ -1012,6 +1040,7 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
             "probe_ms", "tag", "active", "has_password", "has_uuid",
             "has_obfs_password", "profile_count", "profile_names",
             "awg_profile_count", "control_port", "kind",
+            "xray_port", "awg_ports", "xray_helper", "internal_port",
         ];
         if let J::Obj(m) = body {
             for (k, v) in m {
@@ -1086,13 +1115,17 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
             let t = field(&["transport"], "transport");
             let t = if t.is_empty() { "tcp".to_string() }
                     else { t.to_ascii_lowercase() };
-            if t == "websocket" { "ws".to_string() } else { t }
+            match t.as_str() {
+                "websocket" => "ws".to_string(),
+                "splithttp" => "xhttp".to_string(),
+                _ => t,
+            }
         };
         if !matches!(transport.as_str(),
-                     "tcp" | "ws" | "grpc" | "httpupgrade") {
+                     "tcp" | "ws" | "grpc" | "httpupgrade" | "xhttp") {
             return Err(err(
-                "transport must be tcp|ws|grpc|httpupgrade \
-                 (xhttp/splithttp/kcp/quic/h2 are not supported)"));
+                "transport must be tcp|ws|grpc|httpupgrade|xhttp \
+                 (kcp/quic/h2 are not supported)"));
         }
         o.set("transport", J::s(&transport));
         let sni_in = field(&["sni"], "sni");
@@ -1134,11 +1167,15 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
         let path = if !path_in.is_empty() { path_in }
             else if matches!(transport.as_str(), "ws" | "httpupgrade") {
                 "/ws".to_string()
+            } else if transport == "xhttp" {
+                "/".to_string()
             } else { String::new() };
-        if matches!(transport.as_str(), "ws" | "httpupgrade")
+        if matches!(transport.as_str(),
+                    "ws" | "httpupgrade" | "xhttp")
             && (!path.starts_with('/')
                 || path.chars().any(|c| c.is_whitespace())) {
-            return Err(err("ws path must start with / and contain no spaces"));
+            return Err(err(
+                "path must start with / and contain no spaces"));
         }
         o.set("path", J::s(&path));
         let svc_in = field(&["service_name", "serviceName"],
@@ -1151,7 +1188,8 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
         }
         o.set("service_name", J::s(&svc));
         if ws_host.is_empty()
-            && matches!(transport.as_str(), "ws" | "httpupgrade") {
+            && matches!(transport.as_str(),
+                        "ws" | "httpupgrade" | "xhttp") {
             *ws_host = sni.clone();
         }
         let alpn = field(&["alpn"], "alpn");
@@ -1256,6 +1294,27 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
             stream(&mut o, &host.clone(), &mut ws_host, default_sec, true)?;
             let transport = o.get("transport").map(|v| v.as_str())
                 .unwrap_or("tcp").to_string();
+            if transport == "xhttp" {
+                let mode = o.get("extra")
+                    .and_then(|e| e.get("mode"))
+                    .map(|v| v.as_str().trim().to_string())
+                    .unwrap_or_default();
+                if !mode.is_empty() && !matches!(mode.as_str(),
+                    "auto" | "packet-up" | "stream-up" | "stream-one") {
+                    return Err(err(
+                        "xhttp mode must be \
+                         auto|packet-up|stream-up|stream-one"));
+                }
+                let xextra = o.get("extra")
+                    .and_then(|e| e.get("extra"))
+                    .map(|v| v.as_str().trim().to_string())
+                    .unwrap_or_default();
+                if !xextra.is_empty()
+                    && !matches!(parse_json(&xextra), Ok(J::Obj(_))) {
+                    return Err(err(
+                        "xhttp extra must be a JSON object"));
+                }
+            }
             let security = o.get("security").map(|v| v.as_str())
                 .unwrap_or("none").to_string();
             if ty == "trojan" {
@@ -1288,10 +1347,35 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
                 }
                 o.set("flow", J::s(&flow));
                 let encryption = field(&["encryption"], "encryption");
+                // Xray VLESS encryption (mlkem768x25519plus...)
+                // runs via the Xray helper (crate::xray); sing-box
+                // only ever sees its loopback SOCKS. Validate the
+                // shape without echoing key material.
                 if !encryption.is_empty() && encryption != "none" {
-                    return Err(err(
-                        "vless encryption other than none is not \
-                         supported by sing-box — outbound skipped"));
+                    let scheme = encryption.split('.').next()
+                        .unwrap_or("");
+                    if scheme != "mlkem768x25519plus"
+                        || encryption.len() > 8192
+                        || !encryption.chars().all(|c|
+                            c.is_ascii_alphanumeric()
+                            || matches!(c, '.' | '-' | '_')) {
+                        return Err(err(
+                            "vless encryption must be none or an \
+                             mlkem768x25519plus.<native|xorpub|\
+                             random>.<0rtt|1rtt>... value from the \
+                             server link/config"));
+                    }
+                    let parts: Vec<&str> =
+                        encryption.split('.').collect();
+                    if parts.len() < 4
+                        || !matches!(parts[1],
+                            "native" | "xorpub" | "random")
+                        || !matches!(parts[2], "0rtt" | "1rtt") {
+                        return Err(err(
+                            "vless encryption must be \
+                             mlkem768x25519plus.<native|xorpub|\
+                             random>.<0rtt|1rtt>[.padding].<key>"));
+                    }
                 }
                 o.set("encryption", J::s(&encryption));
                 let pe = field(&["packet_encoding", "packetEncoding"],
@@ -1658,6 +1742,67 @@ pub fn spawn_awg_ensure(root: &Path, o: &J) -> bool {
  Ok(msg) => panel_log::info(&root_buf, "awg",
                 &format!("outbound '{name2}': {msg}")),
  Err(e) => panel_log::error(&root_buf, "awg",
+                &format!("outbound '{name2}': {e}")),
+        }
+ if crate::sandbox::enabled() {
+ let _ = crate::sandbox::sync(&root_buf);
+        }
+    });
+ true
+}
+
+/// Background ensure+health for one Xray-helper outbound
+/// (VLESS encryption / xhttp). Unhealthy (fail-closed) until
+/// the helper proves egress with a real SOCKS CONNECT.
+pub fn spawn_xray_ensure(root: &Path, o: &J) -> bool {
+ let id = o.get("id").map(|v| v.as_str()).unwrap_or("").to_string();
+ let key = format!("xray:{id}");
+    {
+ let mut inflight = ENSURE_INFLIGHT.lock().unwrap();
+ if inflight.contains(&key) { return false; }
+ inflight.push(key.clone());
+    }
+ let root_buf = root.to_path_buf();
+ let outbound = o.clone();
+ let name2 = o.get("name").map(|v| v.as_str()).unwrap_or("").to_string();
+ std::thread::spawn(move || {
+ let result = crate::xray::ensure_outbound(&root_buf, &outbound);
+        {
+ let _guard = OP_LOCK.lock().unwrap();
+ let mut state = load(&root_buf);
+ let mut outs = list(&state);
+ if let Some(cur) = outs.iter_mut().find(|x|
+ x.get("id").map(|v| v.as_str()) == Some(id.as_str())) {
+ let same = cur.get("enabled").map(|v| v.as_bool()).unwrap_or(false)
+                    && crate::xray::needs_xray(cur)
+                    && crate::xray::helper_config(cur).render()
+                       == crate::xray::helper_config(&outbound).render();
+ if same {
+ match &result {
+ Ok(msg) => {
+ cur.set("healthy", J::Bool(true));
+ cur.set("last_error", J::s(msg));
+                        }
+ Err(e) => {
+ cur.set("healthy", J::Bool(false));
+ cur.set("last_error", J::s(e));
+                        }
+                    }
+ state.set("outbounds", J::Arr(outs));
+ save(&root_buf, &state);
+                }
+            }
+ let mut bo = ENSURE_BACKOFF.lock().unwrap();
+ bo.retain(|(i, _, _)| i != &key);
+ if result.is_err() {
+ bo.push((key.clone(), now_s(), 1));
+            }
+        }
+ ENSURE_INFLIGHT.lock().unwrap().retain(|i| i != &key);
+ match &result {
+ Ok(msg) => panel_log::info(&root_buf, "xray",
+                &format!("outbound '{name2}': {msg}")),
+ Err(e) => panel_log::error(&root_buf, "xray",
                 &format!("outbound '{name2}': {e}")),
         }
  if crate::sandbox::enabled() {
@@ -2102,6 +2247,7 @@ pub fn autostart_services(root: &Path, force: bool) {
  let mut changed = false;
  let mut to_spawn: Vec<J> = Vec::new();
  let mut to_spawn_awg: Vec<J> = Vec::new();
+ let mut to_spawn_xray: Vec<J> = Vec::new();
  for o in outs.iter_mut() {
  let ty = o.get("type").map(|v| v.as_str()).unwrap_or("").to_string();
  if matches!(ty.as_str(), "warp" | "wireguard" | "firefox")
@@ -2136,6 +2282,36 @@ pub fn autostart_services(root: &Path, force: bool) {
             "autostart: ensuring AWG helpers for '{}' (running={any_running})",
  o.get("name").map(|v| v.as_str()).unwrap_or(&id)));
  to_spawn_awg.push(o.clone());
+ continue;
+    }
+ if crate::xray::needs_xray(o)
+        && o.get("enabled").map(|v| v.as_bool()).unwrap_or(false) {
+        // Xray helpers: always-on while enabled, same backoff;
+        // unhealthy/bootstrapping until egress is proven.
+ let id = o.get("id").map(|v| v.as_str()).unwrap_or("").to_string();
+ let key = format!("xray:{id}");
+ let running = crate::xray::running(root,
+            &crate::xray::instance_name(&id));
+ let healthy = o.get("healthy").map(|v| v.as_bool()).unwrap_or(false);
+ if running && healthy && !force { continue; }
+ if ENSURE_INFLIGHT.lock().unwrap().contains(&key) { continue; }
+ if !force {
+ let bo = ENSURE_BACKOFF.lock().unwrap();
+ if let Some((_, last, fails)) = bo.iter().find(|(i, _, _)| i == &key) {
+ let wait = (60u64 << (*fails).min(4)).min(600);
+ if now.saturating_sub(*last) < wait { continue; }
+            }
+        }
+ if !running || !healthy {
+ o.set("healthy", J::Bool(false));
+ o.set("last_error", J::s(
+                "Xray helper bootstrapping\u{2026} (autostart)"));
+ changed = true;
+        }
+ panel_log::info(root, "xray", &format!(
+            "autostart: ensuring Xray helper for '{}' (running={running})",
+ o.get("name").map(|v| v.as_str()).unwrap_or(&id)));
+ to_spawn_xray.push(o.clone());
  continue;
     }
  if !matches!(ty.as_str(), "tor" | "psiphon") { continue; }
@@ -2176,6 +2352,7 @@ pub fn autostart_services(root: &Path, force: bool) {
  drop(_guard);
  for o in &to_spawn { spawn_ensure(root, o); }
  for o in &to_spawn_awg { spawn_awg_ensure(root, o); }
+ for o in &to_spawn_xray { spawn_xray_ensure(root, o); }
 }
 
 /// Refresh health after create/edit: probe TCP exits, mark
@@ -2264,6 +2441,15 @@ fn refresh_health(root: &Path, o: &mut J) {
  o.set("healthy", J::Bool(true));
  o.set("last_error", J::s(
                 "not exit-tested yet; run Test to verify UDP egress"));
+        }
+        _ if crate::xray::needs_xray(o) => {
+            // Encryption/xhttp: a bare TCP probe proves nothing
+            // about the helper path. Fail-closed until the Xray
+            // helper proves egress (Test waits for a verdict).
+ o.set("healthy", J::Bool(false));
+ o.set("last_error", J::s(
+                "Xray helper bootstrapping\u{2026} (Test waits for a verdict)"));
+ spawn_xray_ensure(root, o);
         }
         _ => {
  let host = o.get("host").map(|v| v.as_str()).unwrap_or("").to_string();
@@ -2376,6 +2562,15 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
                             .map(|v| v.as_bool()).unwrap_or(false)) {
  crate::awg::stop_outbound(root, &old);
                 }
+ if crate::xray::needs_xray(&old)
+                    && (!crate::xray::needs_xray(&outs[idx])
+                        || !outs[idx].get("enabled")
+                            .map(|v| v.as_bool()).unwrap_or(false)
+                        || crate::xray::helper_config(&old).render()
+                           != crate::xray::helper_config(&outs[idx])
+                               .render()) {
+ crate::xray::stop_outbound(root, &old);
+                }
  if sleep_after_minutes(&outs[idx]) == 0 && is_sleeping(&outs[idx]) {
                 // Always-on pin: wake now.
  outs[idx].set("sleep_state", J::s("awake"));
@@ -2409,6 +2604,9 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
  if crate::sandbox::outbound_has_awg(&victim) {
  crate::awg::stop_outbound(root, &victim);
                 }
+ if crate::xray::needs_xray(&victim) {
+ crate::xray::stop_outbound(root, &victim);
+                }
             }
  outs.retain(|o| o.get("id").map(|v| v.as_str()) != Some(id));
  if outs.len() == before { return Err((404, "no such outbound id".into())); }
@@ -2431,6 +2629,12 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
  state.set("outbounds", J::Arr(outs.clone()));
  save(root, &state);
  if en { refresh_health(root, &mut outs[idx]); }
+ else if crate::xray::needs_xray(&outs[idx]) {
+ let victim = outs[idx].clone();
+ crate::xray::stop_outbound(root, &victim);
+ outs[idx].set("healthy", J::Bool(false));
+ outs[idx].set("last_error", J::s("disabled"));
+            }
  else if crate::sandbox::outbound_has_awg(&outs[idx]) {
  let victim = outs[idx].clone();
  crate::awg::stop_outbound(root, &victim);
@@ -2570,6 +2774,19 @@ pub fn test_one(root: &Path, id: &str) -> Result<String, (u16, String)> {
  state.set("outbounds", J::Arr(outs));
  save(root, &state);
  panel_log::error(root, &ty, &format!("test '{name}': {e}"));
+ return Err((502, e));
+        }
+    }
+    // Xray helper (encryption/xhttp): must prove egress before
+    // any verdict; failure is the test failure, fail-closed.
+ if crate::xray::needs_xray(&outs[idx]) {
+ if let Err(e) = crate::xray::ensure_outbound(root, &outs[idx]) {
+ outs[idx].set("healthy", J::Bool(false));
+ outs[idx].set("last_error", J::s(&e));
+ outs[idx].set("last_test_at", J::Num(now_s() as f64));
+ state.set("outbounds", J::Arr(outs));
+ save(root, &state);
+ panel_log::error(root, "xray", &format!("test '{name}': {e}"));
  return Err((502, e));
         }
     }
@@ -3123,7 +3340,9 @@ pub fn import_text(root: &Path, body: &J)
         for o in outs.iter_mut() {
             let nm = o.get("name").map(|v| v.as_str()).unwrap_or("");
             if imported.iter().any(|i| i == nm)
-                && o.get("healthy").is_none() {
+                && (o.get("healthy").is_none()
+                    || crate::xray::needs_xray(o)
+                    || crate::sandbox::outbound_has_awg(o)) {
                 refresh_health(root, o);
                 changed = true;
             }
@@ -3214,15 +3433,24 @@ pub fn import_backup(root: &Path, body: &J)
     if dry {
         return Ok(report(&plan, false, &[]));
     }
-    // Stop tor/psiphon instances that replace removes.
+    // Stop helper instances that replace removes.
     if mode == "replace" {
         let old = list(&load(root));
         for o in &old {
+            if find(&plan.outs,
+                    o.get("id").map(|v| v.as_str()).unwrap_or(""))
+                .is_some() {
+                continue;
+            }
             if matches!(o.get("type").map(|v| v.as_str()),
-                        Some("tor") | Some("psiphon"))
-                && find(&plan.outs,
-                    o.get("id").map(|v| v.as_str()).unwrap_or("")).is_none() {
+                        Some("tor") | Some("psiphon")) {
                 crate::exitsvc::stop_outbound(root, o);
+            }
+            if crate::sandbox::outbound_has_awg(o) {
+                crate::awg::stop_outbound(root, o);
+            }
+            if crate::xray::needs_xray(o) {
+                crate::xray::stop_outbound(root, o);
             }
         }
     }
@@ -4780,10 +5008,14 @@ mod tests {
                    Some("tr.example.com"));
         assert_eq!(tr.get("ws_host").map(|v| v.as_str()),
                    Some("front.example.com"));
-        // Unsupported feature errors, never silently dropped.
+        // Malformed encryption errors, never silently dropped,
+        // and never echoes the value back.
         let bad = format!(
             r#"{{"name":"Bad Enc","type":"vless","server":"example.com","port":443,"uuid":"{uuid}","security":"tls","encryption":"mlkem768x25519plus.native.0rtt"}}"#);
-        assert!(api(&root, "POST", "/api/outbounds", &bad).is_err());
+        let e = api(&root, "POST", "/api/outbounds", &bad)
+            .unwrap_err().1;
+        assert!(e.contains("mlkem768x25519plus"), "{e}");
+        assert!(!e.contains(uuid), "uuid echoed: {e}");
     }
 
     #[test]
@@ -4808,5 +5040,61 @@ mod tests {
             assert_eq!(gen.get("server").map(|v| v.as_str()),
                        Some("example.com"));
         }
+    }
+
+    #[test]
+    fn vless_encryption_and_xhttp_validate_and_generate() {
+        let uuid = "11111111-2222-3333-4444-555555555555";
+        let enc = "mlkem768x25519plus.native.0rtt.\
+                   g8ODLDXWUOCRIkaHqpMzxl9R45ednoPjOefE1zNOIiQ";
+        // Encryption link record creates (validate) and sing-box
+        // generation points at the authenticated helper SOCKS.
+        let body = format!(
+            r#"{{"name":"ENC","type":"vless","server":"example.com","port":443,"uuid":"{uuid}","security":"tls","sni":"example.com","transport":"tcp","encryption":"{enc}"}}"#);
+        let o = validate(&parse_json(&body).unwrap(), None)
+            .expect("encryption outbound validates");
+        assert_eq!(o.get("encryption").map(|v| v.as_str()), Some(enc));
+        assert!(crate::xray::needs_xray(&o));
+        let gen = crate::sandbox::outbound_json(&o).unwrap();
+        assert_eq!(gen.get("type").map(|v| v.as_str()), Some("socks"));
+        assert_eq!(gen.get("server").map(|v| v.as_str()),
+                   Some("127.0.0.1"));
+        assert!(gen.get("username").map(|v| v.as_str())
+            .unwrap_or("").starts_with("gg-"));
+        assert!(!gen.get("password").map(|v| v.as_str())
+            .unwrap_or("").is_empty());
+        // XHTTP (splithttp alias) validates + helper-routes.
+        let body = format!(
+            r#"{{"name":"XH","type":"vless","server":"example.com","port":443,"uuid":"{uuid}","security":"tls","sni":"example.com","transport":"splithttp","path":"/xh","host":"cdn.example.com","extra":{{"mode":"stream-up"}}}}"#);
+        let o = validate(&parse_json(&body).unwrap(), None)
+            .expect("xhttp outbound validates");
+        assert_eq!(o.get("transport").map(|v| v.as_str()),
+                   Some("xhttp"));
+        assert_eq!(o.get("ws_host").map(|v| v.as_str()),
+                   Some("cdn.example.com"));
+        assert!(crate::xray::needs_xray(&o));
+        let gen = crate::sandbox::outbound_json(&o).unwrap();
+        assert_eq!(gen.get("type").map(|v| v.as_str()), Some("socks"));
+        // Bad xhttp mode / extra rejected without echoing secrets.
+        let body = format!(
+            r#"{{"name":"XH2","type":"vless","server":"example.com","port":443,"uuid":"{uuid}","security":"tls","transport":"xhttp","extra":{{"mode":"bogus"}}}}"#);
+        let e = validate(&parse_json(&body).unwrap(), None)
+            .unwrap_err().1;
+        assert!(e.contains("xhttp mode"), "{e}");
+        assert!(!e.contains(uuid), "uuid echoed: {e}");
+        // Unknown encryption scheme rejected, value not echoed.
+        let body = format!(
+            r#"{{"name":"ENC2","type":"vless","server":"example.com","port":443,"uuid":"{uuid}","security":"tls","encryption":"secret-scheme-value"}}"#);
+        let e = validate(&parse_json(&body).unwrap(), None)
+            .unwrap_err().1;
+        assert!(!e.contains("secret-scheme-value"), "{e}");
+        assert!(!e.contains(uuid), "uuid echoed: {e}");
+        // Plain vless stays native sing-box.
+        let body = format!(
+            r#"{{"name":"VL","type":"vless","server":"example.com","port":443,"uuid":"{uuid}","security":"tls","sni":"example.com","transport":"tcp","encryption":"none"}}"#);
+        let o = validate(&parse_json(&body).unwrap(), None).unwrap();
+        assert!(!crate::xray::needs_xray(&o));
+        let gen = crate::sandbox::outbound_json(&o).unwrap();
+        assert_eq!(gen.get("type").map(|v| v.as_str()), Some("vless"));
     }
 }

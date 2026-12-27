@@ -681,6 +681,14 @@ pub fn outbound_parts(o: &J) -> Result<Vec<J>, String> {
 pub fn outbound_json(o: &J) -> Result<J, String> {
  let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
  let tag = outbounds::tag(o);
+ // VLESS encryption / xhttp: sing-box cannot run these; route
+ // via the Xray helper's authenticated loopback SOCKS (TCP +
+ // UDP ASSOCIATE). Helper down = refused = fail-closed.
+ if crate::xray::needs_xray(o) {
+ let (user, pass) = crate::xray::socks_auth(o);
+ return Ok(proxy_outbound("socks", &tag, "127.0.0.1",
+ crate::xray::helper_port(o) as f64, &user, &pass));
+    }
  match ty {
         "direct" => Ok(obj(vec![("type", J::s("direct")), ("tag", J::s("direct"))])),
         "warp" | "wireguard" => {
@@ -1545,6 +1553,7 @@ fn sync_locked_force(root: &Path, force_restart: bool) -> Result<Outcome, String
  let ob_state = outbounds::load(root);
  crate::exitsvc::cleanup_orphans(root, &outbounds::list(&ob_state));
  crate::awg::cleanup_orphans(root, &outbounds::list(&ob_state));
+ crate::xray::cleanup_orphans(root, &outbounds::list(&ob_state));
  let route_rules = outbounds::load_rules(root);
  for rule in &route_rules {
  if !rule.get("enabled").map(|v| v.as_bool()).unwrap_or(false) {

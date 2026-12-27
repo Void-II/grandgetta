@@ -12,10 +12,12 @@
 //! and the proxy host for socks/http. Unknown link query params
 //! are kept in `extra` and re-exported; params that change how
 //! the connection works but cannot be represented (ss plugin, hy2
-//! port hopping, xhttp transport, TCP header camouflage,
+//! port hopping, kcp/quic/h2 transports, TCP header camouflage,
 //! dialerProxy/detour chaining) are explicit skip reasons, never
-//! silently dropped. Errors name the field/scheme only — secret
-//! values are never echoed.
+//! silently dropped. VLESS encryption != none and xhttp transport
+//! import fine: they run via the Xray helper (crate::xray).
+//! Errors name the field/scheme only — secret values are never
+//! echoed.
 
 use crate::helpers::{obj, parse_json, percent_encode, J};
 
@@ -191,14 +193,19 @@ impl Q {
 fn check_transport(scheme: &str, raw: &str) -> Result<String, String> {
     let t = if raw.is_empty() { "tcp" } else { raw }
         .to_ascii_lowercase();
-    let t = if t == "websocket" { "ws".to_string() } else { t };
-    if ["tcp", "ws", "grpc", "httpupgrade"].contains(&t.as_str()) {
+    let t = match t.as_str() {
+        "websocket" => "ws".to_string(),
+        "splithttp" => "xhttp".to_string(),
+        _ => t,
+    };
+    if ["tcp", "ws", "grpc", "httpupgrade", "xhttp"]
+        .contains(&t.as_str()) {
         Ok(t)
     } else {
         Err(format!(
             "unsupported transport \"{t}\" in {scheme} link \
-             (tcp/ws/grpc/httpupgrade only; \
-             xhttp/splithttp/kcp/quic/h2 are not imported)"))
+             (tcp/ws/grpc/httpupgrade/xhttp only; \
+             kcp/quic/h2 are not imported)"))
     }
 }
 
@@ -245,7 +252,10 @@ fn stream_fields(scheme: &str, q: &mut Q, default_security: &str)
         &q.take(&["sid", "shortId", "short_id"]));
     set_str(&mut r, "alpn", &q.take(&["alpn"]));
     set_str(&mut r, "pin_sha256",
-        &q.take(&["pinSHA256", "pin_sha256", "pinnedPeerCertSha256"]));
+        &q.take(&["pinSHA256", "pin_sha256", "pinnedPeerCertSha256",
+                   "pcs"]));
+    let vcn = q.take(&["vcn", "verifyPeerCertByName"]);
+    if !vcn.is_empty() { extra_set(&mut r, "vcn", &vcn); }
     if let Some(b) = bool_val(&q.take(
         &["allowInsecure", "allow_insecure", "insecure"])) {
         r.set("allow_insecure", J::Bool(b));
@@ -259,6 +269,14 @@ fn stream_fields(scheme: &str, q: &mut Q, default_security: &str)
             set_str(&mut r, "service_name",
                 &q.take(&["serviceName", "service_name", "path"]));
             set_str(&mut r, "host", &q.take(&["host"]));
+        }
+        "xhttp" => {
+            set_str(&mut r, "path", &q.take(&["path"]));
+            set_str(&mut r, "host", &q.take(&["host"]));
+            let mode = q.take(&["mode"]);
+            if !mode.is_empty() { extra_set(&mut r, "mode", &mode); }
+            let extra = q.take(&["extra"]);
+            if !extra.is_empty() { extra_set(&mut r, "extra", &extra); }
         }
         _ => {
             let p = q.take(&["path"]);
@@ -393,6 +411,10 @@ fn parse_vmess(p: &Parts, raw_link: &str) -> Result<J, String> {
         }
         "grpc" => {
             set_str(&mut r, "service_name", &jstr(&j, "path"));
+            set_str(&mut r, "host", &jstr(&j, "host"));
+        }
+        "xhttp" => {
+            set_str(&mut r, "path", &jstr(&j, "path"));
             set_str(&mut r, "host", &jstr(&j, "host"));
         }
         _ => {}
@@ -880,6 +902,16 @@ fn stream_pairs(r: &J, flow: bool, encryption: bool)
                 pairs.push(("host".into(), g(r, "host").into()));
             }
         }
+        // xhttp mode/extra/vcn ride in `extra` and re-export via
+        // extra_pairs; host/path are record fields.
+        "xhttp" => {
+            if !g(r, "host").is_empty() {
+                pairs.push(("host".into(), g(r, "host").into()));
+            }
+            if !g(r, "path").is_empty() {
+                pairs.push(("path".into(), g(r, "path").into()));
+            }
+        }
         _ => {}
     }
     if !g(r, "alpn").is_empty() {
@@ -1230,8 +1262,9 @@ fn xray_stream_fields(raw: &J) -> Result<J, String> {
     let net = { let n = s_of(ss.get("network")).to_ascii_lowercase();
         if n.is_empty() { "tcp".to_string() } else { n } };
     let transport = check_transport("xray", &net).map_err(|_| format!(
-        "unsupported Xray transport \"{net}\" (tcp/ws/grpc/httpupgrade \
-         only; xhttp/splithttp/kcp/quic/h2 are not imported)"))?;
+        "unsupported Xray transport \"{net}\" \
+         (tcp/ws/grpc/httpupgrade/xhttp only; kcp/quic/h2 are \
+         not imported)"))?;
     let header = s_of(ss.get("tcpSettings")
         .and_then(|o| o.get("header"))
         .and_then(|o| o.get("type"))).to_ascii_lowercase();
@@ -1265,7 +1298,11 @@ fn xray_stream_fields(raw: &J) -> Result<J, String> {
     }
     let pin = arr_of(tls_s.get("pinnedPeerCertSha256"))
         .into_iter().next().unwrap_or_default();
-    set_str(&mut f, "pin_sha256", &pin);
+    // pinnedPeerCertSha256 may be a comma-separated hex list.
+    set_str(&mut f, "pin_sha256",
+            pin.split(',').next().unwrap_or("").trim());
+    let vcn = s_of(tls_s.get("verifyPeerCertByName"));
+    if !vcn.is_empty() { extra_set(&mut f, "vcn", &vcn); }
     if sec == "reality" {
         set_str(&mut f, "public_key", &s_of(real_s.get("publicKey")));
         set_str(&mut f, "short_id", &s_of(real_s.get("shortId")));
@@ -1298,6 +1335,27 @@ fn xray_stream_fields(raw: &J) -> Result<J, String> {
             set_str(&mut f, "service_name", &s_of(gr.get("serviceName")));
             if gr.get("multiMode").map(|v| v.as_bool()).unwrap_or(false) {
                 extra_set(&mut f, "mode", "multi");
+            }
+        }
+        "xhttp" => {
+            let xh = ss.get("xhttpSettings").cloned()
+                .unwrap_or_else(|| obj(vec![]));
+            set_str(&mut f, "path", &s_of(xh.get("path")));
+            set_str(&mut f, "host", &s_of(xh.get("host")));
+            let mode = s_of(xh.get("mode"));
+            if !mode.is_empty() { extra_set(&mut f, "mode", &mode); }
+            // Remainder (padding/xmux/downloadSettings/...) is
+            // preserved verbatim as the link-style extra JSON;
+            // the Xray helper merges it back into xhttpSettings.
+            if let J::Obj(m) = &xh {
+                let rest: Vec<(String, J)> = m.iter()
+                    .filter(|(k, _)| !["host", "path", "mode"]
+                        .contains(&k.as_str()))
+                    .cloned().collect();
+                if !rest.is_empty() {
+                    extra_set(&mut f, "extra",
+                              &J::Obj(rest).render());
+                }
             }
         }
         _ => {}
@@ -2152,7 +2210,8 @@ mod tests {
                   "service_name", "host", "alpn", "allow_insecure",
                   "pin_sha256", "obfs", "obfs_password", "up_mbps",
                   "down_mbps", "congestion_control", "udp_relay_mode",
-                  "disable_sni", "reduce_rtt", "packet_encoding"] {
+                  "disable_sni", "reduce_rtt", "packet_encoding",
+                  "encryption"] {
             let a = r1.get(k).map(|v| v.render());
             let b = r2.get(k).map(|v| v.render());
             // Defaults may materialize on export (e.g. security).
@@ -2233,8 +2292,8 @@ mod tests {
     #[test]
     fn skipped_with_reasons_never_echo_secrets() {
         for (link, needle) in [
-            (format!("vless://{UUID}@example.com:443?security=tls&type=xhttp&path=/x#X"),
-             "xhttp"),
+            (format!("vless://{UUID}@example.com:443?security=tls&type=kcp#X"),
+             "kcp"),
             ("ss://aes-256-gcm:test-pass-123@example.com:8388?plugin=v2ray-plugin#P".into(),
              "plugin"),
             ("hysteria2://test-pass-123@example.com:443,8443#H".into(),
@@ -2302,7 +2361,9 @@ mod tests {
             "{}: {}", g(s, "name"), g(s, "reason"))).collect();
         let joined = reasons.join(" | ");
         assert!(joined.contains("blackhole"), "{joined}");
-        assert!(joined.contains("xhttp"), "{joined}");
+        // xhttp imports now (Xray helper), it is not skipped.
+        assert!(records.iter().any(|r|
+            g(r, "transport") == "xhttp"), "{records:?}");
         assert!(joined.contains("routing"), "{joined}");
         assert!(joined.contains("balancer"), "{joined}");
         assert!(!joined.contains("test-pass-123"), "secret echoed");
@@ -2332,5 +2393,90 @@ mod tests {
             .collect::<Vec<_>>().join(" | ");
         assert!(joined.contains("selector"), "{joined}");
         assert!(joined.contains("dns"), "{joined}");
+    }
+
+    const ENC: &str =
+        "mlkem768x25519plus.native.0rtt.g8ODLDXWUOCRIkaHqpMzxl9R45ednoPjOefE1zNOIiQ";
+
+    #[test]
+    fn vless_encryption_link_roundtrip() {
+        let (r, _, out) = roundtrip(&format!(
+            "vless://{UUID}@example.com:443?encryption={ENC}&security=tls&sni=example.com&type=tcp#ENC"));
+        assert_eq!(g(&r, "encryption"), ENC);
+        assert!(out.contains(&format!("encryption={ENC}")),
+                "encryption verbatim in export: {out}");
+        // Reality + encryption + vision shape.
+        let (r, _, _) = roundtrip(&format!(
+            "vless://{UUID}@example.com:443?encryption={ENC}&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk={PBK}&sid=ab12&type=tcp#ENC-R"));
+        assert_eq!(g(&r, "encryption"), ENC);
+    }
+
+    #[test]
+    fn xhttp_link_roundtrip() {
+        let extra = "%7B%22xPaddingBytes%22%3A%22100-1000%22%7D";
+        let (r, r2, out) = roundtrip(&format!(
+            "vless://{UUID}@example.com:443?encryption={ENC}&security=tls&sni=example.com&type=xhttp&path=%2Fxh&host=cdn.example.com&mode=stream-up&extra={extra}#XH"));
+        assert_eq!(g(&r, "transport"), "xhttp");
+        assert_eq!(g(&r, "path"), "/xh");
+        assert_eq!(g(&r, "host"), "cdn.example.com");
+        assert_eq!(g(&r, "encryption"), ENC);
+        let mode = |x: &J| x.get("extra")
+            .and_then(|e| e.get("mode"))
+            .map(|v| v.as_str().to_string()).unwrap_or_default();
+        assert_eq!(mode(&r), "stream-up");
+        assert_eq!(mode(&r2), "stream-up", "mode roundtrips: {out}");
+        let xextra = |x: &J| x.get("extra")
+            .and_then(|e| e.get("extra"))
+            .map(|v| v.as_str().to_string()).unwrap_or_default();
+        assert!(xextra(&r).contains("xPaddingBytes"));
+        assert!(xextra(&r2).contains("xPaddingBytes"),
+                "extra roundtrips: {out}");
+        // splithttp alias normalizes to xhttp.
+        let r = parse_share_link(&format!(
+            "vless://{UUID}@example.com:443?security=tls&type=splithttp&path=%2Fsp#SP"))
+            .unwrap();
+        assert_eq!(g(&r, "transport"), "xhttp");
+        // vmess/trojan xhttp too.
+        roundtrip(&format!(
+            "vmess://{UUID}@example.com:443?security=tls&type=xhttp&path=%2Fxh&mode=packet-up#VMXH"));
+        roundtrip(
+            "trojan://test-pass-123@example.com:443?security=tls&type=xhttp&path=%2Fxh#TRXH");
+    }
+
+    #[test]
+    fn xray_json_encryption_and_xhttp_import() {
+        // Flat settings (new Xray) + encryption + xhttpSettings
+        // remainder preserved; vnext shape also accepted.
+        let cfg = format!(r#"{{
+          "outbounds": [
+            {{"tag":"enc-flat","protocol":"vless",
+              "settings":{{"address":"example.com","port":443,
+                "id":"{UUID}","encryption":"{ENC}"}},
+              "streamSettings":{{"network":"xhttp","security":"tls",
+                "tlsSettings":{{"serverName":"example.com",
+                  "pinnedPeerCertSha256":"{}",
+                  "verifyPeerCertByName":"example.com"}},
+                "xhttpSettings":{{"host":"cdn.example.com",
+                  "path":"/xh","mode":"stream-up",
+                  "xPaddingBytes":"100-1000"}}}}}},
+            {{"tag":"enc-vnext","protocol":"vless",
+              "settings":{{"vnext":[{{"address":"example.org",
+                "port":8443,"users":[{{"id":"{UUID}",
+                "encryption":"{ENC}"}}]}}]}},
+              "streamSettings":{{"network":"tcp","security":"none"}}}}
+          ]}}"#, "a".repeat(64));
+        let (records, skipped) = parse_import_text(&cfg).unwrap();
+        assert_eq!(records.len(), 2, "{records:?} skipped {skipped:?}");
+        assert!(records.iter().all(|r| g(r, "encryption") == ENC));
+        let xh = records.iter()
+            .find(|r| g(r, "transport") == "xhttp").unwrap();
+        assert_eq!(g(xh, "path"), "/xh");
+        assert_eq!(g(xh, "host"), "cdn.example.com");
+        assert_eq!(g(xh, "pin_sha256"), "a".repeat(64));
+        let extra = xh.get("extra").unwrap();
+        assert_eq!(extra.get("mode").unwrap().as_str(), "stream-up");
+        assert_eq!(extra.get("vcn").unwrap().as_str(), "example.com");
+        assert!(extra.get("extra").unwrap().as_str()
+            .contains("xPaddingBytes"));
     }
 }

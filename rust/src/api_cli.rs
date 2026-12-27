@@ -53,7 +53,8 @@ outbounds create --name N --type direct|socks|http|warp|tor|psiphon|firefox|wire
           [--region DE] [--wg-config-file F | --wg-config '<conf|awg://|wg:// link>']
           [--sleep-after-minutes M] [--enabled true|false]
           vless/vmess/trojan: --server H --port P --uuid U|--password PW
-          [--security none|tls|reality] [--transport tcp|ws|grpc|httpupgrade]
+          [--security none|tls|reality] [--transport tcp|ws|grpc|httpupgrade|xhttp]
+          [--encryption none|mlkem768x25519plus...] (vless; xhttp/encryption run via Xray helper)
           [--flow xtls-rprx-vision] [--sni H] [--fingerprint chrome]
           [--public-key PBK] [--short-id SID] [--path /ws]
           [--service-name S] [--ws-host H] [--alpn h2,http/1.1]

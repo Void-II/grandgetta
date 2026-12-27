@@ -78,6 +78,9 @@ fn known_names(root: &Path) -> Vec<String> {
                 v.push(crate::awg::instance_name(id, i));
             }
         }
+        if crate::xray::needs_xray(&o) {
+            v.push(crate::xray::instance_name(id));
+        }
     }
     v
 }
@@ -116,6 +119,11 @@ pub fn classify(cmdline: &str, base: &Path) -> Option<&'static str> {
     if cmdline.contains("wireproxy-awg")
         && cmdline.contains(&format!("{b}/etc/awg-")) {
         return Some("awg");
+    }
+    if cmdline.contains("xray")
+        && cmdline.contains(" run ")
+        && cmdline.contains(&format!("{b}/etc/xray-")) {
+        return Some("xray");
     }
     if cmdline.contains("psiphon-tunnel-core")
         && cmdline.contains(&format!("{b}/etc/psiphon")) {
@@ -528,6 +536,33 @@ pub fn status(root: &Path) -> J {
             ]));
         }
     }
+    for o in crate::outbounds::list(&crate::outbounds::load(root)) {
+        if !crate::xray::needs_xray(&o) { continue; }
+        let id = o.get("id").map(|v| v.as_str()).unwrap_or("");
+        let inst = crate::xray::instance_name(id);
+        let pid = pidfile_pid(root, &inst);
+        services.push(obj(vec![
+            ("id", J::s(&inst)),
+            ("name", J::s(o.get("name").map(|v| v.as_str()).unwrap_or(id))),
+            ("kind", J::s("xray")),
+            ("outbound_id", J::s(id)),
+            ("running", J::Bool(pid.is_some())),
+            ("pid", J::Num(pid.unwrap_or(0) as f64)),
+            ("port", J::Num(crate::xray::helper_port(&o) as f64)),
+            ("detail", J::s(&format!(
+                "Xray helper (Xray-core {}) SOCKS 127.0.0.1:{} · {} · {}",
+                crate::xray::XRAY_VERSION,
+                crate::xray::helper_port(&o),
+                if o.get("transport").map(|v| v.as_str()) == Some("xhttp")
+                    { "xhttp" } else { "vless encryption" },
+                if o.get("enabled").map(|v| v.as_bool()).unwrap_or(false)
+                    { "enabled" } else { "disabled" }))),
+            ("stopped_flag", J::Bool(is_stopped(root, &inst))),
+            ("controllable", J::Bool(true)),
+            ("metrics", pid.map(proc_metrics).unwrap_or(J::Null)),
+            ("data", J::Null),
+        ]));
+    }
     let totals = {
             let (mut cpu, mut ram, mut cpu_known) = (0.0f64, 0.0f64, false);
             for svc in &services {
@@ -605,7 +640,7 @@ fn start_all(root: &Path) -> (Vec<String>, Vec<String>) {
     }
     // Tor/Psiphon bootstrap in background (fail-closed meanwhile).
     crate::outbounds::autostart_services(root, true);
-    started.push("Tor/Psiphon/AWG autostart bootstrap kicked off".into());
+    started.push("Tor/Psiphon/AWG/Xray autostart bootstrap kicked off".into());
     (started, errors)
 }
 
@@ -699,6 +734,32 @@ pub fn action(root: &Path, body: &str) -> Result<String, (u16, String)> {
                     }
                 }
                 summary(&format!("{act} singbox"), vec![], started, errors, root)
+            } else if svc.starts_with("xray-") {
+                let outs = crate::outbounds::list(&crate::outbounds::load(root));
+                let Some(o) = outs.iter().find(|o| {
+                    crate::xray::needs_xray(o)
+                        && crate::xray::instance_name(
+                            o.get("id").map(|v| v.as_str()).unwrap_or(""))
+                            == svc
+                }) else {
+                    return Err((404, format!("unknown service '{svc}'")));
+                };
+                let mut started = vec![];
+                let errors = vec![];
+                if act != "start" {
+                    mark_stopped(root, svc);
+                    crate::xray::stop_service(root, svc);
+                    started.push(format!("{svc} stopped (self-heal suppressed)"));
+                }
+                if act != "stop" {
+                    clear_stopped(root, svc);
+                    if crate::outbounds::spawn_xray_ensure(root, o) {
+                        started.push(format!("{svc} bootstrap started"));
+                    } else {
+                        started.push(format!("{svc} bootstrap already in flight"));
+                    }
+                }
+                summary(&format!("{act} {svc}"), vec![], started, errors, root)
             } else if svc.starts_with("awg-") {
                 let outs = crate::outbounds::list(&crate::outbounds::load(root));
                 let Some(o) = outs.iter().find(|o| {
@@ -791,6 +852,35 @@ mod tests {
                    Some("tor"));
         assert_eq!(classify("tor -f /etc/tor/torrc", b), None);
         assert_eq!(classify("vim /root/.gak-panel/etc/sing-box.json", b), None);
+        assert_eq!(classify(
+            "/root/.gak-panel/bin/xray run -c /root/.gak-panel/etc/xray-enc1.json", b),
+            Some("xray"));
+        assert_eq!(classify(
+            "/usr/local/bin/xray run -c /etc/xray/config.json", b), None);
+    }
+
+    #[test]
+    fn xray_helper_service_row() {
+        let dir = std::env::temp_dir()
+            .join(format!("gg-svc-xray-{}", std::process::id()));
+        let root = dir.join("ui");
+        std::fs::create_dir_all(root.join("outbounds")).unwrap();
+        std::fs::write(root.join("outbounds/state.json"),
+            r#"{"version":2,"active_id":"direct","outbounds":[
+              {"id":"direct","name":"Direct","type":"direct","enabled":true},
+              {"id":"enc1","name":"ENC","type":"vless","enabled":true,
+               "host":"example.com","port":443,"transport":"tcp",
+               "encryption":"mlkem768x25519plus.native.0rtt.AAAA",
+               "xray_port":20299}]}"#).unwrap();
+        let st = status(&root);
+        let row = st.get("services").unwrap().as_arr().iter()
+            .find(|x| x.get("kind").map(|v| v.as_str()) == Some("xray"))
+            .expect("xray service row");
+        assert_eq!(row.get("id").unwrap().as_str(), "xray-enc1");
+        assert_eq!(row.get("port").unwrap().as_f64(), 20299.0);
+        assert!(row.get("detail").unwrap().as_str()
+            .contains("vless encryption"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

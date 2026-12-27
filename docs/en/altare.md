@@ -449,12 +449,34 @@ https/hysteria2/hy2/tuic/anytls/wg/awg`), base64 subscriptions, or
 Xray / sing-box JSON configs from the panel (Outbounds → Import
 share links / config) or `gak-api outbounds import --file F`.
 Import is append-only with a per-item report; unsupported features
-(xhttp/splithttp/kcp/quic/h2, ss plugin, hy2 port hopping,
-dialerProxy chaining, blackhole/selector/urltest/dns, routing and
-balancers) are skipped with explicit reasons, never silently
-dropped. Each linkable outbound has a Copy link button
-(`gak-api outbounds link <id>`); link → outbound → link preserves
-connection-critical fields and unknown link parameters.
+(kcp/quic/h2, ss plugin, hy2 port hopping, dialerProxy chaining,
+blackhole/selector/urltest/dns, routing and balancers) are skipped
+with explicit reasons, never silently dropped. Each linkable
+outbound has a Copy link button (`gak-api outbounds link <id>`);
+link → outbound → link preserves connection-critical fields and
+unknown link parameters.
+
+## VLESS encryption + XHTTP (v1.6.1)
+
+VLESS outbounds with Xray encryption (`encryption=mlkem768x25519plus...`,
+anything other than `none`) and XHTTP/SplitHTTP transport
+(vless/vmess/trojan, incl. `mode`/`extra`) import, create, and run.
+sing-box cannot do either, so each such outbound runs a managed
+**Xray-core helper** (pinned official release, SHA-256 verified on
+first-use download, amd64/arm64; an admin-placed `bin/xray` is used
+as-is; extracting the release zip needs `unzip`, or python3/busybox
+as fallback). The helper exposes an authenticated loopback SOCKS5
+(TCP + UDP) and sing-box routes through it — helper down or server
+down fails closed, never direct. It autostarts/self-heals, appears
+in Services, is included in nuclear stop/start and orphan cleanup,
+and Test proves egress through it. UDP rides SOCKS UDP ASSOCIATE
+into the outbound; if that path fails UDP is dropped, not leaked
+(Altare UDP egress itself is still unproven — same caveat as
+Hysteria2/TUIC). Note: Xray ≥ 26 removed `allowInsecure`, so an
+encryption/xhttp outbound with `allowInsecure=1` and no cert pin
+runs with verified TLS in the helper; give it `pinSHA256`/`pcs`
+for a self-signed server — the helper enforces that pin
+(`pinnedPeerCertSha256`), unlike the sing-box path.
 
 Hysteria2/TUIC need UDP egress from the sandbox (unproven on
 Altare until tested): they show "not exit-tested yet" and Test
