@@ -72,6 +72,12 @@ fn known_names(root: &Path) -> Vec<String> {
                     Some("tor") | Some("psiphon")) {
             v.push(crate::exitsvc::instance_name(&o));
         }
+        let id = o.get("id").map(|x| x.as_str()).unwrap_or("");
+        for (i, (_, cfg)) in crate::outbounds::profiles(&o).iter().enumerate() {
+            if crate::sandbox::wg_is_awg(cfg) {
+                v.push(crate::awg::instance_name(id, i));
+            }
+        }
     }
     v
 }
@@ -106,6 +112,10 @@ pub fn classify(cmdline: &str, base: &Path) -> Option<&'static str> {
     if cmdline.contains(&format!("{b}/bin/cloudflared"))
         && cmdline.contains(" tunnel ") {
         return Some("cloudflared");
+    }
+    if cmdline.contains("wireproxy-awg")
+        && cmdline.contains(&format!("{b}/etc/awg-")) {
+        return Some("awg");
     }
     if cmdline.contains("psiphon-tunnel-core")
         && cmdline.contains(&format!("{b}/etc/psiphon")) {
@@ -490,6 +500,34 @@ pub fn status(root: &Path) -> J {
             }),
         ]));
     }
+    for o in crate::outbounds::list(&crate::outbounds::load(root)) {
+        let id = o.get("id").map(|v| v.as_str()).unwrap_or("");
+        for (i, (pname, cfg)) in crate::outbounds::profiles(&o).iter().enumerate() {
+            if !crate::sandbox::wg_is_awg(cfg) { continue; }
+            let inst = crate::awg::instance_name(id, i);
+            let pid = pidfile_pid(root, &inst);
+            services.push(obj(vec![
+                ("id", J::s(&inst)),
+                ("name", J::s(&format!("{} · {}",
+                    o.get("name").map(|v| v.as_str()).unwrap_or(id), pname))),
+                ("kind", J::s("awg")),
+                ("outbound_id", J::s(id)),
+                ("running", J::Bool(pid.is_some())),
+                ("pid", J::Num(pid.unwrap_or(0) as f64)),
+                ("port", J::Num(crate::awg::profile_port(&o, i) as f64)),
+                ("detail", J::s(&format!(
+                    "AmneziaWG helper (wireproxy-awg {}) SOCKS 127.0.0.1:{} · {}",
+                    crate::awg::WIREPROXY_VERSION,
+                    crate::awg::profile_port(&o, i),
+                    if o.get("enabled").map(|v| v.as_bool()).unwrap_or(false)
+                        { "enabled" } else { "disabled" }))),
+                ("stopped_flag", J::Bool(is_stopped(root, &inst))),
+                ("controllable", J::Bool(true)),
+                ("metrics", pid.map(proc_metrics).unwrap_or(J::Null)),
+                ("data", J::Null),
+            ]));
+        }
+    }
     let totals = {
             let (mut cpu, mut ram, mut cpu_known) = (0.0f64, 0.0f64, false);
             for svc in &services {
@@ -567,7 +605,7 @@ fn start_all(root: &Path) -> (Vec<String>, Vec<String>) {
     }
     // Tor/Psiphon bootstrap in background (fail-closed meanwhile).
     crate::outbounds::autostart_services(root, true);
-    started.push("Tor/Psiphon autostart bootstrap kicked off".into());
+    started.push("Tor/Psiphon/AWG autostart bootstrap kicked off".into());
     (started, errors)
 }
 
@@ -661,6 +699,32 @@ pub fn action(root: &Path, body: &str) -> Result<String, (u16, String)> {
                     }
                 }
                 summary(&format!("{act} singbox"), vec![], started, errors, root)
+            } else if svc.starts_with("awg-") {
+                let outs = crate::outbounds::list(&crate::outbounds::load(root));
+                let Some(o) = outs.iter().find(|o| {
+                    let id = o.get("id").map(|v| v.as_str()).unwrap_or("");
+                    crate::outbounds::profiles(o).iter().enumerate()
+                        .any(|(i, (_, c))| crate::sandbox::wg_is_awg(c)
+                             && crate::awg::instance_name(id, i) == svc)
+                }) else {
+                    return Err((404, format!("unknown service '{svc}'")));
+                };
+                let mut started = vec![];
+                let errors = vec![];
+                if act != "start" {
+                    mark_stopped(root, svc);
+                    crate::awg::stop_service(root, svc);
+                    started.push(format!("{svc} stopped (self-heal suppressed)"));
+                }
+                if act != "stop" {
+                    clear_stopped(root, svc);
+                    if crate::outbounds::spawn_awg_ensure(root, o) {
+                        started.push(format!("{svc} bootstrap started"));
+                    } else {
+                        started.push(format!("{svc} bootstrap already in flight"));
+                    }
+                }
+                summary(&format!("{act} {svc}"), vec![], started, errors, root)
             } else {
                 // Tor/Psiphon instance by instance name.
                 let outs = crate::outbounds::list(&crate::outbounds::load(root));

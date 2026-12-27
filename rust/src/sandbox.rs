@@ -106,15 +106,42 @@ struct WgPeer {
  endpoint: String,
  allowed_ips: Vec<String>,
  reserved: Vec<f64>,
- keepalive: Option<f64>,
+ keepalive: Option<String>,
 }
-/// A WireGuard client config, normalized + validated.
+/// A WireGuard client config, normalized + validated. `awg`
+/// carries AmneziaWG obfuscation params (canonical name, value)
+/// in canonical order; non-empty = AWG profile, which runs via
+/// the wireproxy-awg helper (crate::awg), never as a plain
+/// sing-box WireGuard endpoint.
 struct WgConfig {
  private_key: String,
  address: Vec<String>,
  dns: Vec<String>,
  mtu: Option<f64>,
+ awg: Vec<(String, String)>,
  peers: Vec<WgPeer>,
+}
+
+/// Canonical AmneziaWG [Interface]/[Device] parameter names in
+/// emit order, keyed by the alphanumeric-lowercase form.
+pub const AWG_PARAMS: &[(&str, &str)] = &[
+    ("jc", "Jc"), ("jmin", "Jmin"), ("jmax", "Jmax"),
+    ("s1", "S1"), ("s2", "S2"), ("s3", "S3"), ("s4", "S4"),
+    ("h1", "H1"), ("h2", "H2"), ("h3", "H3"), ("h4", "H4"),
+    ("i1", "I1"), ("i2", "I2"), ("i3", "I3"), ("i4", "I4"),
+    ("i5", "I5"),
+    ("headerprotectionkey", "HeaderProtectionKey"),
+    ("contentpaddingaddition", "ContentPaddingAddition"),
+    ("rekeyaftertime", "RekeyAfterTime"),
+    ("rekeytimeout", "RekeyTimeout"),
+    ("rejectaftertime", "RejectAfterTime"),
+    ("keepalivetimeout", "KeepaliveTimeout"),
+    ("maxhandshakeattempts", "MaxHandshakeAttempts"),
+    ("randomtrailers", "RandomTrailers"),
+    ("disablecookies", "DisableCookies"),
+];
+pub fn awg_canonical_name(key_alnum_lower: &str) -> Option<&'static str> {
+    AWG_PARAMS.iter().find(|(k, _)| *k == key_alnum_lower).map(|(_, v)| *v)
 }
 
 /// Strip whitespace, BOM, surrounding quotes/backticks and a
@@ -201,6 +228,117 @@ fn clean_wg_list(field: &str, v: &str, cidr: bool) -> Result<Vec<String>, String
 /// base64 keys, checked here so a malformed paste is rejected at
 /// save time with the field named — never as a sing-box FATAL
 /// ("decode private key: illegal base64") at test/restart time.
+fn awg_range(field: &str, v: &str) -> Result<(u64, u64), String> {
+    let err = || format!(
+        "AmneziaWG {field} is invalid: expected a number or range like 15-25");
+    match v.split_once('-') {
+        Some((a, b)) => {
+            let (a, b): (u64, u64) = (a.trim().parse().map_err(|_| err())?,
+                                      b.trim().parse().map_err(|_| err())?);
+            if a > b { return Err(err()); }
+            Ok((a, b))
+        }
+        None => { let n: u64 = v.trim().parse().map_err(|_| err())?; Ok((n, n)) }
+    }
+}
+
+/// Validate AmneziaWG params the way the engine requires (values
+/// the engine would reject at startup are save-time errors here,
+/// field named, value never echoed for the key). Returns the
+/// params normalized (canonical names/order, on/off booleans,
+/// validated HeaderProtectionKey).
+fn validate_awg(raw: &[(String, String)])
+    -> Result<Vec<(String, String)>, String> {
+    let get = |name: &str| raw.iter().rev()
+        .find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+    let mut out: Vec<(String, String)> = Vec::new();
+    let num = |name: &str| -> Result<Option<u64>, String> {
+        match get(name) {
+            None => Ok(None),
+            Some(v) => {
+                let (a, b) = awg_range(name, v)?;
+                if a != b {
+                    return Err(format!(
+                        "AmneziaWG {name} is invalid: expected a single number"));
+                }
+                Ok(Some(a))
+            }
+        }
+    };
+    let jc = num("Jc")?;
+    if let Some(n) = jc { if n > 128 {
+        return Err("AmneziaWG Jc is invalid: expected 0-128".into()); } }
+    let (jmin, jmax) = (num("Jmin")?, num("Jmax")?);
+    if let Some(n) = jmax { if n > 1280 {
+        return Err("AmneziaWG Jmax is invalid: expected at most 1280".into()); } }
+    if let (Some(a), Some(b)) = (jmin, jmax) { if a > b {
+        return Err("AmneziaWG Jmin must not exceed Jmax".into()); } }
+    let s: Vec<Option<u64>> = ["S1", "S2", "S3", "S4"].iter()
+        .map(|n| num(n)).collect::<Result<_, _>>()?;
+    if let (Some(s1), Some(s2)) = (s[0], s[1]) {
+        if s1 + 56 == s2 {
+            return Err("AmneziaWG S1/S2 are invalid: S1 + 56 must differ \
+                        from S2 (handshake packets would be the same size)".into());
+        }
+    }
+    // H1-H4 ranges must not overlap; unset counts as the plain
+    // WireGuard default 1/2/3/4 (the engine rejects overlaps).
+    let mut hs: Vec<(u64, u64)> = Vec::new();
+    for (i, name) in ["H1", "H2", "H3", "H4"].iter().enumerate() {
+        match get(name) {
+            Some(v) => hs.push(awg_range(name, v)?),
+            None => hs.push((i as u64 + 1, i as u64 + 1)),
+        }
+    }
+    for i in 0..4 { for j in i + 1..4 {
+        if hs[i].0 <= hs[j].1 && hs[j].0 <= hs[i].1 {
+            return Err(format!(
+                "AmneziaWG H{} and H{} ranges overlap — H1-H4 must be \
+                 non-overlapping (unset counts as 1/2/3/4)", i + 1, j + 1));
+        }
+    } }
+    if let Some(k) = get("HeaderProtectionKey") {
+        validate_wg_key("HeaderProtectionKey", k)?;
+        if s.iter().any(|v| v.map(|n| n < 12).unwrap_or(true)) {
+            return Err("AmneziaWG HeaderProtectionKey requires S1, S2, S3 \
+                        and S4 all set to at least 12".into());
+        }
+    }
+    for (name, _) in AWG_PARAMS.iter().map(|(_, c)| (*c, ())) {
+        let Some(v) = get(name) else { continue };
+        let v = match name {
+            "HeaderProtectionKey" => validate_wg_key(name, v)?,
+            "RandomTrailers" | "DisableCookies" => match
+                v.trim().to_ascii_lowercase().as_str() {
+                "on" | "true" | "yes" | "1" => "on".to_string(),
+                "off" | "false" | "no" | "0" => "off".to_string(),
+                _ => return Err(format!(
+                    "AmneziaWG {name} is invalid: expected on or off")),
+            },
+            "I1" | "I2" | "I3" | "I4" | "I5" => {
+                if v.trim().is_empty() || v.chars().any(|c| c.is_control()) {
+                    return Err(format!(
+                        "AmneziaWG {name} is invalid: expected a tag \
+                         sequence like <r 148>"));
+                }
+                v.trim().to_string()
+            }
+            "ContentPaddingAddition" | "RekeyAfterTime" | "RekeyTimeout"
+            | "RejectAfterTime" | "KeepaliveTimeout"
+            | "MaxHandshakeAttempts" | "H1" | "H2" | "H3" | "H4" => {
+                let (a, b) = awg_range(name, v)?;
+                if a == b { a.to_string() } else { format!("{a}-{b}") }
+            }
+            _ => { // Jc/Jmin/Jmax/S1-S4 already range-checked above
+                let (a, _) = awg_range(name, v)?;
+                a.to_string()
+            }
+        };
+        out.push((name.to_string(), v));
+    }
+    Ok(out)
+}
+
 fn parse_wg(text: &str) -> Result<WgConfig, String> {
  let owned;
  let text = if !text.contains('\n') && text.contains("\\n") {
@@ -210,6 +348,7 @@ fn parse_wg(text: &str) -> Result<WgConfig, String> {
  let (mut privk, mut addr, mut dns, mut mtu) =
         (String::new(), Vec::new(), Vec::new(), None);
  let mut peers: Vec<WgPeer> = Vec::new();
+ let mut awg_raw: Vec<(String, String)> = Vec::new();
  let mut section = String::new();
  let new_peer = |peers: &mut Vec<WgPeer>| {
  peers.push(WgPeer { public_key: String::new(),
@@ -287,16 +426,27 @@ fn parse_wg(text: &str) -> Result<WgConfig, String> {
  peers.last_mut().unwrap().reserved = r;
             }
             "persistentkeepalive" => {
- let n: f64 = v.parse().map_err(|_| {
-                    "WireGuard PersistentKeepalive is invalid: expected \
- seconds like 25".to_string() })?;
- if !(0.0..=3600.0).contains(&n) {
+                // AWG 3.x accepts a range (15-25); plain WG a number.
+ let (a, b) = awg_range("PersistentKeepalive", &v)
+                    .map_err(|_| "WireGuard PersistentKeepalive is invalid: \
+ expected seconds like 25".to_string())?;
+ if b > 3600 {
  return Err("WireGuard PersistentKeepalive is invalid: \
  expected 0-3600 seconds".into());
                 }
- peers.last_mut().unwrap().keepalive = Some(n);
+ peers.last_mut().unwrap().keepalive = Some(
+                    if a == b { a.to_string() } else { format!("{a}-{b}") });
             }
-            _ => {} // ListenPort/Table/PostUp/...: not needed by sing-box
+            _ => {
+                // AmneziaWG obfuscation params ([Interface] or
+                // [Device]): kept, validated, and routed to the
+                // awg helper — never silently dropped (dropping
+                // them would dial the AWG server as plain WG).
+                if let Some(canon) = awg_canonical_name(&key) {
+                    awg_raw.push((canon.to_string(), v));
+                }
+                // ListenPort/Table/PostUp/...: not needed
+            }
         }
  let _ = &section;
     }
@@ -340,7 +490,8 @@ fn parse_wg(text: &str) -> Result<WgConfig, String> {
  p.allowed_ips = vec!["0.0.0.0/0".into(), "::/0".into()];
         }
     }
- Ok(WgConfig { private_key, address: addr, dns, mtu, peers })
+ let awg = validate_awg(&awg_raw)?;
+ Ok(WgConfig { private_key, address: addr, dns, mtu, awg, peers })
 }
 
 /// Canonical wg-quick text for a validated config (what we store,
@@ -355,6 +506,9 @@ pub fn normalize_wg_config(text: &str) -> Result<String, String> {
  if let Some(m) = c.mtu {
  s += &format!("MTU = {}\n", m as u64);
     }
+ for (k, v) in &c.awg {
+ s += &format!("{k} = {v}\n");
+    }
  for p in &c.peers {
  s += &format!("\n[Peer]\nPublicKey = {}\n", p.public_key);
  if !p.preshared_key.is_empty() {
@@ -367,8 +521,8 @@ pub fn normalize_wg_config(text: &str) -> Result<String, String> {
  p.reserved[0] as u64, p.reserved[1] as u64,
  p.reserved[2] as u64);
         }
- if let Some(k) = p.keepalive {
- s += &format!("PersistentKeepalive = {}\n", k as u64);
+ if let Some(k) = &p.keepalive {
+ s += &format!("PersistentKeepalive = {k}\n");
         }
     }
  Ok(s)
@@ -388,8 +542,21 @@ pub fn wg_config_error(text: &str) -> Option<String> {
 
 /// Parse a WireGuard client config into sing-box endpoint fields.
 /// Tag is set by the caller.
+/// True when a profile config carries AmneziaWG params (and is
+/// valid). Invalid configs read as plain here; wg_config_error
+/// surfaces the real problem.
+pub fn wg_is_awg(text: &str) -> bool {
+    parse_wg(text).map(|c| !c.awg.is_empty()).unwrap_or(false)
+}
+
 pub fn parse_wg_config(text: &str) -> Result<J, String> {
  let c = parse_wg(text)?;
+ if !c.awg.is_empty() {
+    // Never dial an AWG server as plain WireGuard: sing-box has
+    // no AWG params. AWG profiles run via the wireproxy-awg
+    // helper's loopback SOCKS (crate::awg).
+ return Err("AmneziaWG profile: runs via the awg helper,              not a sing-box WireGuard endpoint".into());
+ }
     // sing-box >= 1.11: WireGuard is an endpoint, not an outbound.
  let peers: Vec<J> = c.peers.iter().map(|p| {
  let (host, port) = split_endpoint(&p.endpoint).unwrap();
@@ -399,7 +566,9 @@ pub fn parse_wg_config(text: &str) -> Result<J, String> {
             ("allowed_ips", J::Arr(p.allowed_ips.iter()
                 .map(|a| J::s(a)).collect())),
             ("persistent_keepalive_interval",
- J::Num(p.keepalive.unwrap_or(25.0))),
+ J::Num(p.keepalive.as_deref()
+     .and_then(|k| k.split('-').next())
+     .and_then(|k| k.parse().ok()).unwrap_or(25.0))),
         ]);
  if !p.preshared_key.is_empty() {
  peer.set("pre_shared_key", J::s(&p.preshared_key));
@@ -452,6 +621,34 @@ pub const URLTEST_URL: &str = "https://www.gstatic.com/generate_204";
 /// connection; interrupt_exist_connections=false means a live
 /// connection keeps its profile (and exit IP) until it ends,
 /// then the next connection re-picks.
+/// sing-box object for one WG/AWG profile: plain WG = endpoint;
+/// AWG = SOCKS outbound to the profile's wireproxy-awg helper on
+/// loopback (helper down = connection refused = fail-closed).
+pub fn profile_part(o: &J, i: usize, name: &str, cfg: &str, ptag: &str)
+    -> Result<J, String> {
+    if wg_is_awg(cfg) {
+        // Validate (params/keys) even though sing-box never sees it.
+        normalize_wg_config(cfg)
+            .map_err(|e| format!("profile '{name}': {e}"))?;
+        return Ok(proxy_outbound("socks", ptag, "127.0.0.1",
+            crate::awg::profile_port(o, i) as f64, "", ""));
+    }
+    let mut ep = parse_wg_config(cfg)
+        .map_err(|e| format!("profile '{name}': {e}"))?;
+    ep.set("tag", J::s(ptag));
+    Ok(ep)
+}
+
+/// True when every profile is AWG (UDP has no path: the helper's
+/// SOCKS is TCP-only, so UDP must be blocked, never direct).
+pub fn outbound_all_awg(o: &J) -> bool {
+    let profs = outbounds::profiles(o);
+    !profs.is_empty() && profs.iter().all(|(_, c)| wg_is_awg(c))
+}
+pub fn outbound_has_awg(o: &J) -> bool {
+    outbounds::profiles(o).iter().any(|(_, c)| wg_is_awg(c))
+}
+
 pub fn outbound_parts(o: &J) -> Result<Vec<J>, String> {
  let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
  let profs = outbounds::profiles(o);
@@ -461,11 +658,8 @@ pub fn outbound_parts(o: &J) -> Result<Vec<J>, String> {
  let mut tags: Vec<J> = Vec::new();
  for (i, (name, cfg)) in profs.iter().enumerate() {
  let ptag = format!("{tag}-p{}", i + 1);
- let mut ep = parse_wg_config(cfg)
-                .map_err(|e| format!("profile '{name}': {e}"))?;
- ep.set("tag", J::s(&ptag));
  tags.push(J::s(&ptag));
- parts.push(ep);
+ parts.push(profile_part(o, i, name, cfg, &ptag)?);
         }
  parts.push(obj(vec![
             ("type", J::s("urltest")), ("tag", J::s(&tag)),
@@ -493,18 +687,19 @@ pub fn outbound_json(o: &J) -> Result<J, String> {
  if outbounds::profiles(o).len() > 1 {
  return Ok(outbound_parts(o)?.pop().unwrap());
             }
- let wg = o.get("wg_config").map(|v| v.as_str()).unwrap_or("");
- let mut out = parse_wg_config(wg)?;
- out.set("tag", J::s(&tag));
- Ok(out)
+ let profs = outbounds::profiles(o);
+ let (pname, wg) = profs.first()
+     .map(|(n, c)| (n.as_str(), c.as_str())).unwrap_or(("", ""));
+ profile_part(o, 0, pname, wg, &tag)
         }
         "firefox" if !outbounds::profiles(o).is_empty() => {
  if outbounds::profiles(o).len() > 1 {
  return Ok(outbound_parts(o)?.pop().unwrap());
             }
- let mut out = parse_wg_config(o.get("wg_config").map(|v| v.as_str()).unwrap_or(""))?;
- out.set("tag", J::s(&tag));
- Ok(out)
+ let profs = outbounds::profiles(o);
+ let (pname, wg) = profs.first()
+     .map(|(n, c)| (n.as_str(), c.as_str())).unwrap_or(("", ""));
+ profile_part(o, 0, pname, wg, &tag)
         }
         "vless" => {
             let host = o.get("host").map(|v| v.as_str()).unwrap_or("");
@@ -910,6 +1105,32 @@ pub fn merge_config_full(root: Option<&Path>, cfg: &J, users: &[J],
         ("action", J::s("hijack-dns")),
     ])];
  rules.extend(panel_rules);
+    // AWG-only outbound: helper SOCKS is TCP-only, so UDP for
+    // those identities is blocked explicitly (fail-closed,
+    // logged by sing-box as blocked) — never direct, never a
+    // silent SOCKS UDP-associate failure loop. DNS already
+    // hijacked above; panel routing rules above still win.
+ for (name, _, ob_id) in &idents {
+ if let Some(o) = outbounds::find(&outs, ob_id) {
+ if outbound_all_awg(o) && outbounds::usable(o) {
+ rules.push(obj(vec![
+                ("auth_user", J::Arr(vec![J::s(name)])),
+                ("network", J::s("udp")),
+                ("outbound", J::s("blocked")),
+            ]));
+        }
+    }
+ }
+ if idents.is_empty() {
+ if let Some(o) = outbounds::find(&outs, &active) {
+ if outbound_all_awg(o) && outbounds::usable(o) {
+ rules.push(obj(vec![
+                ("network", J::s("udp")),
+                ("outbound", J::s("blocked")),
+            ]));
+        }
+    }
+ }
  rules.extend(idents.iter().map(|(name, _, ob_id)| obj(vec![
         ("auth_user", J::Arr(vec![J::s(name)])),
         ("outbound", J::s(&target_tag(&outs, ob_id))),
@@ -1181,6 +1402,7 @@ fn sync_locked_force(root: &Path, force_restart: bool) -> Result<Outcome, String
  let users = load_users(root)?;
  let ob_state = outbounds::load(root);
  crate::exitsvc::cleanup_orphans(root, &outbounds::list(&ob_state));
+ crate::awg::cleanup_orphans(root, &outbounds::list(&ob_state));
  let route_rules = outbounds::load_rules(root);
  for rule in &route_rules {
  if !rule.get("enabled").map(|v| v.as_bool()).unwrap_or(false) {
@@ -2453,5 +2675,111 @@ mod tests {
  let (deltas2, un2) = fold_deltas(&cur, &cur2);
  assert_eq!(deltas2["ali"], (30, 1000));
  assert_eq!(un2, (0, 0));
+    }
+
+    const AWG_PRIV: &str = "uCTIK+56CPyCvwJxmU5dBfuyJvPuSXAq1FzHdnIxe1Q=";
+    const AWG_PUB: &str = "QP+A67Z2UBrMgvNIdHv8gPel5URWNLS4B3ZQ2hQIZlg=";
+    fn awg_conf() -> String {
+        format!("[Interface]\nPrivateKey = {AWG_PRIV}\nAddress = 10.8.0.2/32\nJc = 4\nJmin = 40\nJmax = 70\nS1 = 15\nS2 = 18\nS3 = 20\nS4 = 12\nH1 = 100000-100500\nH2 = 200000-200500\nH3 = 300000-300500\nH4 = 400000-400500\nI1 = <r 148>\n\n[Peer]\nPublicKey = {AWG_PUB}\nEndpoint = wg.example.com:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 15-25\n")
+    }
+    fn plain_conf() -> String {
+        format!("[Interface]\nPrivateKey = {AWG_PRIV}\nAddress = 10.9.0.2/32\n\n[Peer]\nPublicKey = {AWG_PUB}\nEndpoint = plain.example.com:51820\nAllowedIPs = 0.0.0.0/0\n")
+    }
+
+    #[test]
+    fn awg_params_preserved_and_validated() {
+        let canon = normalize_wg_config(&awg_conf()).unwrap();
+        assert!(wg_is_awg(&canon));
+        for frag in ["Jc = 4", "S3 = 20", "H1 = 100000-100500",
+                     "I1 = <r 148>", "PersistentKeepalive = 15-25"] {
+            assert!(canon.contains(frag), "{frag} missing in {canon}");
+        }
+        // Idempotent: stored form re-normalizes byte-exact.
+        assert_eq!(normalize_wg_config(&canon).unwrap(), canon);
+        // Plain WG untouched.
+        assert!(!wg_is_awg(&normalize_wg_config(&plain_conf()).unwrap()));
+        // Overlapping H ranges rejected, field named.
+        let bad = awg_conf().replace("H2 = 200000-200500", "H2 = 100200");
+        let e = normalize_wg_config(&bad).unwrap_err();
+        assert!(e.contains("overlap"), "{e}");
+        // S1+56 == S2 rejected.
+        let bad = awg_conf().replace("S2 = 18", "S2 = 71");
+        assert!(normalize_wg_config(&bad).unwrap_err().contains("S1"));
+        // HeaderProtectionKey needs S1-S4 >= 12.
+        let bad = format!("{}HeaderProtectionKey = {AWG_PUB}\n",
+            awg_conf().replace("S4 = 12", "S4 = 4"));
+        assert!(normalize_wg_config(&bad).unwrap_err()
+            .contains("HeaderProtectionKey"));
+        // AWG never becomes a plain sing-box endpoint.
+        assert!(parse_wg_config(&canon).unwrap_err().contains("awg helper"));
+    }
+
+    #[test]
+    fn mixed_wg_awg_parts_and_udp_block() {
+        let o = obj(vec![
+            ("id", J::s("mix")), ("name", J::s("Mix")),
+            ("type", J::s("wireguard")), ("enabled", J::Bool(true)),
+            ("healthy", J::Bool(true)),
+            ("awg_ports", J::Arr(vec![J::Num(0.0), J::Num(19855.0)])),
+            ("profiles", J::Arr(vec![
+                obj(vec![("name", J::s("plain")),
+                         ("wg_config", J::s(&plain_conf()))]),
+                obj(vec![("name", J::s("awg")),
+                         ("wg_config", J::s(&awg_conf()))]),
+            ])),
+        ]);
+        let parts = outbound_parts(&o).unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0].get("type").unwrap().as_str(), "wireguard");
+        assert_eq!(parts[1].get("type").unwrap().as_str(), "socks");
+        assert_eq!(parts[1].get("server_port").unwrap().as_f64(), 19855.0);
+        assert_eq!(parts[2].get("type").unwrap().as_str(), "urltest");
+        assert!(!outbound_all_awg(&o));
+        assert!(outbound_has_awg(&o));
+        // Single AWG profile -> socks to helper.
+        let single = obj(vec![
+            ("id", J::s("awg1")), ("name", J::s("AWG")),
+            ("type", J::s("wireguard")), ("enabled", J::Bool(true)),
+            ("healthy", J::Bool(true)),
+            ("awg_ports", J::Arr(vec![J::Num(19856.0)])),
+            ("profiles", J::Arr(vec![
+                obj(vec![("name", J::s("awg")),
+                         ("wg_config", J::s(&awg_conf()))]),
+            ])),
+        ]);
+        let out = outbound_json(&single).unwrap();
+        assert_eq!(out.get("type").unwrap().as_str(), "socks");
+        assert!(outbound_all_awg(&single));
+    }
+
+    #[test]
+    fn merge_awg_outbound_socks_and_udp_block() {
+        let mut ali = user("ali", "bbbbbbbb-2222-4222-8222-222222222222",
+                           false, 9999999999.0);
+        ali.set("outbound_id", J::s("awg1"));
+        let awg_ob = obj(vec![
+            ("id", J::s("awg1")), ("name", J::s("AWG")),
+            ("type", J::s("wireguard")), ("enabled", J::Bool(true)),
+            ("healthy", J::Bool(true)),
+            ("awg_ports", J::Arr(vec![J::Num(19857.0)])),
+            ("profiles", J::Arr(vec![obj(vec![
+                ("name", J::s("awg")), ("wg_config", J::s(&awg_conf()))])])),
+        ]);
+        let state = ob_state(vec![direct_ob(), awg_ob], "direct");
+        let (cfg, _, _) = merge_config(&cfg0(), &[ali], &state,
+            &obj(vec![]), 1000, None).unwrap();
+        let outs = cfg.get("outbounds").unwrap().as_arr();
+        let awg_out = outs.iter()
+            .find(|o| o.get("tag").map(|t| t.as_str()) == Some("out-awg1"))
+            .unwrap();
+        assert_eq!(awg_out.get("type").unwrap().as_str(), "socks");
+        assert_eq!(awg_out.get("server_port").unwrap().as_f64(), 19857.0);
+        // No AWG params leak into sing-box config.
+        assert!(!cfg.render().contains("Jc"));
+        let rules = cfg.get("route").unwrap().get("rules").unwrap().as_arr();
+        let udp = rules.iter().find(|r|
+            r.get("network").map(|n| n.as_str()) == Some("udp")).unwrap();
+        assert_eq!(udp.get("outbound").unwrap().as_str(), "blocked");
+        assert_eq!(udp.get("auth_user").unwrap().as_arr()[0].as_str(), "ali");
     }
 }

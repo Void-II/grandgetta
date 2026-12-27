@@ -2046,8 +2046,11 @@ function renderOutbounds() {
     const err = o.last_error ? " · " + o.last_error : "";
     const addr = o.host ? " · " + o.host + ":" + o.port : "";
     const region = o.region ? " · " + o.region : "";
-    const profs = o.profile_count > 1
-      ? " · " + tf("{0} profiles", faNum(o.profile_count)) : "";
+    const profs = (o.profile_count > 1
+      ? " · " + tf("{0} profiles", faNum(o.profile_count)) : "")
+      + (o.awg_profile_count > 0
+        ? " · AWG" + (o.awg_profile_count > 1
+            ? " ×" + faNum(o.awg_profile_count) : "") : "");
     info.append(
       element("b", o.name + " (" + o.type + ")" + (o.enabled ? "" : " — " + t("disabled"))),
       element("span", status + health + addr + region + profs + exit + err));
@@ -2132,7 +2135,7 @@ function renderOutbounds() {
     obField(t("Password"), mkInput("ob-password", "", "password")),
     obField(t("Region (Psiphon/Tor, e.g. DE; empty = any)"), mkInput("ob-region", "DE")),
     obField(t("Sleep after idle minutes (Tor/Psiphon; 0 = always on)"), mkInput("ob-sleep", "10", "number")),
-    obField(t("WireGuard config(s) (WARP/Firefox/WireGuard) — paste multiple .conf profiles separated by a line with --- for fastest-ping failover"), wg),
+    obField(t("WireGuard/AmneziaWG config(s) — paste .conf profile(s) or awg:// / wg:// link(s), multiple separated by a line with --- for fastest-ping failover"), wg),
     obField(t("VLESS UUID"), mkInput("ob-uuid", "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx")),
     obField(t("VLESS security (none|tls|reality)"), mkInput("ob-security", "reality")),
     obField(t("VLESS transport (tcp|ws|grpc)"), mkInput("ob-transport", "tcp")),

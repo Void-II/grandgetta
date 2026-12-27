@@ -50,7 +50,7 @@ outbounds list
 outbounds get <id|name> [--secrets]
 outbounds create --name N --type direct|socks|http|warp|tor|psiphon|firefox|wireguard|vless
           [--host H --port P] [--username U --password PW]
-          [--region DE] [--wg-config-file F | --wg-config '<conf>']
+          [--region DE] [--wg-config-file F | --wg-config '<conf|awg://|wg:// link>']
           [--sleep-after-minutes M] [--enabled true|false]
           vless: --server H --port P --uuid U
           [--security none|tls|reality] [--transport tcp|ws|grpc]

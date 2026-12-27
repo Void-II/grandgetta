@@ -309,6 +309,34 @@ pub fn assign_instance_ports(outs: &mut [J]) -> bool {
  if o.get(k).is_none() { o.set(k, J::Num(0.0)); changed = true; }
         }
     }
+    // AWG profile helper SOCKS ports (awg_ports, aligned with
+    // profiles; 0 = plain WG profile). Existing valid unique
+    // ports are kept so sing-box config + helper stay put.
+ for o in outs.iter_mut() {
+ let ty = o.get("type").map(|v| v.as_str()).unwrap_or("");
+ if !matches!(ty, "warp" | "wireguard" | "firefox") { continue; }
+ let profs = profiles(o);
+ let existing: Vec<u16> = o.get("awg_ports").map(|v| v.as_arr())
+            .map(|a| a.iter().map(|x| x.as_f64() as u16).collect())
+            .unwrap_or_default();
+ let mut ports: Vec<u16> = Vec::new();
+ for (i, (_, cfg)) in profs.iter().enumerate() {
+ if !crate::sandbox::wg_is_awg(cfg) { ports.push(0); continue; }
+ let cur = existing.get(i).copied().unwrap_or(0);
+ if cur > 0 && !used.contains(&cur) {
+ used.push(cur); ports.push(cur);
+            } else {
+ let port = (crate::awg::AWG_PORT_BASE..crate::awg::AWG_PORT_BASE + 400)
+                    .find(|p| !used.contains(p)).unwrap_or(0);
+ used.push(port); ports.push(port);
+            }
+        }
+ if ports != existing {
+ o.set("awg_ports", J::Arr(ports.iter()
+                .map(|p| J::Num(*p as f64)).collect()));
+ changed = true;
+        }
+    }
  changed
 }
 
@@ -525,8 +553,11 @@ fn public(o: &J, active: &str) -> J {
  let has_pw = !out.get("password").map(|v| v.as_str()).unwrap_or("").is_empty();
  out.set("wg_config", J::s(""));
  out.set("password", J::s(""));
- out.set("profiles", J::Arr(profs.iter().map(|(n, _)| obj(vec![
-     ("name", J::s(n)), ("has_wg_config", J::Bool(true))])).collect()));
+ out.set("profiles", J::Arr(profs.iter().map(|(n, c)| obj(vec![
+     ("name", J::s(n)), ("has_wg_config", J::Bool(true)),
+     ("awg", J::Bool(crate::sandbox::wg_is_awg(c)))])).collect()));
+ out.set("awg_profile_count", J::Num(profs.iter()
+     .filter(|(_, c)| crate::sandbox::wg_is_awg(c)).count() as f64));
  out.set("profile_count", J::Num(profs.len() as f64));
  out.set("profile_names", J::Arr(profs.iter().map(|(n, _)| J::s(n)).collect()));
  out.set("has_wg_config", J::Bool(has_wg));
@@ -716,9 +747,39 @@ fn parse_profile_list(body: &J, key: &str,
                                      or at index {i})") }))),
             }
         } else {
-            let canon = crate::sandbox::normalize_wg_config(cfg)
+            // A .conf, one awg:// / wg:// link, or several links
+            // (one per line) expanding to several profiles.
+            let expanded = crate::awg::expand_profile_text(cfg)
                 .map_err(|e| (400u16, format!("{key}[{i}]: {e}")))?;
-            (canon, format!("profile-{}", taken.len() + i + 1))
+            if taken.len() + out.len() + expanded.len() > 32 {
+                return Err((400, format!(
+                    "{key}: max 32 WireGuard profiles per outbound")));
+            }
+            let single = expanded.len() == 1;
+            for (link_name, canon) in expanded {
+                // Explicit entry name wins for a single profile;
+                // multi-link paste keeps each link's own name.
+                let mut nm = if single && !name.is_empty() {
+                    name.to_string()
+                } else if !link_name.is_empty() {
+                    link_name
+                } else if !name.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("profile-{}", taken.len() + out.len() + 1)
+                };
+                if nm.chars().count() > 64
+                    || nm.chars().any(|c| c.is_control()) {
+                    return Err((400, format!("{key}[{i}]: name max 64 chars")));
+                }
+                let base = nm.clone();
+                let mut n = 2;
+                while taken.iter().chain(out.iter()).any(|(x, _)| *x == nm) {
+                    nm = format!("{base} ({n})"); n += 1;
+                }
+                out.push((nm, canon));
+            }
+            continue;
         };
         let mut nm = if name.is_empty() { default_name }
                      else { name.to_string() };
@@ -805,9 +866,15 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
  let mut profs = match parse_profile_list(body, "profiles", &stored, true, &[])? {
  Some(p) => p,
  None if !body_wg.trim().is_empty() => {
- let canon = crate::sandbox::normalize_wg_config(body_wg)
+ let expanded = crate::awg::expand_profile_text(body_wg)
                         .map_err(|e| (400u16, e))?;
- vec![(name.to_string(), canon)]
+ if expanded.len() > 32 {
+ return Err((400, "max 32 WireGuard profiles per outbound".into()));
+                }
+ expanded.into_iter().map(|(link_name, canon)| {
+                    (if link_name.is_empty() { name.to_string() }
+                     else { link_name }, canon)
+                }).collect()
                 }
  None => stored,
             };
@@ -823,7 +890,7 @@ fn validate(body: &J, existing: Option<&J>) -> Result<J, (u16, String)> {
  o.set("profiles", J::Arr(Vec::new()));
                 } else {
  return Err(err(
-                        "WireGuard config is required: paste the whole .conf file ([Interface] PrivateKey/Address + [Peer] PublicKey/Endpoint); keys are 44-char base64 ending in '='"));
+                        "WireGuard config is required: paste the whole .conf file ([Interface] PrivateKey/Address + [Peer] PublicKey/Endpoint) or an awg:// / wg:// link; keys are 44-char base64 ending in '='"));
                 }
             } else {
  set_profiles(&mut o, &profs);
@@ -1039,6 +1106,68 @@ fn spawn_ensure(root: &Path, o: &J) -> bool {
  Ok(msg) => panel_log::info(&root_buf, &ty2,
                 &format!("outbound '{name2}': {msg}")),
  Err(e) => panel_log::error(&root_buf, &ty2,
+                &format!("outbound '{name2}': {e}")),
+        }
+ if crate::sandbox::enabled() {
+ let _ = crate::sandbox::sync(&root_buf);
+        }
+    });
+ true
+}
+
+/// Background ensure+health for the AWG profile helpers of one
+/// WG outbound. All-AWG outbound: unhealthy until a helper
+/// proves egress (fail-closed). Mixed: plain profiles keep it
+/// routable; AWG state lands in last_error.
+pub fn spawn_awg_ensure(root: &Path, o: &J) -> bool {
+ let id = o.get("id").map(|v| v.as_str()).unwrap_or("").to_string();
+ let key = format!("awg:{id}");
+    {
+ let mut inflight = ENSURE_INFLIGHT.lock().unwrap();
+ if inflight.contains(&key) { return false; }
+ inflight.push(key.clone());
+    }
+ let root_buf = root.to_path_buf();
+ let outbound = o.clone();
+ let name2 = o.get("name").map(|v| v.as_str()).unwrap_or("").to_string();
+ std::thread::spawn(move || {
+ let result = crate::awg::ensure_outbound(&root_buf, &outbound);
+        {
+ let _guard = OP_LOCK.lock().unwrap();
+ let mut state = load(&root_buf);
+ let mut outs = list(&state);
+ if let Some(cur) = outs.iter_mut().find(|x|
+ x.get("id").map(|v| v.as_str()) == Some(id.as_str())) {
+ let same = cur.get("enabled").map(|v| v.as_bool()).unwrap_or(false)
+                    && profiles(cur) == profiles(&outbound);
+ if same {
+ match &result {
+ Ok(msg) => {
+ cur.set("healthy", J::Bool(true));
+ cur.set("last_error", J::s(msg));
+                        }
+ Err(e) => {
+ if crate::sandbox::outbound_all_awg(cur) {
+ cur.set("healthy", J::Bool(false));
+                            }
+ cur.set("last_error", J::s(e));
+                        }
+                    }
+ state.set("outbounds", J::Arr(outs));
+ save(&root_buf, &state);
+                }
+            }
+ let mut bo = ENSURE_BACKOFF.lock().unwrap();
+ bo.retain(|(i, _, _)| i != &key);
+ if result.is_err() {
+ bo.push((key.clone(), now_s(), 1));
+            }
+        }
+ ENSURE_INFLIGHT.lock().unwrap().retain(|i| i != &key);
+ match &result {
+ Ok(msg) => panel_log::info(&root_buf, "awg",
+                &format!("outbound '{name2}': {msg}")),
+ Err(e) => panel_log::error(&root_buf, "awg",
                 &format!("outbound '{name2}': {e}")),
         }
  if crate::sandbox::enabled() {
@@ -1482,8 +1611,43 @@ pub fn autostart_services(root: &Path, force: bool) {
  let now = now_s();
  let mut changed = false;
  let mut to_spawn: Vec<J> = Vec::new();
+ let mut to_spawn_awg: Vec<J> = Vec::new();
  for o in outs.iter_mut() {
  let ty = o.get("type").map(|v| v.as_str()).unwrap_or("").to_string();
+ if matches!(ty.as_str(), "warp" | "wireguard" | "firefox")
+        && o.get("enabled").map(|v| v.as_bool()).unwrap_or(false)
+        && crate::sandbox::outbound_has_awg(o) {
+        // AWG helpers: always-on while enabled. Self-heal with
+        // the same backoff; all-AWG marked bootstrapping until
+        // a helper proves egress.
+ let id = o.get("id").map(|v| v.as_str()).unwrap_or("").to_string();
+ let key = format!("awg:{id}");
+ let any_running = profiles(o).iter().enumerate()
+            .any(|(i, (_, c))| crate::sandbox::wg_is_awg(c)
+                 && crate::awg::running(root,
+                     &crate::awg::instance_name(&id, i)));
+ let healthy = o.get("healthy").map(|v| v.as_bool()).unwrap_or(false);
+ if any_running && healthy && !force { continue; }
+ if ENSURE_INFLIGHT.lock().unwrap().contains(&key) { continue; }
+ if !force {
+ let bo = ENSURE_BACKOFF.lock().unwrap();
+ if let Some((_, last, fails)) = bo.iter().find(|(i, _, _)| i == &key) {
+ let wait = (60u64 << (*fails).min(4)).min(600);
+ if now.saturating_sub(*last) < wait { continue; }
+            }
+        }
+ if crate::sandbox::outbound_all_awg(o) && (!any_running || !healthy) {
+ o.set("healthy", J::Bool(false));
+ o.set("last_error", J::s(
+                "AWG helper bootstrapping\u{2026} (autostart)"));
+ changed = true;
+        }
+ panel_log::info(root, "awg", &format!(
+            "autostart: ensuring AWG helpers for '{}' (running={any_running})",
+ o.get("name").map(|v| v.as_str()).unwrap_or(&id)));
+ to_spawn_awg.push(o.clone());
+ continue;
+    }
  if !matches!(ty.as_str(), "tor" | "psiphon") { continue; }
  if !o.get("enabled").map(|v| v.as_bool()).unwrap_or(false) { continue; }
  ensure_wake_proxy(root, o);
@@ -1521,6 +1685,7 @@ pub fn autostart_services(root: &Path, force: bool) {
     }
  drop(_guard);
  for o in &to_spawn { spawn_ensure(root, o); }
+ for o in &to_spawn_awg { spawn_awg_ensure(root, o); }
 }
 
 /// Refresh health after create/edit: probe TCP exits, mark
@@ -1544,9 +1709,21 @@ fn refresh_health(root: &Path, o: &mut J) {
  o.set("last_error", J::s(&e));
                 }
  None => {
+ if crate::sandbox::outbound_has_awg(o) {
+                    // AWG helpers ensure in background; all-AWG
+                    // stays unhealthy (fail-closed) until one
+                    // proves egress, mixed stays routable via
+                    // the plain profiles meanwhile.
+ let all_awg = crate::sandbox::outbound_all_awg(o);
+ o.set("healthy", J::Bool(!all_awg));
+ o.set("last_error", J::s(
+                        "AWG helper bootstrapping\u{2026} (Test waits for a verdict)"));
+ spawn_awg_ensure(root, o);
+                } else {
  o.set("healthy", J::Bool(true));
  o.set("last_error", J::s(
                         "not exit-tested yet; run Test to verify UDP egress"));
+                }
                 }
             }
         }
@@ -1558,9 +1735,21 @@ fn refresh_health(root: &Path, o: &mut J) {
  o.set("last_error", J::s(&e));
                 }
  None => {
+ if crate::sandbox::outbound_has_awg(o) {
+                    // AWG helpers ensure in background; all-AWG
+                    // stays unhealthy (fail-closed) until one
+                    // proves egress, mixed stays routable via
+                    // the plain profiles meanwhile.
+ let all_awg = crate::sandbox::outbound_all_awg(o);
+ o.set("healthy", J::Bool(!all_awg));
+ o.set("last_error", J::s(
+                        "AWG helper bootstrapping\u{2026} (Test waits for a verdict)"));
+ spawn_awg_ensure(root, o);
+                } else {
  o.set("healthy", J::Bool(true));
  o.set("last_error", J::s(
                         "not exit-tested yet; run Test to verify UDP egress"));
+                }
                 }
             }
         }
@@ -1671,6 +1860,12 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
  crate::exitsvc::stop_outbound(root, &old);
                     }
                 }
+ if crate::sandbox::outbound_has_awg(&old)
+                    && (profiles(&old) != profiles(&outs[idx])
+                        || !outs[idx].get("enabled")
+                            .map(|v| v.as_bool()).unwrap_or(false)) {
+ crate::awg::stop_outbound(root, &old);
+                }
  if sleep_after_minutes(&outs[idx]) == 0 && is_sleeping(&outs[idx]) {
                 // Always-on pin: wake now.
  outs[idx].set("sleep_state", J::s("awake"));
@@ -1701,6 +1896,9 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
  stop_wake_proxy(id);
  crate::exitsvc::stop_outbound(root, &victim);
                 }
+ if crate::sandbox::outbound_has_awg(&victim) {
+ crate::awg::stop_outbound(root, &victim);
+                }
             }
  outs.retain(|o| o.get("id").map(|v| v.as_str()) != Some(id));
  if outs.len() == before { return Err((404, "no such outbound id".into())); }
@@ -1723,6 +1921,12 @@ pub fn api(root: &Path, method: &str, path: &str, body: &str) -> Result<String, 
  state.set("outbounds", J::Arr(outs.clone()));
  save(root, &state);
  if en { refresh_health(root, &mut outs[idx]); }
+ else if crate::sandbox::outbound_has_awg(&outs[idx]) {
+ let victim = outs[idx].clone();
+ crate::awg::stop_outbound(root, &victim);
+ outs[idx].set("healthy", J::Bool(false));
+ outs[idx].set("last_error", J::s("disabled"));
+            }
  else if matches!(outs[idx].get("type").map(|v| v.as_str()),
  Some("tor") | Some("psiphon")) {
  let victim = outs[idx].clone();
@@ -1859,6 +2063,23 @@ pub fn test_one(root: &Path, id: &str) -> Result<String, (u16, String)> {
  return Err((502, e));
         }
     }
+    // AWG profiles: helpers must be running before any verdict.
+    // All-AWG + ensure failure = test failure with the real
+    // reason; mixed proceeds (plain profiles may still pass,
+    // per-profile rows show the AWG verdict).
+ if crate::sandbox::outbound_has_awg(&outs[idx]) {
+ if let Err(e) = crate::awg::ensure_outbound(root, &outs[idx]) {
+ if crate::sandbox::outbound_all_awg(&outs[idx]) {
+ outs[idx].set("healthy", J::Bool(false));
+ outs[idx].set("last_error", J::s(&e));
+ outs[idx].set("last_test_at", J::Num(now_s() as f64));
+ state.set("outbounds", J::Arr(outs));
+ save(root, &state);
+ panel_log::error(root, "awg", &format!("test '{name}': {e}"));
+ return Err((502, e));
+            }
+        }
+    }
     // Multi-profile WireGuard: per-profile verdicts. Prefer
     // clash_api delay per endpoint tag (live sing-box); if the
     // controller is unreachable, fall back to a real exit test
@@ -1883,10 +2104,10 @@ pub fn test_one(root: &Path, id: &str) -> Result<String, (u16, String)> {
                 }
             };
  let (ok, delay, exit_ip, error) = if clash_down && !ok && error.is_empty() {
-                // Fallback: temp sing-box exit test for this profile.
- match crate::sandbox::parse_wg_config(cfg) {
- Ok(mut ep) => {
- ep.set("tag", J::s(&ptag));
+                // Fallback: temp sing-box exit test for this
+                // profile (AWG = socks to its helper).
+ match crate::sandbox::profile_part(&outs[idx], i, pname, cfg, &ptag) {
+ Ok(ep) => {
  match crate::sandbox::test_outbound(root, &ep) {
  Ok(info) => (true, started.elapsed().as_secs_f64() * 1000.0,
  info.get("exit_ip").map(|v| v.as_str()).unwrap_or("").to_string(),
@@ -3776,5 +3997,68 @@ mod tests {
         assert!(usable(&outs[0]));
         outs[0].set("sleep_state", J::s("awake"));
         assert!(!usable(&outs[0]));
+    }
+
+    #[test]
+    fn awg_link_create_append_and_export_roundtrip() {
+        let privk = "uCTIK+56CPyCvwJxmU5dBfuyJvPuSXAq1FzHdnIxe1Q=";
+        let pubk = "QP+A67Z2UBrMgvNIdHv8gPel5URWNLS4B3ZQ2hQIZlg=";
+        let enc = |x: &str| x.replace('+', "%2B").replace('/', "%2F")
+            .replace('=', "%3D");
+        let link = format!(
+            "awg://{}@wg.example.com:51820?publickey={}&address=10.8.0.2%2F32&jc=4&jmin=40&jmax=70&s1=15&s2=18&h1=1111&h2=2222&h3=3333&h4=4444#DE%20AWG",
+            enc(privk), enc(pubk));
+        // Create from a link in wg_config.
+        let body = obj(vec![
+            ("name", J::s("AWG DE")), ("type", J::s("wireguard")),
+            ("wg_config", J::s(&link)),
+        ]);
+        let o = validate(&body, None).unwrap();
+        let profs = profiles(&o);
+        assert_eq!(profs.len(), 1);
+        assert_eq!(profs[0].0, "DE AWG");
+        assert!(crate::sandbox::wg_is_awg(&profs[0].1));
+        assert!(profs[0].1.contains("Jc = 4"));
+        // Append a plain wg:// link: existing profile untouched.
+        let plain = format!(
+            "wg://{}@plain.example.com:51820?publickey={}&address=10.9.0.2%2F32#Plain",
+            enc(privk), enc(pubk));
+        let body2 = obj(vec![
+            ("name", J::s("AWG DE")), ("type", J::s("wireguard")),
+            ("append_profiles", J::Arr(vec![obj(vec![
+                ("name", J::s("")), ("wg_config", J::s(&plain))])])),
+        ]);
+        let o2 = validate(&body2, Some(&o)).unwrap();
+        let profs2 = profiles(&o2);
+        assert_eq!(profs2.len(), 2);
+        assert_eq!(profs2[0], profs[0]); // byte-exact, append-only
+        assert_eq!(profs2[1].0, "Plain");
+        assert!(!crate::sandbox::wg_is_awg(&profs2[1].1));
+        // awg_ports allocated only for the AWG profile.
+        let mut outs = vec![o2.clone()];
+        assign_instance_ports(&mut outs);
+        let ports = outs[0].get("awg_ports").unwrap().as_arr();
+        assert!(ports[0].as_f64() >= crate::awg::AWG_PORT_BASE as f64);
+        assert_eq!(ports[1].as_f64(), 0.0);
+        // Export -> import roundtrip preserves AWG params.
+        let root = tmp_root("awg-rt");
+        let mut rec = outs[0].clone();
+        rec.set("id", J::s("awg-de"));
+        let state = obj(vec![
+            ("active_id", J::s("direct")),
+            ("outbounds", J::Arr(vec![
+                blank_outbound("direct", "Direct", "direct"), rec])),
+        ]);
+        save(&root, &state);
+        let backup = parse_json(&export_backup(&root)).unwrap();
+        assert!(backup.render().contains("Jc = 4"));
+        let root2 = tmp_root("awg-rt2");
+        let body3 = obj(vec![("mode", J::s("merge")), ("backup", backup)]);
+        let report = import_backup(&root2, &body3).unwrap();
+        assert!(report.contains("AWG DE"), "{report}");
+        let imported = list(&load(&root2));
+        let imp = find(&imported, "awg-de").unwrap();
+        assert_eq!(profiles(imp), profs2);
+        std::env::remove_var("GAK_HOME");
     }
 }

@@ -408,3 +408,34 @@ Secrets masked unless `--secrets`. Full reference:
 [docs/api-ssh.md](../api-ssh.md). The old max-16 sub-outbounds
 per user (and 64-link sub cap) is removed; only a 512 sanity
 bound remains.
+
+## AmneziaWG outbound profiles (v1.5.0)
+
+WireGuard outbounds (wireguard/warp/firefox types) accept
+**AmneziaWG profiles** alongside plain WireGuard profiles in the
+same multi-profile outbound: paste an AWG `.conf` (Jc/Jmin/Jmax,
+S1-S4, H1-H4, I1-I5, plus AWG 3.x HeaderProtectionKey and timing
+params) or an `awg://` / `wg://` / `amneziawg://` /
+`wireguard://` link — query style
+(`awg://<priv>@host:port?publickey=&address=&jc=...#Name`,
+including Throne/Shadowrocket variants) or base64-of-`.conf`.
+Multiple links (one per line) append as multiple profiles;
+adding profiles never overrides existing ones.
+
+Upstream sing-box has no AWG parameters, so each AWG profile
+runs a pinned, SHA-256-verified **wireproxy-awg** helper
+(downloaded on first AWG use, userspace — no TUN/kernel module)
+exposing loopback SOCKS5; sing-box urltests it together with
+plain WG endpoints (fastest profile per new connection, live
+connections keep their exit IP). Helper down or handshake
+failure is fail-closed (blocked, never direct) and the row
+shows the real error. AWG helpers appear in Services
+(`awg-<id>-pN`), autostart/self-heal, and are included in
+nuclear stop/start.
+
+Limits, stated plainly: the helper's SOCKS is **TCP-only**, so
+UDP for users on an AWG-only outbound is blocked in routing
+(DNS is hijacked as usual); mixed WG+AWG outbounds keep UDP via
+the plain profiles. AWG still needs **UDP egress** from the
+sandbox — Test proves it (exit IP) or reports the handshake
+failure with helper log lines.
